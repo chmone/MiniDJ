@@ -41,8 +41,11 @@ export class Limiter {
     let delayPos = this.delayPos;
     let count = this.frameCount;
     for (let n = 0; n < frames; n++) {
-      const inL = l[n]!;
-      const inR = r[n]!;
+      // A non-finite sample counts as silence so it can never poison the gain or the delay line.
+      const rawL = l[n]!;
+      const rawR = r[n]!;
+      const inL = Number.isFinite(rawL) ? rawL : 0;
+      const inR = Number.isFinite(rawR) ? rawR : 0;
       const level = Math.max(Math.abs(inL), Math.abs(inR));
       const need = level > LIMITER_CEILING ? LIMITER_CEILING / level : 1;
 

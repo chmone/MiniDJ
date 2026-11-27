@@ -58,7 +58,11 @@ export class Probe {
 
   private finish(): ProbeResult {
     const total = this.total;
-    const level = (amp: number) => (amp <= MIN_AMPLITUDE ? FLOOR_DB : Math.max(FLOOR_DB, 20 * Math.log10(amp)));
+    const level = (amp: number) => {
+      if (!(amp > MIN_AMPLITUDE)) return FLOOR_DB;
+      const db = 20 * Math.log10(amp);
+      return Number.isFinite(db) ? Math.max(FLOOR_DB, db) : FLOOR_DB;
+    };
     const tone = (ch: number) =>
       Array.from(this.coeffs, (c, k) => {
         const a = this.s1[ch]![k]!;
