@@ -50,12 +50,10 @@ fn volume_full(endpoint: &Endpoint) -> Result<()> {
 pub fn run(op: CableOp, matcher: &str) -> Result<Value> {
     let en = endpoints::enumerator()?;
     let cable = Cable::find(&en, matcher)?;
-    if op == CableOp::Status {
-        return if cable.present() { Ok(cable.json()) } else { Err(HelperError::CableMissing(cable.json())) };
-    }
-    // `on`, `off` and `volume-full` act on whichever sides exist, so `off` silences as much as it can.
+    // `on`, `off` and `volume-full` act on whichever sides exist, so `off` silences as much as it can;
+    // with neither side there is nothing to do.
     if cable.render.is_none() && cable.capture.is_none() {
-        return Err(HelperError::Other("cable not installed".into()));
+        return Err(HelperError::CableMissing(cable.json()));
     }
     match op {
         CableOp::Status => {}
@@ -71,5 +69,7 @@ pub fn run(op: CableOp, matcher: &str) -> Result<Value> {
             }
         }
     }
-    Ok(Cable::find(&en, matcher)?.json())
+    let after = if op == CableOp::Status { cable } else { Cable::find(&en, matcher)? };
+    // Every operation reports a cable that is missing, or missing a side, the same way: exit 3.
+    if after.present() { Ok(after.json()) } else { Err(HelperError::CableMissing(after.json())) }
 }

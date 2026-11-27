@@ -56,31 +56,28 @@ pub fn avoid_cable(matcher: &str) -> Result<Value> {
     let en = endpoints::enumerator()?;
     let policy = PolicyConfig::new()?;
     let mut changed = Vec::new();
-    let mut fallback_names: Map<String, Value> = Map::new();
-    let mut render_was_cable = false;
+    let mut fallback_name: Option<String> = None;
     for (flow_key, flow) in FLOWS {
         let all = endpoints::list_all(&en, flow)?;
         let candidates: Vec<(String, String, bool)> = all.iter().map(|e| (e.id.clone(), e.name.clone(), e.active())).collect();
         let fallback: Option<&Endpoint> =
             choose_fallback(&candidates, matcher).and_then(|id| all.iter().find(|e| e.id == id));
-        fallback_names.insert(flow_key.into(), json!(fallback.map(|f| f.name.clone())));
+        if flow == eRender {
+            // Only the playback side decides `fallback`: null means there are no speakers to fall back to.
+            fallback_name = fallback.map(|f| f.name.clone());
+        }
         for (role_key, role) in ROLES {
             let Some(current) = endpoints::default_id(&en, flow, role)? else { continue };
             if !all.iter().any(|e| e.id == current && e.name.contains(matcher)) {
                 continue;
             }
-            render_was_cable |= flow == eRender;
             if let Some(f) = fallback {
                 policy.set_default(&f.id, role)?;
                 changed.push(format!("{flow_key}.{role_key}"));
             }
         }
     }
-    // The playback fallback (null when the playback default was the cable and nothing could replace it),
-    // unless only the recording side changed.
-    let only_capture_changed = !render_was_cable && changed.iter().any(|c| c.starts_with("capture."));
-    let fallback = fallback_names.remove(if only_capture_changed { "capture" } else { "render" }).unwrap_or(Value::Null);
-    Ok(json!({ "changed": changed, "fallback": fallback }))
+    Ok(json!({ "changed": changed, "fallback": fallback_name }))
 }
 
 pub fn default_set(matcher: &str) -> Result<Value> {
