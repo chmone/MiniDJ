@@ -101,10 +101,27 @@ export interface UiWindowHooks {
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
+/** Every page of the app is served from here. */
+export const APP_ORIGIN = 'app://minidj/';
+const isAppUrl = (url: unknown): boolean => typeof url === 'string' && url.startsWith(APP_ORIGIN);
+/** Whether an IPC message came from a frame showing one of the app's own pages. */
+const fromAppPage = (e: { senderFrame?: { url: string } | null }): boolean => isAppUrl(e.senderFrame?.url);
+
+/**
+ * Keeps `wc` on the page it was loaded with: no navigation (a dropped file or link, or a script
+ * setting `location`) and no new windows. Loading a page with `loadURL` and reloading still work.
+ */
+export function guardWebContents(wc: WebContents): void {
+  wc.on('will-navigate', (e) => e.preventDefault());
+  wc.on('will-redirect', (e) => e.preventDefault());
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+}
+
 /**
  * The link between the bus and the UI windows. Sends every attached window the app state (throttled,
  * and at once when its page loads) and takes their messages, which are untrusted: actions must be
- * well formed, commands go to the bus (which validates them), and drags carry finite numbers only.
+ * well formed, commands go to the bus (which validates them), and drags carry finite numbers only;
+ * anything from a frame that is not one of the app's own pages is ignored, and such a page is sent nothing.
  * Each window is listened to on its own `ipc`, so a message reaches only the hooks of its sender.
  */
 export class UiLink {
@@ -113,7 +130,7 @@ export class UiLink {
 
   constructor(private readonly bus: Bus, intervalMs = UI_STATE_INTERVAL_MS) {
     this.broadcast = throttleLatest((s: AppState) => {
-      for (const wc of this.windows) if (!wc.isDestroyed()) wc.send('ui:state', s);
+      for (const wc of this.windows) if (this.showsAppPage(wc)) wc.send('ui:state', s);
     }, intervalMs);
     bus.on('app', this.broadcast);
   }
@@ -121,19 +138,24 @@ export class UiLink {
   attach(wc: WebContents, hooks: UiWindowHooks = {}): void {
     this.windows.add(wc);
     wc.on('did-finish-load', () => {
-      if (!wc.isDestroyed()) wc.send('ui:state', this.bus.appState);
+      if (!this.showsAppPage(wc)) return;
+      wc.send('ui:state', this.bus.appState);
       hooks.loaded?.();
     });
-    wc.ipc.on('ui:action', (_e, ev: unknown) => {
-      const action = parseActionEvent(ev);
+    wc.ipc.on('ui:action', (e, ev: unknown) => {
+      const action = fromAppPage(e) ? parseActionEvent(ev) : null;
       if (action) this.bus.dispatchAction(action);
     });
-    wc.ipc.on('ui:command', (_e, c: unknown) => this.bus.command(c as AppCommand));
-    wc.ipc.on('ui:dragBy', (_e, dx: unknown, dy: unknown) => {
-      if (finite(dx) && finite(dy)) hooks.dragBy?.(dx, dy);
+    wc.ipc.on('ui:command', (e, c: unknown) => { if (fromAppPage(e)) this.bus.command(c as AppCommand); });
+    wc.ipc.on('ui:dragBy', (e, dx: unknown, dy: unknown) => {
+      if (fromAppPage(e) && finite(dx) && finite(dy)) hooks.dragBy?.(dx, dy);
     });
-    wc.ipc.on('ui:dragEnd', () => hooks.dragEnd?.());
-    wc.ipc.on('ui:contextMenu', () => hooks.contextMenu?.());
+    wc.ipc.on('ui:dragEnd', (e) => { if (fromAppPage(e)) hooks.dragEnd?.(); });
+    wc.ipc.on('ui:contextMenu', (e) => { if (fromAppPage(e)) hooks.contextMenu?.(); });
     wc.once('destroyed', () => this.windows.delete(wc));
+  }
+
+  private showsAppPage(wc: WebContents): boolean {
+    return !wc.isDestroyed() && isAppUrl(wc.getURL());
   }
 }

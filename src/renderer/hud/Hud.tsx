@@ -9,18 +9,20 @@ type View = 'compact' | 'large';
 /**
  * Positions in pixels, taken from the old HUD's canvas drawing: `y` values are the vertical
  * centres of rows, `x` values left edges, and `valueX` the right edge of right-aligned values.
+ * The bars end a little earlier than the old ones so the longest filter text (`LP 19.6kHz`, shown
+ * while the dial leaves the centre) clears them.
  */
 const LAYOUT = {
   large: {
     width: 366, radius: 15, dot: { x: 17, y: 15 }, titleX: 32, headerY: 18, titleSize: 13, badgeX: 331, badgeSize: 11, badgeBold: true,
     toggle: { x: 337, y: 7 }, ruleInset: 18, rules: [36, 106, 222, 262],
-    rows: { label: 20, left: 114, right: 278, valueX: 345, size: 13, valueSize: 13, filterValueSize: 13 },
+    rows: { label: 20, left: 114, right: 266, valueX: 345, size: 13, valueSize: 13, filterValueSize: 12 },
     eq: [150, 176, 202], filt: 242,
   },
   compact: {
     width: 240, radius: 12, dot: { x: 12, y: 11 }, titleX: 26, headerY: 14, titleSize: 12, badgeX: 208, badgeSize: 10, badgeBold: false,
     toggle: { x: 214, y: 6 }, ruleInset: 11, rules: [29, 100],
-    rows: { label: 13, left: 61, right: 179, valueX: 228, size: 12, valueSize: 12, filterValueSize: 11 },
+    rows: { label: 13, left: 52, right: 160, valueX: 228, size: 12, valueSize: 12, filterValueSize: 10.5 },
     eq: [44, 65, 86], filt: 116,
   },
 } as const;
@@ -48,7 +50,7 @@ function Text(p: { x?: number; right?: number; y: number; size: number; colour?:
 }
 
 /** A centre-origin bar over ±`limit`, with its centre tick. */
-function CentreBar(p: { rows: Rows; y: number; value: number | null; limit: number; colour: string; tick: string }) {
+function CentreBar(p: { rows: Rows; y: number; value: number | null; limit: number; colour: string; tick: string; testId?: string }) {
   const { left, right } = p.rows;
   const mid = (left + right) / 2;
   const half = (right - left) / 2;
@@ -58,7 +60,7 @@ function CentreBar(p: { rows: Rows; y: number; value: number | null; limit: numb
   const width = Math.abs(end - mid);
   return (
     <>
-      <div className="el track" style={{ left, top: p.y - 4, width: right - left, height: 8 }} />
+      <div className="el track" style={{ left, top: p.y - 4, width: right - left, height: 8 }} data-testid={p.testId} />
       {width > 0.5 && <div className="el fill" style={{ left: from, top: p.y - 4, width, height: 8, background: p.colour }} />}
       <div className="el tick" style={{ left: Math.round(mid), top: p.y - 7, background: p.tick }} />
     </>
@@ -88,7 +90,7 @@ function FilterRow(p: { view: View; y: number; engine: EngineState | null }) {
   return (
     <>
       <Text x={rows.label} y={p.y} size={rows.size} colour="var(--muted)" bold>FILT</Text>
-      <CentreBar rows={rows} y={p.y} value={pos} limit={FILTER_POS_LIMIT} colour={effective ? 'var(--green)' : 'var(--dim)'} tick={centred ? 'var(--text)' : 'var(--tick-off)'} />
+      <CentreBar rows={rows} y={p.y} value={pos} limit={FILTER_POS_LIMIT} colour={effective ? 'var(--green)' : 'var(--dim)'} tick={centred ? 'var(--text)' : 'var(--tick-off)'} testId="filter-track" />
       <Text right={width - rows.valueX} y={p.y} size={rows.filterValueSize} colour={effective ? 'var(--text)' : 'var(--muted)'} testId="filter-value">
         {pos === null ? '—' : formatFilter(pos)}
       </Text>
@@ -96,33 +98,49 @@ function FilterRow(p: { view: View; y: number; engine: EngineState | null }) {
   );
 }
 
-/** The music level: rises at once to the louder channel's peak and falls back slowly, driven by animation frames. */
+/**
+ * The music level: rises at once to the louder channel's peak and falls back slowly, driven by
+ * animation frames. Frames run only while there is something to show: at rest (empty, and nothing
+ * with a level arriving) no frame is requested and nothing is written.
+ */
 function Meter(p: { engine: EngineState | null }) {
   const fill = useRef<HTMLDivElement>(null);
   const target = useRef({ value: 0, at: 0 });
+  const loop = useRef({ shown: 0, last: 0, frame: 0, written: '' });
+  const tick = useRef((now: number) => {
+    const l = loop.current;
+    const t = target.current;
+    const want = now - t.at > METER_STALE_MS ? 0 : t.value;
+    l.shown = Math.max(want, l.shown * Math.pow(METER_FALL_PER_100MS, Math.max(0, now - l.last) / 100));
+    if (l.shown < 0.002) l.shown = 0;
+    l.last = now;
+    const width = `${(l.shown * 100).toFixed(1)}%`;
+    if (fill.current && width !== l.written) {
+      fill.current.style.width = width;
+      l.written = width;
+    }
+    l.frame = l.shown === 0 && want === 0 ? 0 : requestAnimationFrame(tick.current);
+  });
   useEffect(() => {
     const e = p.engine;
-    target.current = { value: e && e.audioFlowing ? meterFraction(Math.max(e.music.peakDb[0], e.music.peakDb[1])) : 0, at: performance.now() };
+    const value = e && e.audioFlowing ? meterFraction(Math.max(e.music.peakDb[0], e.music.peakDb[1])) : 0;
+    target.current = { value, at: performance.now() };
+    const l = loop.current;
+    if (l.frame === 0 && value > 0) {
+      l.last = performance.now();
+      l.frame = requestAnimationFrame(tick.current);
+    }
   }, [p.engine]);
   useEffect(() => {
-    let shown = 0;
-    let last = performance.now();
-    let frame = 0;
-    const tick = (now: number) => {
-      const t = target.current;
-      const want = now - t.at > METER_STALE_MS ? 0 : t.value;
-      shown = Math.max(want, shown * Math.pow(METER_FALL_PER_100MS, Math.max(0, now - last) / 100));
-      if (shown < 0.002) shown = 0;
-      last = now;
-      if (fill.current) fill.current.style.width = `${(shown * 100).toFixed(2)}%`;
-      frame = requestAnimationFrame(tick);
+    const l = loop.current;
+    return () => {
+      cancelAnimationFrame(l.frame);
+      l.frame = 0;
     };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
   }, []);
   return (
     <div className="el track" style={{ left: SOURCE.meterLeft, top: SOURCE.statusY - 4, width: SOURCE.meterRight - SOURCE.meterLeft, height: 9 }}>
-      <div ref={fill} className="meter-fill" />
+      <div ref={fill} className="meter-fill" data-testid="meter-fill" />
     </div>
   );
 }

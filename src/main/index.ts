@@ -6,7 +6,7 @@ import { Bus } from './bus';
 import { SettingsStore } from './settingsStore';
 import { createEngineWindow } from './windows/engineWindow';
 import { HudWindow } from './windows/hudWindow';
-import { UiLink } from './windows/uiLink';
+import { guardWebContents, UiLink } from './windows/uiLink';
 
 const testMode = process.env.MINIDJ_TEST === '1';
 
@@ -23,6 +23,9 @@ if (testMode) {
 }
 
 registerAppScheme();
+
+// No window of the app may leave its own page or open another window.
+app.on('web-contents-created', (_e, wc) => guardWebContents(wc));
 
 void app.whenReady().then(async () => {
   const settings = new SettingsStore(app.getPath('userData'));

@@ -13,6 +13,9 @@ declare global {
 
 const bridge = window.minidj;
 
+// A file or link dropped on the window must not open in it.
+for (const type of ['dragover', 'drop'] as const) window.addEventListener(type, (e) => e.preventDefault());
+
 // Only the latest state is kept; each new one replaces it.
 let latest: AppState | null = null;
 const listeners = new Set<() => void>();

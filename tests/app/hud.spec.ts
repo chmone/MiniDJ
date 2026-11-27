@@ -5,12 +5,7 @@ test('the HUD shows live values and stays out of the way', async () => {
   expect(await h.main<boolean>('BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes("/hud/")).isAlwaysOnTop()')).toBe(true);
   await expect(hud.getByTestId('eq-high-value')).toHaveText('+0.0'); await h.dispatch({ id: 'high_up', phase: 'down' }); await h.dispatch({ id: 'high_up', phase: 'up' }); await expect(hud.getByTestId('eq-high-value')).toHaveText('+1.9');
   for (let i = 0; i < 3; i++) { await h.dispatch({ id: 'filter_down', phase: 'down' }); await h.dispatch({ id: 'filter_down', phase: 'up' }); } await expect(hud.getByTestId('filter-value')).toHaveText('LP 7.5kHz');
-  await hud.screenshot({ path: 'test-results/hud-large.png' });
-  // The keybind guide opens with the HUD and shows the key table from the settings.
-  const guide = await h.windowByPath('/guide/');
-  await expect(guide.getByTestId('guide-key-9')).toContainText('Highs +1.92 dB'); await expect(guide.getByTestId('guide-key-enter')).toContainText('Toggle music filter');
-  await guide.screenshot({ path: 'test-results/guide.png' });
-  await h.close();
+  await hud.screenshot({ path: 'test-results/hud-large.png' }); await h.close();
 });
 test('the view toggle resizes around the corner and is remembered', async () => {
   const h = await launchApp(); const hud = await h.windowByPath('/hud/'); const size = () => h.main<number[]>('BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes("/hud/")).getSize()');
@@ -19,3 +14,86 @@ test('the view toggle resizes around the corner and is remembered', async () => 
 });
 test('the keypad switch shows on the badge', async () => { const h = await launchApp(); const hud = await h.windowByPath('/hud/'); await expect(hud.getByTestId('armed-badge')).toHaveText('KEYPAD ARMED'); await h.main('__minidj.bus.command({ cmd: "setKeypadSwitch", on: false })'); await expect(hud.getByTestId('armed-badge')).toHaveText('KEYPAD OFF'); await h.close(); });
 test('hiding the HUD leaves the engine running', async () => { const h = await launchApp(); await h.main('__minidj.bus.command({ cmd: "toggleHud" })'); await new Promise((r) => setTimeout(r, 1500)); expect((await h.engineState())!.audioFlowing).toBe(true); await h.close(); });
+
+// Window lookups in the main process, by the page each window shows.
+const byPage = (part: string) => `BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes("/${part}/"))`;
+const count = (part: string) => `BrowserWindow.getAllWindows().filter(w => w.webContents.getURL().includes("/${part}/")).length`;
+const HUD = byPage('hud'); const GUIDE = byPage('guide'); const ENGINE = byPage('engine');
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test('the keybind guide opens with the HUD and shows the key table from the settings', async () => {
+  const h = await launchApp(); const guide = await h.windowByPath('/guide/');
+  await expect(guide.getByTestId('guide-key-9')).toContainText('Highs +1.92 dB'); await expect(guide.getByTestId('guide-key-enter')).toContainText('Toggle music filter');
+  await expect(guide.getByTestId('guide-key-*')).toContainText('No assignment');
+  await guide.screenshot({ path: 'test-results/guide.png' });
+  await h.close();
+});
+
+test('closing the HUD window hides it, and it comes back live', async () => {
+  const h = await launchApp(); const hud = await h.windowByPath('/hud/'); await h.windowByPath('/guide/');
+  await expect(hud.getByTestId('eq-high-value')).toHaveText('+0.0');
+  const id = await h.main<number>(`${HUD}.id`); const win = `BrowserWindow.fromId(${id})`;
+  await h.main(`${win}.close()`);
+  await expect.poll(() => h.main<boolean>(`${win}.isVisible()`)).toBe(false);
+  expect(await h.main<boolean>(`${win}.isDestroyed()`)).toBe(false);
+  await expect.poll(() => h.main<number>(count('guide'))).toBe(0);
+  expect((await h.engineState())!.audioFlowing).toBe(true);
+  await h.main('__minidj.bus.command({ cmd: "toggleHud" })');
+  await expect.poll(() => h.main<boolean>(`${win}.isVisible()`)).toBe(true);
+  await expect.poll(() => h.main<number>(count('guide'))).toBe(1);
+  await h.dispatch({ id: 'high_up', phase: 'down' }); await h.dispatch({ id: 'high_up', phase: 'up' }); await expect(hud.getByTestId('eq-high-value')).toHaveText('+1.9');
+  await h.close();
+});
+
+test('closing the guide window turns the guide off, and moving the HUD does not reopen it', async () => {
+  const h = await launchApp(); const hud = await h.windowByPath('/hud/'); await h.windowByPath('/guide/');
+  await h.main(`${GUIDE}.close()`);
+  await expect.poll(() => h.main<boolean>('__minidj.settings.get().hud.guide')).toBe(false);
+  await hud.evaluate(() => { window.minidj.dragBy(-20, -20); window.minidj.dragEnd(); });
+  await h.main('__minidj.bus.command({ cmd: "setCorner", corner: "bottom-left" })');
+  await h.main('__minidj.bus.command({ cmd: "toggleHudView" })');
+  await pause(500);
+  expect(await h.main<number>(count('guide'))).toBe(0);
+  await h.close();
+});
+
+test('the HUD page can neither navigate away nor open windows', async () => {
+  const h = await launchApp(); const hud = await h.windowByPath('/hud/'); await expect(hud.getByTestId('eq-high-value')).toHaveText('+0.0');
+  const id = await h.main<number>(`${HUD}.id`); const before = await h.main<number>('BrowserWindow.getAllWindows().length');
+  await hud.evaluate(() => { window.open('https://example.com/'); });
+  await hud.evaluate(() => { location.href = 'https://example.com/'; }).catch(() => {});
+  await pause(1000);
+  expect(await h.main<string>(`BrowserWindow.fromId(${id}).webContents.getURL()`)).toBe('app://minidj/hud/index.html');
+  expect(await h.main<number>('BrowserWindow.getAllWindows().length')).toBe(before);
+  // The HUD page is still there and live. (Read in the page: after the cancelled navigation the
+  // test runner's locators can lose track of the frame.)
+  expect(await hud.evaluate(() => document.querySelector('[data-testid="eq-high-value"]')?.textContent)).toBe('+0.0');
+  await h.close();
+});
+
+test('long filter texts fit beside the bar in both views', async () => {
+  const h = await launchApp(); const hud = await h.windowByPath('/hud/');
+  await expect.poll(async () => (await h.engineState()) !== null).toBe(true);
+  // Stop engine states reaching the bus, and wait out its one stale notice, so the page shows only the states sent here.
+  await h.main(`${ENGINE}.webContents.ipc.removeAllListeners("engine:state")`);
+  await pause(3300);
+  // With nothing arriving and the meter empty, the page asks for no animation frames.
+  await hud.evaluate(() => { const w = window as unknown as { frames_: number }; w.frames_ = 0; const raf = window.requestAnimationFrame.bind(window); window.requestAnimationFrame = (cb) => { w.frames_++; return raf(cb); }; });
+  await pause(500);
+  expect(await hud.evaluate(() => (window as unknown as { frames_: number }).frames_)).toBe(0);
+  expect(await hud.getByTestId('meter-fill').evaluate((el) => (el as HTMLElement).style.width)).toMatch(/^(0\.0%)?$/);
+  const show = (pos: number) => h.main(`(() => { const s = __minidj.bus.appState; s.engine = { ...s.engine, audioFlowing: true, music: { ...s.engine.music, filterPos: ${pos}, filterOn: true } }; ${HUD}.webContents.send("ui:state", s); })()`);
+  for (const view of ['large', 'compact'] as const) {
+    if (view === 'compact') { await h.main('__minidj.bus.command({ cmd: "toggleHudView" })'); await expect.poll(() => h.main<number[]>(`${HUD}.getSize()`)).toEqual([240, 132]); await pause(200); }
+    const width = view === 'large' ? 366 : 240;
+    for (const [pos, text] of [[-0.1, 'LP 19.6kHz'], [12, 'HP 2.6kHz']] as const) {
+      await show(pos);
+      await expect(hud.getByTestId('filter-value')).toHaveText(text);
+      const value = (await hud.getByTestId('filter-value').boundingBox())!; const track = (await hud.getByTestId('filter-track').boundingBox())!;
+      expect(value.x).toBeGreaterThanOrEqual(track.x + track.width + 4);
+      expect(value.x + value.width).toBeLessThanOrEqual(width - 8);
+      await hud.screenshot({ path: `test-results/hud-${view}-filter-${pos < 0 ? 'lp' : 'hp'}.png` });
+    }
+  }
+  await h.close();
+});

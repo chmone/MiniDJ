@@ -6,17 +6,20 @@ import type { WebContents } from 'electron';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { Bus } from '../../../src/main/bus';
 import { SettingsStore } from '../../../src/main/settingsStore';
-import { throttleLatest, UiLink } from '../../../src/main/windows/uiLink';
+import { guardWebContents, throttleLatest, UiLink } from '../../../src/main/windows/uiLink';
 import type { AppState } from '../../../src/shared/state';
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
+const OWN_PAGE = 'app://minidj/hud/index.html';
+
 function fakeWindow() {
   const ipc = new EventEmitter();
-  const wc = Object.assign(new EventEmitter(), { ipc, sent: [] as [string, unknown][], destroyed: false });
+  const wc = Object.assign(new EventEmitter(), { ipc, sent: [] as [string, unknown][], destroyed: false, url: OWN_PAGE });
   Object.assign(wc, {
     isDestroyed: () => wc.destroyed,
+    getURL: () => wc.url,
     send: (channel: string, payload: unknown) => void wc.sent.push([channel, payload]),
   });
   return {
@@ -24,7 +27,10 @@ function fakeWindow() {
     sent: wc.sent,
     states: () => wc.sent.filter(([c]) => c === 'ui:state').map(([, s]) => s as AppState),
     load: () => wc.emit('did-finish-load'),
-    ipc: (channel: string, ...args: unknown[]) => ipc.emit(channel, {}, ...args),
+    ipc: (channel: string, ...args: unknown[]) => ipc.emit(channel, { senderFrame: { url: OWN_PAGE } }, ...args),
+    /** A message from a frame showing `url` (null: a frame that is gone). */
+    ipcFrom: (url: string | null, channel: string, ...args: unknown[]) => ipc.emit(channel, { senderFrame: url === null ? null : { url } }, ...args),
+    navigate: (url: string) => { wc.url = url; },
     destroy: () => { wc.destroyed = true; wc.emit('destroyed'); },
   };
 }
@@ -89,4 +95,37 @@ test('drags and the context menu reach only the hooks of the window that sent th
 test('the loaded hook runs each time the page loads', () => {
   const bus = newBus(); const link = new UiLink(bus); const w = fakeWindow(); let loads = 0;
   link.attach(w.wc, { loaded: () => loads++ }); w.load(); w.load(); expect(loads).toBe(2);
+});
+
+test('messages from a frame that is not a MiniDJ page are ignored', () => {
+  const bus = newBus(); const w = fakeWindow();
+  const hooks = { moves: 0, ends: 0, menus: 0 };
+  new UiLink(bus).attach(w.wc, { dragBy: () => hooks.moves++, dragEnd: () => hooks.ends++, contextMenu: () => hooks.menus++ });
+  const dispatched: unknown[] = []; bus.dispatchAction = (ev) => void dispatched.push(ev);
+  const commands: unknown[] = []; bus.on('command', (c) => commands.push(c));
+  for (const url of ['https://example.com/', 'file:///tmp/x.html', 'app://other/hud/index.html', 'app://minidj', null]) {
+    w.ipcFrom(url, 'ui:action', { id: 'high_up', phase: 'down' }); w.ipcFrom(url, 'ui:command', { cmd: 'quit' });
+    w.ipcFrom(url, 'ui:dragBy', 1, 1); w.ipcFrom(url, 'ui:dragEnd'); w.ipcFrom(url, 'ui:contextMenu');
+  }
+  expect(dispatched).toEqual([]); expect(commands).toEqual([]); expect(hooks).toEqual({ moves: 0, ends: 0, menus: 0 });
+  w.ipcFrom('app://minidj/guide/index.html', 'ui:command', { cmd: 'quit' }); expect(commands).toEqual([{ cmd: 'quit' }]);
+});
+
+test('a window showing a foreign page is not sent the state', () => {
+  const bus = newBus(); const link = new UiLink(bus); const w = fakeWindow(); link.attach(w.wc);
+  w.navigate('https://example.com/'); w.load(); bus.command({ cmd: 'toggleHudView' }); vi.advanceTimersByTime(100);
+  expect(w.states()).toHaveLength(0);
+});
+
+test('a guarded window can neither navigate nor open windows', () => {
+  let openHandler: ((d: { url: string }) => { action: string }) | null = null;
+  const wc = Object.assign(new EventEmitter(), { setWindowOpenHandler: (h: typeof openHandler) => { openHandler = h; } });
+  guardWebContents(wc as unknown as WebContents);
+  for (const url of ['https://example.com/', 'file:///tmp/dropped.html', 'app://minidj/guide/index.html']) {
+    let prevented = false;
+    wc.emit('will-navigate', { preventDefault: () => { prevented = true; } }, url);
+    expect(prevented).toBe(true);
+  }
+  let redirected = false; wc.emit('will-redirect', { preventDefault: () => { redirected = true; } }, 'https://example.com/'); expect(redirected).toBe(true);
+  expect(openHandler!({ url: 'https://example.com/' })).toEqual({ action: 'deny' });
 });

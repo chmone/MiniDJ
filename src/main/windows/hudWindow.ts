@@ -1,4 +1,4 @@
-import { BrowserWindow, Menu, screen, type MenuItemConstructorOptions, type Rectangle } from 'electron';
+import { app, BrowserWindow, Menu, screen, type MenuItemConstructorOptions, type Rectangle } from 'electron';
 import type { Settings } from '../../shared/settings';
 import type { AppCommand, Bus } from '../bus';
 import { keepOnScreen, placeGuide, placeHud, resizeKeepingCorner, type Rect } from '../hudPlacement';
@@ -44,32 +44,52 @@ const workAreas = (): Rect[] => screen.getAllDisplays().map((d) => rect(d.workAr
 
 /**
  * The corner HUD and, with it, the keybind guide. Follows the settings (view, opacity, corner,
- * monitor, guide), hides and shows on `toggleHud`, moves with drags and saves where it was dropped.
+ * monitor, guide) and display changes, hides and shows on `toggleHud`, moves with drags and saves
+ * where it was dropped. Closing the window (by the user or the system) hides it instead, unless the
+ * app is quitting; a window that was destroyed all the same is made again on the next show.
  * It never touches the engine.
  */
 export class HudWindow {
-  readonly win: BrowserWindow;
+  private win: BrowserWindow;
   private settings: Settings;
   private visible = true;
+  private quitting = false;
   private readonly guide: GuideWindow;
 
-  constructor(private readonly bus: Bus, link: UiLink, settings: Settings) {
+  constructor(private readonly bus: Bus, private readonly link: UiLink, settings: Settings) {
     this.settings = settings;
-    this.guide = new GuideWindow(link, bus, settings);
-    const win = new BrowserWindow(uiWindowOptions(placeHud(settings.hud, workAreas())));
-    this.win = win;
+    app.once('before-quit', () => { this.quitting = true; });
+    this.guide = new GuideWindow(link, bus, settings, () => this.quitting);
+    this.win = this.create();
+    bus.on('settings', (next: Settings) => this.follow(next));
+    bus.on('command', (c: AppCommand) => { if (c.cmd === 'toggleHud') this.toggle(); });
+    screen.on('display-removed', () => this.replace());
+    screen.on('display-metrics-changed', () => this.replace());
+    this.syncGuide();
+  }
+
+  private create(): BrowserWindow {
+    const win = new BrowserWindow(uiWindowOptions(placeHud(this.settings.hud, workAreas())));
     win.setAlwaysOnTop(true, 'screen-saver');
-    win.setOpacity(settings.hud.opacity);
+    win.setOpacity(this.settings.hud.opacity);
     win.once('ready-to-show', () => { if (this.visible && !win.isDestroyed()) win.showInactive(); });
-    link.attach(win.webContents, {
+    win.on('close', (e) => {
+      if (this.quitting) return;
+      e.preventDefault();
+      if (this.visible) this.toggle();
+    });
+    win.once('closed', () => {
+      if (this.win !== win) return;
+      this.visible = false;
+      this.guide.close();
+    });
+    this.link.attach(win.webContents, {
       dragBy: (dx, dy) => this.dragBy(dx, dy),
       dragEnd: () => this.savePosition(),
       contextMenu: () => this.popupMenu(),
     });
-    bus.on('settings', (next: Settings) => this.follow(next));
-    bus.on('command', (c: AppCommand) => { if (c.cmd === 'toggleHud') this.toggle(); });
     win.loadURL('app://minidj/hud/index.html').catch((e: unknown) => console.error('HUD window: could not load', e));
-    this.syncGuide();
+    return win;
   }
 
   private get alive(): boolean {
@@ -120,11 +140,25 @@ export class HudWindow {
   }
 
   private toggle(): void {
-    if (!this.alive) return;
     this.visible = !this.visible;
-    if (this.visible) this.win.showInactive();
-    else this.win.hide();
+    if (!this.alive) {
+      // Destroyed after all: a new window shows itself once it is ready.
+      if (this.visible) this.win = this.create();
+    } else if (this.visible) {
+      this.win.showInactive();
+    } else {
+      this.win.hide();
+    }
     this.syncGuide();
+  }
+
+  /** After a display change, the same placement rule as at start: a lost position falls back to the anchor. */
+  private replace(): void {
+    if (!this.alive) return;
+    const to = placeHud(this.settings.hud, workAreas());
+    const b = this.win.getBounds();
+    if (to.x !== b.x || to.y !== b.y || to.width !== b.width || to.height !== b.height) this.moveTo(to);
+    else this.syncGuide();
   }
 
   /** The guide is open while the HUD is visible and the setting asks for it, and sits by the HUD. */
