@@ -66,12 +66,11 @@ async function findWindow(app: ElectronApplication, part: string, timeoutMs = 30
  * are ended, so that a hung close cannot hold up the test run. Resolves with whether that force was
  * needed.
  */
-async function closeApp(app: ElectronApplication, installed: boolean, log: (text: string) => void): Promise<boolean> {
+async function closeApp(app: ElectronApplication, child: ChildProcess, installed: boolean, log: (text: string) => void): Promise<boolean> {
   if (!installed) {
     await app.close().catch(() => {});
     return false;
   }
-  const child = app.process();
   const t0 = Date.now();
   const closed = await Promise.race([app.close().then(() => true, () => true), new Promise<false>((r) => setTimeout(() => r(false), 15000))]);
   if (closed) {
@@ -223,8 +222,9 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
     await cleanUpAfterFailure();
     throw e;
   }
+  // Taken now: once the app has ended, Playwright's app.process() no longer answers.
+  const child = app.process();
   if (installed) {
-    const child = app.process();
     log(`connected; process ${child.pid}`);
     for (const [name, stream] of [['stdout', child.stdout], ['stderr', child.stderr]] as const) {
       stream?.on('data', (chunk: Buffer) => { for (const line of chunk.toString('utf8').split(/\r?\n/)) if (line.trim()) log(`app ${name}: ${line}`); });
@@ -238,7 +238,7 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
     log(`engine window: ${engine.url()}`);
   } catch (e) {
     log(`no engine window: ${(e as Error).message}`);
-    await closeApp(app, installed, log).catch(() => {});
+    await closeApp(app, child, installed, log).catch(() => {});
     await cleanUpAfterFailure();
     throw e;
   }
@@ -253,7 +253,7 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
     probe: (freqs, seconds) => app.evaluate((_, [f, s]) => (globalThis as MainGlobal).__minidj!.bus.probe(f, s), [freqs, seconds] as const),
     engineCommand: (c) => app.evaluate((_, c) => (globalThis as MainGlobal).__minidj!.bus.engineCommand(c), c),
     waitForExit: async () => {
-      const code = await exitCodeOf(app.process());
+      const code = await exitCodeOf(child);
       await guardsEnded(stateFile);
       return code;
     },
@@ -261,7 +261,7 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
       if (open?.handle === handle) open = null;
       let forced = false;
       try {
-        forced = await closeApp(app, installed, log);
+        forced = await closeApp(app, child, installed, log);
         // A guard that outlives its app is a fault, and is reported after the directory has gone.
         await guardsEnded(stateFile);
       } finally {
@@ -272,7 +272,7 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
     },
     userData,
     guardLog: async () => {
-      await exitCodeOf(app.process());
+      await exitCodeOf(child);
       await new Promise((r) => setTimeout(r, GUARD_SETTLE_MS));
       let text = '';
       try {
@@ -285,7 +285,6 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
     },
     removeData: async () => { await removeUserData(); },
   };
-  const child = app.process();
   open = { handle, child };
   // An app that ends by itself is no leftover; its data directory goes with it, once its guards
   // (which write their log beside the beat file there) have ended. A guard that lingers is
