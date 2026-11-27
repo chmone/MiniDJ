@@ -1,0 +1,57 @@
+import { expect, test } from 'vitest';
+import { badgeText, formatDb, formatFilter, formatGain, meterFraction, statusText } from '../../../src/renderer/hud/format';
+import type { AppState, EngineState } from '../../../src/shared/state';
+test('values read like the old HUD', () => { expect(formatDb(1.92)).toBe('+1.9'); expect(formatDb(-3.84)).toBe('-3.8'); expect(formatDb(0)).toBe('+0.0'); expect(formatGain(-2)).toBe('-2.0 dB'); expect(formatFilter(0)).toBe('CENTER'); expect(formatFilter(-1)).toBe('LP 16kHz'); expect(formatFilter(-12)).toBe('LP 250Hz'); expect(formatFilter(1)).toBe('HP 35Hz'); expect(formatFilter(12)).toBe('HP 2.6kHz'); });
+
+test('values near zero show as +0.0', () => {
+  expect(formatDb(-0.04)).toBe('+0.0'); expect(formatDb(0.04)).toBe('+0.0'); expect(formatDb(-0)).toBe('+0.0');
+  expect(formatDb(-0.05)).toBe('-0.1'); expect(formatDb(12)).toBe('+12.0'); expect(formatGain(0.01)).toBe('+0.0 dB');
+});
+
+test('the filter shows every table value and in-between positions while the dial moves', () => {
+  expect(formatFilter(-3)).toBe('LP 7.5kHz'); expect(formatFilter(-8)).toBe('LP 1kHz'); expect(formatFilter(-9)).toBe('LP 700Hz');
+  expect(formatFilter(10)).toBe('HP 1.1kHz'); expect(formatFilter(11)).toBe('HP 1.7kHz');
+  expect(formatFilter(0.04)).toBe('CENTER'); expect(formatFilter(-0.049)).toBe('CENTER');
+  // Half-way between 7.5 kHz and 5 kHz is about 6.1 kHz in log frequency.
+  expect(formatFilter(-3.5)).toBe('LP 6.1kHz');
+  // Half-way between 35 Hz and 50 Hz is about 42 Hz.
+  expect(formatFilter(1.5)).toBe('HP 42Hz');
+  // Just off centre on the low-pass side, the cutoff is just under the open 20 kHz.
+  expect(formatFilter(-0.1)).toBe('LP 19.6kHz');
+  // A cutoff that rounds up to 1000 Hz is shown in kHz.
+  expect(formatFilter(-8.001)).toBe('LP 1kHz'); expect(formatFilter(-7.999)).toBe('LP 1kHz');
+});
+
+const engine = (over: Partial<EngineState> = {}, music: Partial<EngineState['music']> = {}, input: Partial<EngineState['input']> = {}): EngineState => ({
+  seq: 1, audioFlowing: true,
+  input: { status: 'ok', label: 'Cable', fillMs: 80, underruns: 0, ...input },
+  music: { gainDb: 0, muted: false, clutched: false, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, peakDb: [-20, -20], ...music },
+  ...over,
+});
+const app = (e: EngineState | null, keypad: Partial<AppState['keypad']> = {}): AppState => ({
+  engine: e, mode: 'music', keypad: { switchOn: true, numLockOff: true, armed: true, available: true, ...keypad },
+  hud: { view: 'large', opacity: 0.94 }, source: { label: 'MUSIC' },
+});
+
+test('the status says what matters most first', () => {
+  expect(statusText(app(null))).toBe('STARTING');
+  expect(statusText(app(engine({ audioFlowing: false }, { muted: true }, { status: 'missing' })))).toBe('STARTING');
+  expect(statusText(app(engine({}, { muted: true }, { status: 'starting' })))).toBe('STARTING');
+  expect(statusText(app(engine({}, { muted: true, clutched: true }, { status: 'missing' })))).toBe('NO INPUT');
+  expect(statusText(app(engine({}, { muted: true, clutched: true }, { status: 'silent' })))).toBe('MUTED');
+  expect(statusText(app(engine({}, { clutched: true }, { status: 'silent' })))).toBe('CLUTCH');
+  expect(statusText(app(engine({}, {}, { status: 'silent' })))).toBe('NO SOUND');
+  expect(statusText(app(engine()))).toBe('PLAYING');
+});
+
+test('the badge shows the keypad switch, then Num Lock', () => {
+  expect(badgeText(app(null).keypad)).toBe('KEYPAD ARMED');
+  expect(badgeText(app(null, { numLockOff: false, armed: false }).keypad)).toBe('NUM LOCK ON');
+  expect(badgeText(app(null, { switchOn: false, numLockOff: false, armed: false }).keypad)).toBe('KEYPAD OFF');
+  expect(badgeText(app(null, { switchOn: false, armed: false }).keypad)).toBe('KEYPAD OFF');
+});
+
+test('the meter spans -60 to 0 dB', () => {
+  expect(meterFraction(-Infinity)).toBe(0); expect(meterFraction(-60)).toBe(0); expect(meterFraction(-30)).toBe(0.5);
+  expect(meterFraction(0)).toBe(1); expect(meterFraction(6)).toBe(1); expect(meterFraction(NaN)).toBe(0);
+});

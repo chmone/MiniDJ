@@ -179,3 +179,21 @@ test('settings and app are emitted before command, and command listeners see the
   bus.command({ cmd: 'setMacroKeys', on: true });
   expect(order).toEqual(['settings', 'app', 'command:true']);
 });
+
+test('setHudPosition saves where the HUD was dragged, and only finite coordinates', () => {
+  const { store, bus, settings } = appBus();
+  bus.command({ cmd: 'setHudPosition', x: 100, y: -20, monitor: 1 });
+  expect(store.get().hud).toMatchObject({ x: 100, y: -20, monitor: 1 }); expect(settings).toHaveLength(1);
+  for (const bad of [{ x: NaN, y: 0, monitor: 0 }, { x: 0, y: Infinity, monitor: 0 }, { x: '1', y: 0, monitor: 0 }, { x: 0, y: 0, monitor: -1 }, { x: 0, y: 0, monitor: 0.5 }, { x: 0, y: 0 }]) {
+    bus.command({ cmd: 'setHudPosition', ...bad } as AppCommand);
+  }
+  expect(store.get().hud).toMatchObject({ x: 100, y: -20, monitor: 1 }); expect(settings).toHaveLength(1);
+});
+
+test('choosing a corner or a monitor drops the dragged position, so the HUD goes to the anchor', () => {
+  const { store, bus } = appBus();
+  bus.command({ cmd: 'setHudPosition', x: 100, y: 200, monitor: 0 });
+  bus.command({ cmd: 'setCorner', corner: 'bottom-left' }); expect(store.get().hud).toMatchObject({ x: null, y: null, corner: 'bottom-left' });
+  bus.command({ cmd: 'setHudPosition', x: 100, y: 200, monitor: 0 });
+  bus.command({ cmd: 'setMonitor', index: 1 }); expect(store.get().hud).toMatchObject({ x: null, y: null, monitor: 1 });
+});

@@ -5,11 +5,11 @@ import { resolve } from 'node:path';
 // Preloads build to out/preload/*.mjs (ESM), so every BrowserWindow uses sandbox: false.
 export default defineConfig({
   main: { build: { rollupOptions: { input: { index: resolve('src/main/index.ts') } } } },
-  preload: { build: { rollupOptions: { input: { engine: resolve('src/preload/engine.ts') } } } },
+  preload: { build: { rollupOptions: { input: { engine: resolve('src/preload/engine.ts'), ui: resolve('src/preload/ui.ts') } } } },
   renderer: {
     root: 'src/renderer',
     plugins: [react()],
-    build: { rollupOptions: { input: { engine: resolve('src/renderer/engine/index.html') } } },
+    build: { rollupOptions: { input: { engine: resolve('src/renderer/engine/index.html'), hud: resolve('src/renderer/hud/index.html'), guide: resolve('src/renderer/guide/index.html') } } },
     worker: { format: 'es' },
   },
 });

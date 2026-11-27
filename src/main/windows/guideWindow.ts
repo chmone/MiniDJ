@@ -1,0 +1,61 @@
+import { BrowserWindow } from 'electron';
+import type { GuideKey } from '../../preload/ui';
+import { ACTION_LABELS } from '../../shared/actions';
+import { KEYPAD_KEYS, type Settings } from '../../shared/settings';
+import type { Bus } from '../bus';
+import type { Rect } from '../hudPlacement';
+import { uiWindowOptions, type UiLink } from './uiLink';
+
+/** The guide's size; its page is laid out for exactly this. */
+export const GUIDE_SIZE = { width: 366, height: 318 } as const;
+
+/** The Music key table: every keypad key with the label of the action it is assigned. */
+export function guideKeys(s: Settings): GuideKey[] {
+  return KEYPAD_KEYS.map((key) => ({ key, label: ACTION_LABELS[s.musicKeys[key]] }));
+}
+
+/**
+ * The keybind guide: a small always-on-top window that shows the key table. It exists only while
+ * shown; closing it destroys the window, so nothing of it keeps running.
+ */
+export class GuideWindow {
+  private win: BrowserWindow | null = null;
+  private keys: GuideKey[];
+
+  constructor(private readonly link: UiLink, bus: Bus, settings: Settings) {
+    this.keys = guideKeys(settings);
+    bus.on('settings', (next: Settings) => {
+      this.keys = guideKeys(next);
+      this.sendKeys();
+    });
+  }
+
+  get isOpen(): boolean {
+    return this.win !== null && !this.win.isDestroyed();
+  }
+
+  /** Opens the guide at `at`, or moves it there if it is open. */
+  show(at: Rect): void {
+    if (this.win && !this.win.isDestroyed()) {
+      this.win.setBounds(at);
+      return;
+    }
+    const win = new BrowserWindow(uiWindowOptions(at));
+    this.win = win;
+    win.setAlwaysOnTop(true, 'screen-saver');
+    win.once('ready-to-show', () => { if (!win.isDestroyed()) win.showInactive(); });
+    win.once('closed', () => { if (this.win === win) this.win = null; });
+    this.link.attach(win.webContents, { loaded: () => this.sendKeys() });
+    win.loadURL('app://minidj/guide/index.html').catch((e: unknown) => console.error('guide window: could not load', e));
+  }
+
+  close(): void {
+    const win = this.win;
+    this.win = null;
+    if (win && !win.isDestroyed()) win.destroy();
+  }
+
+  private sendKeys(): void {
+    if (this.win && !this.win.isDestroyed()) this.win.webContents.send('ui:guide', this.keys);
+  }
+}

@@ -18,6 +18,7 @@ export type AppCommand =
   | { cmd: 'setCorner'; corner: 'bottom-left' | 'bottom-right' }
   | { cmd: 'setMonitor'; index: number }
   | { cmd: 'showGuide'; show: boolean }
+  | { cmd: 'setHudPosition'; x: number; y: number; monitor: number }
   | { cmd: 'toggleHud' }
   | { cmd: 'quit' };
 
@@ -179,6 +180,8 @@ export class Bus extends EventEmitter {
 }
 
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
+const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isIndex = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
 
 /**
  * What a settings command does to the settings; null for a command that is only announced, and
@@ -193,9 +196,11 @@ function settingsPatch(c: AppCommand): ((s: Settings) => void) | null | 'ignore'
     case 'toggleKeypadSwitch': return (s) => { s.keypadSwitchOn = !s.keypadSwitchOn; };
     case 'setMacroKeys': return isBool(c.on) ? (s) => { s.macroKeys = c.on; } : 'ignore';
     case 'toggleHudView': return (s) => { s.hud.view = s.hud.view === 'large' ? 'compact' : 'large'; };
-    case 'setOpacity': return typeof c.value === 'number' && Number.isFinite(c.value) ? (s) => { s.hud.opacity = c.value; } : 'ignore';
-    case 'setCorner': return c.corner === 'bottom-left' || c.corner === 'bottom-right' ? (s) => { s.hud.corner = c.corner; } : 'ignore';
-    case 'setMonitor': return Number.isInteger(c.index) && c.index >= 0 ? (s) => { s.hud.monitor = c.index; } : 'ignore';
+    case 'setOpacity': return isFiniteNumber(c.value) ? (s) => { s.hud.opacity = c.value; } : 'ignore';
+    // Choosing a corner or a monitor puts the HUD at that anchor, so a dragged position is dropped.
+    case 'setCorner': return c.corner === 'bottom-left' || c.corner === 'bottom-right' ? (s) => { s.hud.corner = c.corner; s.hud.x = null; s.hud.y = null; } : 'ignore';
+    case 'setMonitor': return isIndex(c.index) ? (s) => { s.hud.monitor = c.index; s.hud.x = null; s.hud.y = null; } : 'ignore';
+    case 'setHudPosition': return isFiniteNumber(c.x) && isFiniteNumber(c.y) && isIndex(c.monitor) ? (s) => { s.hud.x = c.x; s.hud.y = c.y; s.hud.monitor = c.monitor; } : 'ignore';
     case 'showGuide': return isBool(c.show) ? (s) => { s.hud.guide = c.show; } : 'ignore';
     default: return 'ignore';
   }

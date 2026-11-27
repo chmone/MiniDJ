@@ -5,9 +5,10 @@ import type { Settings } from '../shared/settings';
 import { Bus } from './bus';
 import { SettingsStore } from './settingsStore';
 import { createEngineWindow } from './windows/engineWindow';
+import { HudWindow } from './windows/hudWindow';
+import { UiLink } from './windows/uiLink';
 
 const testMode = process.env.MINIDJ_TEST === '1';
-
 
 if (process.env.MINIDJ_USER_DATA) app.setPath('userData', process.env.MINIDJ_USER_DATA);
 
@@ -38,6 +39,7 @@ void app.whenReady().then(async () => {
   const inputMatch = testMode ? (process.env.MINIDJ_INPUT_MATCH ?? '') : current.musicInputMatch;
   const engine = createEngineWindow({ inputMatch, feel: current.feel, testMode });
   bus.attachEngine(engine.webContents);
+  new HudWindow(bus, new UiLink(bus), current);
   bus.on('settings', (next: Settings) => {
     const prev = current;
     current = next;
