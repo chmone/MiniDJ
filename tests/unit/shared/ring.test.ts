@@ -11,8 +11,9 @@ test('skip discards frames and never passes the writer', () => {
   rd.skip(3); expect(rd.available()).toBe(1); rd.skip(10); expect(rd.available()).toBe(0);
   const l = new Float32Array(2), r = new Float32Array(2); expect(rd.read(l, r, 2)).toBe(0); w.write(Float32Array.of(9), Float32Array.of(10), 1); expect(rd.read(l, r, 2)).toBe(1); expect(l[0]).toBe(9); expect(r[0]).toBe(10);
 });
-test('the counters wrap past 2^32 without losing frames', () => {
-  const h = createRing(6); const header = new Int32Array(h.header); header[0] = -3; header[1] = -3;   // 2^32 - 3 frames written and read
+const spanOf = (capacity: number) => capacity * Math.floor(2 ** 31 / capacity);
+test('the counters wrap at a multiple of the capacity without losing frames', () => {
+  const h = createRing(6); const span = spanOf(6); const header = new Int32Array(h.header); header[0] = span - 3; header[1] = span - 3;   // close to the wrap
   const w = new RingWriter(h), rd = new RingReader(h); const l = new Float32Array(4), r = new Float32Array(4); const seq = (a: number) => Float32Array.from({ length: 4 }, (_, i) => a + i);
   for (let round = 0; round < 4; round++) {
     const base = round * 4;
@@ -21,5 +22,15 @@ test('the counters wrap past 2^32 without losing frames', () => {
     expect(rd.read(l, r, 4)).toBe(4); expect(Array.from(l)).toEqual([base, base + 1, base + 2, base + 3]); expect(r[3]).toBe(base + 103);
     rd.skip(2); expect(rd.available()).toBe(0);
   }
-  expect(new Int32Array(h.header)[0]! >>> 0).toBe((2 ** 32 - 3 + 4 * 6) % 2 ** 32);
+  expect(new Int32Array(h.header)[0]).toBe((span - 3 + 4 * 6) % span); expect(new Int32Array(h.header)[1]).toBe((span - 3 + 4 * 6) % span);
+});
+test('a writer and a reader constructed late, close to the wrap, still see the frames in order', () => {
+  const h = createRing(7); const span = spanOf(7); const header = new Int32Array(h.header); header[0] = span - 9; header[1] = span - 9;
+  const w0 = new RingWriter(h), r0 = new RingReader(h); const seq = (a: number, n: number) => Float32Array.from({ length: n }, (_, i) => a + i);
+  w0.write(seq(0, 5), seq(50, 5), 5); const skipped = new Float32Array(2); r0.read(skipped, skipped, 2);   // 3 frames left unread, counters at span - 4 and span - 7
+  const w = new RingWriter(h), rd = new RingReader(h); expect(rd.available()).toBe(3);
+  expect(w.write(seq(5, 6), seq(55, 6), 6)).toBe(4);   // crosses the span; only four fit
+  const l = new Float32Array(7), r = new Float32Array(7); expect(rd.read(l, r, 7)).toBe(7); expect(Array.from(l)).toEqual([2, 3, 4, 5, 6, 7, 8]); expect(Array.from(r)).toEqual([52, 53, 54, 55, 56, 57, 58]);
+  const rd2 = new RingReader(h), w2 = new RingWriter(h); w2.write(seq(9, 3), seq(59, 3), 3); const l2 = new Float32Array(3), r2 = new Float32Array(3); expect(rd2.read(l2, r2, 3)).toBe(3); expect(Array.from(l2)).toEqual([9, 10, 11]);
+  expect(new Int32Array(h.header)[1]).toBe(3);   // span - 7 + 7 + 3 wraps to 3
 });

@@ -9,6 +9,11 @@ export interface SimOptions {
   jitterMs?: number;
   stallAt?: number;
   stallSeconds?: number;
+  /** Input already in the ring before the first read, in seconds of input. */
+  prefillSeconds?: number;
+  /** The reading side makes no reads from pauseAt for pauseSeconds; that output is recorded as silence. */
+  pauseAt?: number;
+  pauseSeconds?: number;
   signal: (n: number) => [number, number];
 }
 
@@ -31,7 +36,8 @@ function random(seed: number): () => number {
 /**
  * Runs a producer writing 10 ms chunks on its own clock (offset by producerPpm, each chunk delayed
  * by up to jitterMs, nothing delivered during a stall) against an ElasticReader read in 128-frame
- * blocks at 48000 Hz. Deterministic.
+ * blocks at 48000 Hz. Deterministic. maxDelta leaves out the step into and out of a reader pause,
+ * since the output device itself is not playing then.
  */
 export function simulate(o: SimOptions): { l: Float32Array; r: Float32Array; stats: ElasticStats; fillTrace: number[]; ratioTrace: number[]; maxDelta: number } {
   const ring = createRing(o.inputRate);
@@ -55,6 +61,18 @@ export function simulate(o: SimOptions): { l: Float32Array; r: Float32Array; sta
     return Math.max(lastArrival, t + rand() * jitter);
   };
   let nextArrival = arrival(0);
+  const produce = (frames: number): void => {
+    for (let i = 0; i < frames; i++) {
+      const [a, b] = o.signal(produced + i);
+      chunkL[i] = a;
+      chunkR[i] = b;
+    }
+    writer.write(chunkL, chunkR, frames);
+    produced += frames;
+  };
+  for (let left = Math.round((o.prefillSeconds ?? 0) * o.inputRate); left > 0; left -= chunkFrames) produce(Math.min(chunkFrames, left));
+  const pauseAt = o.pauseAt ?? Infinity;
+  const pauseEnd = pauseAt + (o.pauseSeconds ?? 0);
 
   const total = Math.round(o.seconds * OUTPUT_RATE);
   const keep = Math.min(total, Math.round((o.keepSeconds ?? o.seconds) * OUTPUT_RATE));
@@ -66,27 +84,29 @@ export function simulate(o: SimOptions): { l: Float32Array; r: Float32Array; sta
   const ratioTrace: number[] = [];
   let maxDelta = 0;
   let prev = 0;
+  let wasPaused = false;
 
   for (let start = 0; start < total; start += BLOCK) {
     const now = start / OUTPUT_RATE;
     while (nextArrival <= now) {
-      for (let i = 0; i < chunkFrames; i++) {
-        const [a, b] = o.signal(produced + i);
-        chunkL[i] = a;
-        chunkR[i] = b;
-      }
-      writer.write(chunkL, chunkR, chunkFrames);
-      produced += chunkFrames;
+      produce(chunkFrames);
       lastArrival = nextArrival;
       nextArrival = arrival(++chunk);
     }
 
     const n = Math.min(BLOCK, total - start);
-    reader.read(blockL, blockR, n);
+    const paused = now >= pauseAt && now < pauseEnd;
+    if (paused) {
+      blockL.fill(0);
+      blockR.fill(0);
+    } else {
+      reader.read(blockL, blockR, n);
+    }
     for (let i = 0; i < n; i++) {
       const frame = start + i;
       const v = blockL[i]!;
-      if (frame > OUTPUT_RATE) maxDelta = Math.max(maxDelta, Math.abs(v - prev));
+      const across = i === 0 && paused !== wasPaused;
+      if (frame > OUTPUT_RATE && !across && !paused) maxDelta = Math.max(maxDelta, Math.abs(v - prev));
       prev = v;
       const slot = frame - (total - keep);
       if (slot >= 0) {
@@ -95,6 +115,7 @@ export function simulate(o: SimOptions): { l: Float32Array; r: Float32Array; sta
       }
     }
 
+    wasPaused = paused;
     const end = start + n;
     if (Math.floor(end / OUTPUT_RATE) > Math.floor(start / OUTPUT_RATE)) {
       const s = reader.stats();

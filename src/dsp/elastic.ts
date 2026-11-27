@@ -24,6 +24,9 @@ const KI = LOOP_OMEGA * LOOP_OMEGA; // correction per second of fill error per s
 // After each start the correction is held while the smoothed fill settles, then the loop takes
 // over bumplessly, so the fill the start happened to leave never shows up as a pitch step.
 const SETTLE_SECONDS = 4 * FILL_SMOOTH_SECONDS;
+// A raw fill above this many targets means the reading side stalled: fade out, skip to the target
+// and fade back in. It sits well above any fill a clock difference within ±0.5 % produces.
+const RESYNC_TARGETS = 3;
 
 // Output frames handled per inner pass; larger requests are split.
 const MAX_PIECE = 1024;
@@ -41,6 +44,10 @@ function besselI0(x: number): number {
   return sum;
 }
 
+function clamp(x: number, max: number): number {
+  return x > max ? max : x < -max ? -max : x;
+}
+
 /** Raised-cosine gain for step k (0-based) of a fade of n steps rising from 0 to 1. */
 function rise(k: number, n: number): number {
   return 0.5 - 0.5 * Math.cos((Math.PI * (k + 1)) / (n + 1));
@@ -50,7 +57,9 @@ function rise(k: number, n: number): number {
  * Reads a ring written on another clock and plays it out at the output rate. The read position
  * advances by inputRate / outputRate · (1 + e) per output frame, where e comes from a PI loop that
  * holds the smoothed fill at ELASTIC_TARGET_SECONDS. Starts filling; plays with a fade once the
- * target is reached; fades out over the last frames it holds when the ring runs dry.
+ * target is reached, first skipping whatever the ring holds beyond the target; fades out over the
+ * last frames it holds when the ring runs dry. When the ring becomes far too full while playing, it
+ * fades out, skips back to the target and fades in again, without counting an underrun.
  */
 export class ElasticReader {
   private readonly reader: RingReader;
@@ -77,6 +86,7 @@ export class ElasticReader {
   private fadeOutLen = 0;
   private fadeOutPos = 0;
   private settleLeft = 0;
+  private resyncing = false;
 
   private smoothFill = 0;
   private integral = 0;
@@ -139,7 +149,7 @@ export class ElasticReader {
   }
 
   private piece(l: Float32Array, r: Float32Array, off: number, n: number): void {
-    const fill = this.fillFrames();
+    let fill = this.fillFrames();
     const dt = n / this.outputRate;
     this.smoothFill += (fill / this.inputRate - this.smoothFill) * (1 - Math.exp(-dt / FILL_SMOOTH_SECONDS));
 
@@ -149,14 +159,21 @@ export class ElasticReader {
         r.fill(0, off, off + n);
         return;
       }
+      // Nothing is playing yet, so an over-full ring is trimmed to the target without a fade.
+      this.skipToTarget();
+      fill = this.fillFrames();
       this.state = State.Running;
       this.fadeInLeft = this.fadeInFrames;
       this.fadeOutIn = -1;
       this.settleLeft = SETTLE_SECONDS;
-      this.smoothFill = fill / this.inputRate;
     }
 
-    if (this.fadeOutIn < 0) {
+    if (this.fadeOutIn < 0 && fill > RESYNC_TARGETS * this.targetFrames) {
+      this.resyncing = true;
+      this.fadeOutIn = 0;
+      this.fadeOutLen = this.fadeOutFrames;
+      this.fadeOutPos = 0;
+    } else if (this.fadeOutIn < 0) {
       this.control(dt);
       const step = this.baseStep * (1 + this.correction);
       // Output frames whose taps are all available: floor(pos + k·step) + HALF < end.
@@ -175,6 +192,31 @@ export class ElasticReader {
       l.fill(0, off + done, off + n);
       r.fill(0, off + done, off + n);
     }
+    if (done < n || (this.fadeOutIn === 0 && this.fadeOutPos >= this.fadeOutLen)) {
+      this.fadeOutIn = -1;
+      if (this.resyncing) {
+        // Silent now: drop the frames held locally, so no tap ever spans the cut, then the ring's
+        // excess, and come back in from fresh history. The controller carries on as it was.
+        this.resyncing = false;
+        this.bufL.fill(0, 0, HALF - 1);
+        this.bufR.fill(0, 0, HALF - 1);
+        this.len = HALF - 1;
+        this.pos = HALF - 1;
+        this.skipToTarget();
+        this.fadeInLeft = this.fadeInFrames;
+      } else {
+        this.underruns++;
+        this.state = State.Filling;
+        this.fadeInLeft = 0;
+      }
+    }
+  }
+
+  /** Skips ring frames beyond the target fill and re-seeds the fill smoothing with what is left. */
+  private skipToTarget(): void {
+    const excess = Math.floor(this.fillFrames() - this.targetFrames);
+    if (excess > 0) this.reader.skip(excess);
+    this.smoothFill = this.fillFrames() / this.inputRate;
   }
 
   private control(dt: number): void {
@@ -182,15 +224,18 @@ export class ElasticReader {
     if (this.settleLeft > 0) {
       // Hold the correction; keep the integral where the loop would take over without a step.
       this.settleLeft -= dt;
-      this.integral = this.correction - KP * error;
+      this.integral = clamp(this.correction - KP * error, ELASTIC_MAX_ADJUST);
       return;
     }
-    const max = ELASTIC_MAX_ADJUST;
-    this.integral = Math.min(max, Math.max(-max, this.integral + KI * error * dt));
-    this.correction = Math.min(max, Math.max(-max, KP * error + this.integral));
+    // Conditional integration: the integral does not grow while the output is held at its limit.
+    const next = this.integral + KI * error * dt;
+    const wanted = KP * error + next;
+    const pinned = (wanted > ELASTIC_MAX_ADJUST && error > 0) || (wanted < -ELASTIC_MAX_ADJUST && error < 0);
+    if (!pinned) this.integral = clamp(next, ELASTIC_MAX_ADJUST);
+    this.correction = clamp(KP * error + this.integral, ELASTIC_MAX_ADJUST);
   }
 
-  /** Renders up to n frames; returns how many were rendered before the fade-out ended. */
+  /** Renders up to n frames; returns how many were rendered before the fade-out or the input ended. */
   private render(l: Float32Array, r: Float32Array, off: number, n: number, step: number): number {
     // Make sure the window holds every tap the n frames need, as far as the ring allows.
     const need = Math.floor(this.pos + (n - 1) * step) + HALF + 1 - this.len;
@@ -248,13 +293,6 @@ export class ElasticReader {
       pos -= drop;
     }
     this.pos = pos;
-
-    if (k < n || (this.fadeOutIn === 0 && this.fadeOutPos >= this.fadeOutLen)) {
-      this.underruns++;
-      this.state = State.Filling;
-      this.fadeOutIn = -1;
-      this.fadeInLeft = 0;
-    }
     return k;
   }
 }

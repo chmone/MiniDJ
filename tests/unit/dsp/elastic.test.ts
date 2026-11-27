@@ -21,3 +21,14 @@ test('a stalled producer fades out, counts one underrun and recovers', () => {
   expect(o.maxDelta).toBeLessThan(steady(440) * 0.25 * 1.02); expect(rmsDb(o.l.subarray(0, 4.25 * 48000), 4.2 * 48000)).toBeLessThan(-80); expect(rmsDb(o.l, 6 * 48000)).toBeCloseTo(FULL, 1);
 });
 test('left and right stay separate', () => { const o = simulate({ inputRate: 44100, seconds: 5, signal: (n) => [0.25 * Math.sin((2 * Math.PI * 440 * n) / 44100), 0.25 * Math.sin((2 * Math.PI * 1000 * n) / 44100)] }); expect(toneDb(o.l, 1000, 48000, 48000)).toBeLessThan(-70); expect(toneDb(o.r, 440, 48000, 48000)).toBeLessThan(-70); });
+test('an over-full ring at the start is trimmed to the target, with no pitch offset afterwards', () => {
+  const o = simulate({ inputRate: 48000, seconds: 30, prefillSeconds: 0.5, signal: tone(440, 48000) }); expect(o.stats.underruns).toBe(0); expect(o.maxDelta).toBeLessThan(steady(440) * 0.25 * 1.02);
+  for (const f of o.fillTrace.slice(1)) { expect(f).toBeGreaterThan(0.03); expect(f).toBeLessThan(0.16); }
+  for (const r of o.ratioTrace.slice(9)) expect(Math.abs(r - 1)).toBeLessThan(150e-6);
+});
+test('a pause of the reading side is resynced without an underrun, a click or a pitch offset', () => {
+  const o = simulate({ inputRate: 48000, seconds: 60, pauseAt: 20, pauseSeconds: 0.3, signal: tone(440, 48000) }); expect(o.stats.underruns).toBe(0); expect(o.stats.running).toBe(true);
+  expect(o.maxDelta).toBeLessThan(steady(440) * 0.25 * 1.02); expect(rmsDb(o.l, 22 * 48000)).toBeCloseTo(FULL, 1);
+  for (const f of o.fillTrace.slice(21)) { expect(f).toBeGreaterThan(0.03); expect(f).toBeLessThan(0.16); }   // entry k is taken at k + 1 s
+  o.ratioTrace.forEach((r, k) => { if (k >= 9 && k !== 20) expect(Math.abs(r - 1)).toBeLessThan(150e-6); });
+});
