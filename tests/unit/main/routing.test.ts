@@ -104,3 +104,55 @@ test('switching routing off clears routes and lets go; switching it on takes hol
   await at(40000, eng(true)); expect(f.cable).toBe('off');
   on = true; await at(40500, eng(true)); expect(f.cable).toBe('on'); expect(m.state.holding).toBe(true);
 });
+
+// Follow-up: an engine that stops answering, a microphone allowed again, a cable found on, and routing switched back on.
+
+const bare = (f: Fake, o: { enabled?: () => boolean; mic?: () => Access } = {}) => {
+  const clock = { t: 0 };
+  const m = new RoutingManager(f, { routedApps: () => ['spotify.exe'], enabled: o.enabled ?? (() => true), now: () => clock.t, log: () => {}, ...(o.mic ? { micAccess: o.mic } : {}) });
+  return { m, clock };
+};
+
+test('an engine gone stale is let go on the next tick, and taken again a second after it flows', async () => {
+  const f = new Fake(); const { m, clock } = bare(f); await m.start(); m.onEngine(eng(true)); await m.tick();
+  clock.t = 3000; m.onEngine(eng(false), true); await m.tick();
+  expect(f.cable).toBe('off'); expect(m.state.holding).toBe(false);
+  clock.t = 3500; m.onEngine(eng(true)); await m.tick(); expect(f.cable).toBe('off');
+  clock.t = 4400; await m.tick(); expect(f.cable).toBe('off');
+  clock.t = 4600; await m.tick(); expect(f.cable).toBe('on'); expect(m.state.holding).toBe(true);
+});
+
+test('an engine that is gone is let go on the next tick', async () => {
+  const f = new Fake(); const { m, clock } = bare(f); await m.start(); m.onEngine(eng(true)); await m.tick();
+  clock.t = 500; m.onEngine(null); await m.tick();
+  expect(f.cable).toBe('off'); expect(m.state.holding).toBe(false);
+  clock.t = 1000; m.onEngine(eng(true)); await m.tick(); clock.t = 2100; await m.tick();
+  expect(f.cable).toBe('on');
+});
+
+test('a microphone allowed again is picked up on the next tick', async () => {
+  const f = new Fake(); let access: Access = 'denied'; const { m, clock } = bare(f, { mic: () => access }); await m.start();
+  m.onEngine(eng(true)); clock.t = 500; await m.tick(); expect(m.state.problem).toBe('mic-blocked');
+  access = 'granted'; clock.t = 1000; await m.tick();
+  expect(f.cable).toBe('on'); expect(m.state).toMatchObject({ holding: true, problem: null });
+});
+
+test('a cable found on while routing is off at start is switched off', async () => {
+  const f = new Fake(); f.cable = 'on'; const { m } = bare(f, { enabled: () => false }); await m.start();
+  expect(f.calls).toEqual(['off']); expect(m.state.cable).toBe('off');
+});
+
+test('a cable found on while the microphone is blocked is switched off, never on', async () => {
+  const f = new Fake(); f.cable = 'on'; const { m } = bare(f, { mic: () => 'denied' }); await m.start();
+  expect(f.calls).toContain('off'); expect(f.calls).not.toContain('on'); expect(f.cable).toBe('off'); expect(m.state.problem).toBe('mic-blocked');
+});
+
+test('routing switched back on takes hold only once the engine flows', async () => {
+  const f = new Fake(); let on = true; const { m, clock } = bare(f, { enabled: () => on }); await m.start(); m.onEngine(eng(true)); await m.tick();
+  on = false; clock.t = 500; await m.tick(); expect(f.cable).toBe('off');
+  clock.t = 1000; m.onEngine(eng(false)); await m.tick();
+  on = true; f.calls.length = 0; clock.t = 1500; await m.tick(); clock.t = 5000; await m.tick();
+  expect(f.calls).not.toContain('on');
+  clock.t = 5500; m.onEngine(eng(true)); await m.tick();
+  expect(f.cable).toBe('on'); expect(m.state.holding).toBe(true);
+});

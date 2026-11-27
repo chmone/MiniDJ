@@ -62,6 +62,8 @@ export class RoutingManager extends EventEmitter {
   private apps: string[] = [];
 
   private flowing = false;
+  /** The engine stopped answering (its state was forced stale) or is gone: let go without waiting. */
+  private engineLost = false;
   private flowSince: number;
   private input: InputStatus = 'starting';
   private inputSince: number;
@@ -97,15 +99,21 @@ export class RoutingManager extends EventEmitter {
       if (this.holding) return;
       if (!this.o.enabled()) {
         this.released = 'disabled';
+        await this.offIfOn();
         return;
       }
       await this.takeHold();
     });
   }
 
-  /** Records the engine's latest state; call it with every one (null when the engine is gone). */
-  onEngine(s: EngineState | null): void {
+  /**
+   * Records the engine's latest state; call it with every one (null when the engine is gone), with
+   * `stale` true when the state is one forced because the engine stopped answering. A stale or null
+   * state lets go on the next tick; a live engine that reports no flow gets RELEASE_AFTER_MS.
+   */
+  onEngine(s: EngineState | null, stale = false): void {
     const now = this.now();
+    this.engineLost = s === null || stale;
     const flowing = !!s && s.audioFlowing === true;
     if (flowing !== this.flowing) {
       this.flowing = flowing;
@@ -166,7 +174,7 @@ export class RoutingManager extends EventEmitter {
       return;
     }
     if (this.holding) {
-      if (!this.flowing && now - this.flowSince >= RELEASE_AFTER_MS) return this.letGo('engine');
+      if (this.engineLost || (!this.flowing && now - this.flowSince >= RELEASE_AFTER_MS)) return this.letGo('engine');
       if (this.input === 'missing' && now - Math.max(this.inputSince, this.holdSince) >= INPUT_MISSING_AFTER_MS) return this.letGo('retry');
       // Music is moved only onto a cable that MiniDJ can hear.
       const hears = this.input === 'ok' || this.input === 'silent';
@@ -177,9 +185,12 @@ export class RoutingManager extends EventEmitter {
       await this.switchOff();
       if (this.needOff) return;
     }
-    const due = this.released === 'disabled'
-      || (this.released === 'engine' && this.flowing && now - this.flowSince >= RETAKE_AFTER_MS)
-      || (this.released === 'retry' && this.flowing && now >= this.retryAt);
+    // Every take-hold here waits for the engine to flow. A blocked microphone is asked again on every tick.
+    const due = this.flowing && (
+      this.released === 'disabled'
+      || (this.released === 'engine' && now - this.flowSince >= RETAKE_AFTER_MS)
+      || (this.released === 'retry' && now >= this.retryAt)
+      || (this.released === 'retry' && this.problem === 'mic-blocked' && this.micAccess() !== 'denied'));
     if (due) await this.takeHold();
   }
 
@@ -191,6 +202,7 @@ export class RoutingManager extends EventEmitter {
     this.retryAt = now + RETRY_INPUT_MS;
     if (this.micAccess() === 'denied') {
       this.problem = 'mic-blocked';
+      await this.offIfOn();
       return;
     }
     try {
@@ -254,6 +266,22 @@ export class RoutingManager extends EventEmitter {
       }
     }
     await this.switchOff();
+  }
+
+  /** Finds out whether the cable is on, and if it is (or that cannot be told), switches it off. */
+  private async offIfOn(): Promise<void> {
+    if (!this.ctl.available) return this.unavailable();
+    try {
+      this.noteCable(await this.ctl.cableStatus());
+    } catch (e) {
+      // Not knowing is treated as on: the next tick tries to switch it off.
+      this.needOff = true;
+      this.cable = 'on';
+      if (!this.ctl.available) return this.unavailable();
+      this.report(e);
+      return;
+    }
+    if (this.cable === 'on') await this.switchOff();
   }
 
   /** Tries once to switch the cable off; until it succeeds (or the cable is gone) it stays to do. */

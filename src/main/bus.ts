@@ -37,7 +37,7 @@ interface PendingProbe { resolve(r: ProbeResult): void; reject(e: Error): void; 
  * The main process's link to the engine window: actions and commands out, state and probe results
  * in. Emits 'engine' with each new state, once with `audioFlowing` forced false when the engine
  * goes stale (no state for ENGINE_STALE_MS, or its window stops responding), and with null when the
- * engine goes away. Also holds the app-level state: emits 'command' with each AppCommand, and for
+ * engine goes away; its second argument is true only for the state forced by going stale. Also holds the app-level state: emits 'command' with each AppCommand, and for
  * the settings commands 'settings' with the new settings; 'app' with each new AppState (after a
  * settings change, after every 'engine' event and after each change of the routing state).
  */
@@ -151,8 +151,9 @@ export class Bus extends EventEmitter {
     this.emit('command', c);
   }
 
-  private emitEngine(s: EngineState | null): void {
-    this.emit('engine', s);
+  /** `stale` says the state is the last one with `audioFlowing` forced false because the engine stopped answering. */
+  private emitEngine(s: EngineState | null, stale = false): void {
+    this.emit('engine', s, stale);
     this.emit('app', this.appState);
   }
 
@@ -168,7 +169,7 @@ export class Bus extends EventEmitter {
     this.staleTimer = null;
     if (!this.state || this.stale) return;
     this.stale = true;
-    this.emitEngine(this.engineState);
+    this.emitEngine(this.engineState, true);
   }
 
   private send(channel: string, payload: unknown): void {

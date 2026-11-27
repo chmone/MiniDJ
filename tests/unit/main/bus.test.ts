@@ -80,6 +80,14 @@ test('an unresponsive engine window counts as stale at once', () => {
   expect(bus.engineState!.audioFlowing).toBe(true);
 });
 
+test('the engine event says whether its state is one forced by a stale engine', () => {
+  const bus = new Bus(testStore()); const e = fakeEngine(); bus.attachEngine(e.wc);
+  const seen: [boolean | null, boolean][] = [];
+  bus.on('engine', (s: EngineState | null, stale: boolean) => seen.push([s ? s.audioFlowing : null, stale]));
+  e.state(state(1)); vi.advanceTimersByTime(3100); e.state(state(2)); e.emit('unresponsive'); e.destroy();
+  expect(seen).toEqual([[true, false], [false, true], [true, false], [false, true], [null, false]]);
+});
+
 test('the watchdog stops with the engine window', () => {
   const bus = new Bus(testStore());
   const e = fakeEngine();

@@ -114,8 +114,8 @@ function start(): void {
     // It starts once the engine's audio first flows, so the cable is never switched on for an
     // engine that is not running yet.
     let routingStarted = false;
-    bus.on('engine', (s: EngineState | null) => {
-      routing.onEngine(s);
+    bus.on('engine', (s: EngineState | null, stale: boolean) => {
+      routing.onEngine(s, stale);
       if (routingStarted || !s?.audioFlowing) return;
       routingStarted = true;
       void routing.start();
