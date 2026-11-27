@@ -36,17 +36,18 @@ fn exe_name(pid: u32) -> Option<String> {
 }
 
 /// Visits every sound session on every active playback endpoint with its process id,
-/// skipping the system sounds session (pid 0).
+/// skipping the system sounds session (pid 0). An endpoint or a session that Windows will not
+/// describe is skipped, so one bad device cannot hide the sessions on the others.
 fn each(mut visit: impl FnMut(&Endpoint, &IAudioSessionControl2, u32) -> Result<()>) -> Result<()> {
     let en = endpoints::enumerator()?;
     for endpoint in endpoints::list(&en, eRender, DEVICE_STATE_ACTIVE)? {
         // SAFETY: plain COM calls on live objects.
         unsafe {
             let Ok(manager) = endpoint.device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { continue };
-            let sessions = manager.GetSessionEnumerator().context("GetSessionEnumerator")?;
-            let count = sessions.GetCount().context("IAudioSessionEnumerator::GetCount")?;
+            let Ok(sessions) = manager.GetSessionEnumerator() else { continue };
+            let Ok(count) = sessions.GetCount() else { continue };
             for i in 0..count {
-                let control = sessions.GetSession(i).context("IAudioSessionEnumerator::GetSession")?;
+                let Ok(control) = sessions.GetSession(i) else { continue };
                 let Ok(control) = control.cast::<IAudioSessionControl2>() else { continue };
                 let Ok(pid) = control.GetProcessId() else { continue };
                 if pid != 0 {

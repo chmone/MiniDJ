@@ -1,0 +1,115 @@
+#!/usr/bin/env node
+// Puts the unmodified VB-CABLE package (a VB-Audio product, www.vb-cable.com) in vendor/vbcable/.
+//
+//   node scripts/fetch-vendor.mjs [--allow-unpinned]
+//
+// Tries the URLs in vendor/vendor.lock.json in order. A download is accepted only when its SHA-256 is
+// the one recorded for that URL under "sha256", or, with --allow-unpinned, when no hash is recorded
+// for it. A recorded hash that does not match is always refused. On success it prints
+// {"name":"vbcable","url":"…","sha256":"…"} and exits 0; otherwise it exits 1.
+// Node built-ins only. The package is never committed: vendor/vbcable/ is git-ignored.
+
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const lockPath = join(root, 'vendor', 'vendor.lock.json');
+const outDir = join(root, 'vendor', 'vbcable');
+const expected = 'VBCABLE_Setup_x64.exe';
+const DOWNLOAD_TIMEOUT_MS = 120_000;
+const UNPACK_TIMEOUT_MS = 120_000;
+
+function fail(message) {
+  console.error(`fetch-vendor: ${message}`);
+  process.exit(1);
+}
+
+const args = process.argv.slice(2);
+const allowUnpinned = args.includes('--allow-unpinned');
+const unknown = args.filter((a) => a !== '--allow-unpinned');
+if (unknown.length > 0) fail(`unexpected argument ${unknown[0]}`);
+
+let lock;
+try {
+  lock = JSON.parse(readFileSync(lockPath, 'utf8'));
+} catch (e) {
+  fail(`cannot read ${lockPath}: ${e.message}`);
+}
+const entry = lock?.vbcable;
+if (!entry || !Array.isArray(entry.urls) || entry.urls.length === 0) fail(`${lockPath}: vbcable.urls is missing`);
+const pinned = entry.sha256 ?? {};
+
+/** Runs a program, returning a short description of the failure or null on success. */
+function tryRun(file, argv) {
+  const r = spawnSync(file, argv, { encoding: 'utf8', timeout: UNPACK_TIMEOUT_MS });
+  if (r.error) return `${file}: ${r.error.message}`;
+  if (r.status !== 0) return `${file} exited ${r.status}: ${(r.stderr || r.stdout || '').trim()}`;
+  return null;
+}
+
+/** Unpacks `zip` into `dir` with a tool the platform has. */
+function unpack(zip, dir) {
+  const attempts =
+    process.platform === 'win32'
+      ? [
+          ['powershell', ['-NoProfile', '-NonInteractive', '-Command',
+            `Expand-Archive -LiteralPath '${zip.replace(/'/g, "''")}' -DestinationPath '${dir.replace(/'/g, "''")}' -Force`]],
+          ['tar', ['-xf', zip, '-C', dir]],
+        ]
+      : [['unzip', ['-q', '-o', zip, '-d', dir]]];
+  const errors = [];
+  for (const [file, argv] of attempts) {
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    const error = tryRun(file, argv);
+    if (error === null) return;
+    errors.push(error);
+  }
+  throw new Error(`could not unpack: ${errors.join('; ')}`);
+}
+
+const refusals = [];
+for (const url of entry.urls) {
+  let body;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS), redirect: 'follow' });
+    if (!res.ok) {
+      refusals.push(`${url}: HTTP ${res.status}`);
+      continue;
+    }
+    body = Buffer.from(await res.arrayBuffer());
+  } catch (e) {
+    refusals.push(`${url}: ${e.cause?.message ?? e.message}`);
+    continue;
+  }
+  const sha256 = createHash('sha256').update(body).digest('hex');
+  const recorded = pinned[url];
+  if (recorded !== undefined && recorded.toLowerCase() !== sha256) {
+    refusals.push(`${url}: SHA-256 ${sha256} does not match the recorded ${recorded}`);
+    continue;
+  }
+  if (recorded === undefined && !allowUnpinned) {
+    refusals.push(`${url}: SHA-256 ${sha256} is not recorded in vendor/vendor.lock.json (pass --allow-unpinned to accept it)`);
+    continue;
+  }
+  const work = mkdtempSync(join(tmpdir(), 'minidj-vendor-'));
+  try {
+    const zip = join(work, 'vbcable.zip');
+    writeFileSync(zip, body);
+    unpack(zip, outDir);
+  } catch (e) {
+    fail(`${url}: ${e.message}`);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+  if (!existsSync(join(outDir, expected))) {
+    fail(`${url}: the package has no ${expected} at its top level (found: ${readdirSync(outDir).join(', ')})`);
+  }
+  console.log(JSON.stringify({ name: 'vbcable', url, sha256 }));
+  process.exit(0);
+}
+fail(`no usable download:\n  ${refusals.join('\n  ')}`);

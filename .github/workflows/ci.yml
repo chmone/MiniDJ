@@ -39,3 +39,4 @@ jobs:
         with:
           name: minidj-helper
           path: native/helper/target/release/minidj-helper.exe
+          if-no-files-found: error

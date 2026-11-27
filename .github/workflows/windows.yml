@@ -1,0 +1,42 @@
+name: Windows proofs
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'native/**'
+      - 'tests/windows/**'
+      - 'scripts/fetch-vendor.mjs'
+      - 'vendor/**'
+      - '.github/workflows/windows.yml'
+jobs:
+  proofs:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build the helper
+        run: cargo build --release
+        working-directory: native/helper
+        timeout-minutes: 12
+      - name: Fetch the VB-CABLE package
+        run: node scripts/fetch-vendor.mjs --allow-unpinned
+        timeout-minutes: 5
+      - name: Set up the sound devices
+        run: pwsh -NoProfile -File tests/windows/setup-audio.ps1 -Helper native/helper/target/release/minidj-helper.exe
+        timeout-minutes: 12
+      - name: Run the proofs
+        run: node tests/windows/proofs.mjs native/helper/target/release/minidj-helper.exe
+        timeout-minutes: 17
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-proofs
+          path: |
+            windows-proofs.json
+            windows-proofs.log
+            windows-setup.json
+            windows-setup.log
+          if-no-files-found: error

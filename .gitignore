@@ -5,3 +5,7 @@ test-results
 target
 vendor/vbcable
 vendor/bin
+windows-proofs.json
+windows-proofs.log
+windows-setup.json
+windows-setup.log
