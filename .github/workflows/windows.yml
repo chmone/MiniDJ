@@ -22,7 +22,7 @@ jobs:
         working-directory: native/helper
         timeout-minutes: 12
       - name: Fetch the VB-CABLE package
-        run: node scripts/fetch-vendor.mjs --allow-unpinned
+        run: node scripts/fetch-vendor.mjs
         timeout-minutes: 5
       - name: Set up the sound devices
         run: pwsh -NoProfile -File tests/windows/setup-audio.ps1 -Helper native/helper/target/release/minidj-helper.exe
