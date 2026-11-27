@@ -55,6 +55,12 @@ export class Svf {
     if (Math.abs(this.ic2eq) < 1e-20) this.ic2eq = 0;
   }
 
+  /** Put the filter in its steady state for a constant input x (a low-pass then outputs x at once). */
+  prime(x: number): void {
+    this.ic1eq = 0;
+    this.ic2eq = x;
+  }
+
   reset(): void {
     this.ic1eq = 0;
     this.ic2eq = 0;

@@ -4,14 +4,13 @@ import { Svf } from './svf';
 const Q = 0.8;
 /** Distance from centre within which the filtered signal is crossfaded with the dry one. */
 const BLEND_RANGE = 0.25;
-const SETTLE_ITERATIONS = 512;
 
 /** One-knob DJ filter: low-pass on the left of centre, high-pass on the right. */
 export class MusicFilter {
   private readonly svf: [Svf, Svf] = [new Svf(), new Svf()];
   private position = 0;
   private wet = 0;
-  /** After a side change onto the low-pass, settle it on the first input sample instead of starting from silence. */
+  /** After a side change onto the low-pass, prime it with the first input sample instead of starting from silence. */
   private settleOnNextBlock = false;
 
   constructor(private readonly sampleRate: number) {}
@@ -45,9 +44,9 @@ export class MusicFilter {
   }
 
   private processChannel(buf: Float32Array, frames: number, svf: Svf, settle: boolean): void {
-    // A low-pass at rest outputs about 0 where a near-open one outputs about x; feeding it
-    // the first sample as DC lets it converge to that, which avoids a step.
-    if (settle) for (let i = 0; i < SETTLE_ITERATIONS; i++) svf.process(buf[0]!);
+    // A low-pass at rest outputs about 0 where a near-open one outputs about x; priming it
+    // with the first sample puts it in the steady state for that input, which avoids a step.
+    if (settle) svf.prime(buf[0]!);
     const wet = this.wet;
     if (wet === 1) {
       for (let i = 0; i < frames; i++) buf[i] = svf.process(buf[i]!);
