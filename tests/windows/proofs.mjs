@@ -1,7 +1,11 @@
 #!/usr/bin/env node
 // Runs the Windows proofs (P1 to P19) against a built helper:
 //
-//   node tests/windows/proofs.mjs <path-to-minidj-helper.exe>
+//   node tests/windows/proofs.mjs [--this-machine-is-throwaway] <path-to-minidj-helper.exe>
+//
+// The proofs change the machine: they create and remove a local user and grant it a logon right,
+// switch sound devices and defaults, and inject key presses. They therefore refuse to run (exit 2)
+// unless GITHUB_ACTIONS is "true" or --this-machine-is-throwaway is given.
 //
 // Expects the runner set up by tests/windows/setup-audio.ps1: VB-CABLE installed and switched on, and
 // a second playback device named Scream that is the default. Writes windows-proofs.json and
@@ -32,9 +36,21 @@ const OUT_LOG = 'windows-proofs.log';
 const SETUP_JSON = process.env.MINIDJ_SETUP_JSON || 'windows-setup.json';
 const WIN = process.platform === 'win32';
 
-const helperArg = process.argv[2];
-if (!helperArg) {
-  console.error('usage: node tests/windows/proofs.mjs <path-to-helper>');
+const THROWAWAY_FLAG = '--this-machine-is-throwaway';
+const cliArgs = process.argv.slice(2);
+// This must stay ahead of everything else: nothing may be started or written before it.
+if (process.env.GITHUB_ACTIONS !== 'true' && !cliArgs.includes(THROWAWAY_FLAG)) {
+  console.error(
+    'proofs: refusing to run. The proofs create and remove a local user and grant it a logon right, ' +
+      'switch sound devices and defaults, and inject key presses. They are for a throwaway GitHub Actions ' +
+      `runner. To run them on another machine you are prepared to discard, pass ${THROWAWAY_FLAG}.`,
+  );
+  process.exit(2);
+}
+const positional = cliArgs.filter((a) => a !== THROWAWAY_FLAG);
+const helperArg = positional[0];
+if (!helperArg || positional.length > 1) {
+  console.error(`usage: node tests/windows/proofs.mjs [${THROWAWAY_FLAG}] <path-to-helper>`);
   process.exit(1);
 }
 const helperPath = path.resolve(helperArg);
