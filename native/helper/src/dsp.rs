@@ -101,6 +101,39 @@ pub fn measure_last_half(mono: &[f32], hz: f32, rate: f32) -> (f32, f32) {
     (finite(tone_db(tail, hz, rate)), finite(rms_db(tail)))
 }
 
+/// How late a packet may be read after it ended without that counting as a gap before it.
+/// A gap's end is placed up to this much early.
+const READ_SLACK_SECONDS: f64 = 0.05;
+
+/// A recording laid out on the wall clock: `seconds × rate` mono frames, silent wherever no packet landed.
+/// Packets carry no reliable time of their own while nothing plays (loopback then delivers nothing),
+/// so each is placed after the previous one, or later when the time it was read says there was a gap.
+pub struct Timeline { rate: f32, slack: usize, cursor: usize, samples: Vec<f32> }
+
+impl Timeline {
+    pub fn new(seconds: f32, rate: f32) -> Timeline {
+        let total = (f64::from(seconds) * f64::from(rate)).round().max(0.0) as usize;
+        let slack = (READ_SLACK_SECONDS * f64::from(rate)) as usize;
+        Timeline { rate, slack, cursor: 0, samples: vec![0.0; total] }
+    }
+
+    /// Adds a packet that was read `elapsed` after the recording started. Anything past the end is dropped.
+    pub fn add(&mut self, elapsed: std::time::Duration, packet: &[f32]) {
+        let read_at = (elapsed.as_secs_f64() * f64::from(self.rate)) as usize;
+        let start = self.cursor.max(read_at.saturating_sub(packet.len() + self.slack));
+        let total = self.samples.len();
+        let (from, to) = (start.min(total), (start + packet.len()).min(total));
+        self.samples[from..to].copy_from_slice(&packet[..to - from]);
+        self.cursor = start + packet.len();
+    }
+
+    #[cfg(test)]
+    pub fn samples(&self) -> &[f32] { &self.samples }
+
+    /// `(toneDb, rmsDb)` of the last half of the recording's whole length.
+    pub fn levels(&self, hz: f32) -> (f32, f32) { measure_last_half(&self.samples, hz, self.rate) }
+}
+
 #[cfg(test)] mod tests { use super::*;
   #[test] fn measures_a_tone() { let x: Vec<f32> = (0..48000).map(|n| 0.25 * (2.0 * std::f32::consts::PI * 440.0 * n as f32 / 48000.0).sin()).collect(); assert!((tone_db(&x, 440.0, 48000.0) + 12.04).abs() < 0.2); assert!(tone_db(&x, 1000.0, 48000.0) < -70.0); assert!((rms_db(&x) + 15.05).abs() < 0.2); }
   #[test] fn the_tone_survives_every_sample_format() {
@@ -130,5 +163,27 @@ pub fn measure_last_half(mono: &[f32], hz: f32, rate: f32) -> (f32, f32) {
     let silent_tail: Vec<f32> = mono.iter().rev().copied().collect();
     assert!(measure_last_half(&silent_tail, 440.0, 48000.0).0 < -70.0);
     let (tone, rms) = measure_last_half(&[f32::NAN; 8], 440.0, 48000.0); assert!(tone.is_finite() && rms.is_finite());
+  }
+  fn tone(from: usize, frames: usize) -> Vec<f32> { (from..from + frames).map(|n| 0.25 * (2.0 * std::f32::consts::PI * 440.0 * n as f32 / 48000.0).sin()).collect() }
+  fn packets(t: &mut Timeline, from: usize, to: usize) { for start in (from..to).step_by(480) { t.add(std::time::Duration::from_secs_f64((start + 480) as f64 / 48000.0 + 0.005), &tone(start, 480)); } }
+  #[test] fn a_tone_that_stops_part_way_reads_as_silence() {
+    let mut t = Timeline::new(4.0, 48000.0);
+    packets(&mut t, 0, 72000);
+    assert_eq!(t.samples().len(), 192000);
+    let (tone_db, rms) = t.levels(440.0); assert!(tone_db < -70.0 && rms < -70.0, "{tone_db} {rms}");
+    assert_eq!(Timeline::new(2.0, 48000.0).levels(440.0), (-200.0, -200.0));
+  }
+  #[test] fn packets_after_a_gap_land_where_they_were_played() {
+    let mut t = Timeline::new(2.0, 48000.0);
+    packets(&mut t, 0, 24000); packets(&mut t, 72000, 96000);
+    let s = t.samples();
+    assert!(s[24000..69600].iter().all(|&x| x == 0.0)); // the gap, less the 50 ms read slack
+    assert!(s[73000..96000].iter().any(|&x| x.abs() > 0.2));
+    let (tone_db, _) = t.levels(440.0); assert!((tone_db + 18.06).abs() < 0.5, "{tone_db}");
+  }
+  #[test] fn a_late_read_of_back_to_back_packets_leaves_no_gap() {
+    let mut t = Timeline::new(1.0, 48000.0);
+    for start in (0..48000).step_by(480) { t.add(std::time::Duration::from_secs_f64(((start / 9600) * 9600 + 9600) as f64 / 48000.0 + 0.02), &tone(start, 480)); }
+    let (tone_db, _) = t.levels(440.0); assert!((tone_db + 12.04).abs() < 0.2, "{tone_db}");
   }
 }

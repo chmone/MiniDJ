@@ -8,9 +8,11 @@ use std::io::{BufRead, BufReader};
 use std::os::windows::process::CommandExt;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::mpsc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use wasapi::{AudioClient, SampleType, WaveFormat};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 const HZ: f32 = 440.0;
 /// How long the child tone has to report that its stream started.
@@ -20,6 +22,9 @@ const SETTLE: Duration = Duration::from_millis(300);
 /// Slack on top of the expected run time before the watchdog gives up.
 const SLACK_SECONDS: f32 = 15.0;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// The pid whose sessions this command muted (0 for none), so the watchdog can unmute them too.
+static MUTED_PID: AtomicU32 = AtomicU32::new(0);
 
 /// The child tone, ended (and waited for) when dropped, so it never outlives this command.
 struct Tone(Arc<Mutex<Child>>);
@@ -36,11 +41,24 @@ impl Drop for Tone {
     fn drop(&mut self) { Tone::end(&self.0); }
 }
 
-/// Unmutes the child's sessions when dropped, so the mute is not left behind for the next tone.
+/// Unmutes the child's sessions when dropped. Windows remembers a session's mute per program, so a
+/// mute left behind would silence every later `test tone`.
 struct Muted(u32);
 
+impl Muted {
+    fn new(pid: u32) -> Result<Muted> {
+        MUTED_PID.store(pid, Ordering::SeqCst);
+        let guard = Muted(pid);
+        sessions::set_mute(pid, true)?;
+        Ok(guard)
+    }
+}
+
 impl Drop for Muted {
-    fn drop(&mut self) { let _ = sessions::set_mute(self.0, false); }
+    fn drop(&mut self) {
+        let _ = sessions::set_mute(self.0, false);
+        MUTED_PID.store(0, Ordering::SeqCst);
+    }
 }
 
 /// Waits for the child's `{"pid":…}` line, then keeps draining its output.
@@ -67,7 +85,10 @@ fn wait_for_pid(stdout: ChildStdout) -> Result<u32> {
 
 /// The 440 Hz level, in the last half of `seconds` of process `pid`'s own sound.
 fn capture(pid: u32, seconds: f32) -> Result<f32> {
-    let client = AudioClient::new_application_loopback_client(pid, false)
+    // `true` is PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE (wasapi 0.27, src/api.rs): the target and
+    // its children, and the tone has none. `false` would record every other process instead, whatever
+    // the crate's doc comment says.
+    let client = AudioClient::new_application_loopback_client(pid, true)
         .map_err(|e| HelperError::Other(format!("process loopback: {e}")))?;
     // Process loopback has no mix format to ask for; it converts to the format it is given.
     let format = WaveFormat::new(32, 32, SampleType::Float, 48000, 2, None);
@@ -91,6 +112,12 @@ pub fn run(seconds: f32) -> Result<Value> {
     // Some calls (activating process loopback) wait on Windows without a timeout: never hang on them.
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs_f32(budget));
+        let pid = MUTED_PID.load(Ordering::SeqCst);
+        if pid != 0 {
+            // SAFETY: plain call; this thread makes COM calls only after it.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let _ = sessions::set_mute(pid, false);
+        }
         Tone::end(&child);
         println!("{}", json!({ "error": "test muted-capture: timed out" }));
         std::process::exit(1);
@@ -98,8 +125,7 @@ pub fn run(seconds: f32) -> Result<Value> {
     let Some(stdout) = stdout else { return Err(HelperError::Other("test tone: no output pipe".into())) };
     let pid = wait_for_pid(stdout)?;
     let unmuted = capture(pid, seconds)?;
-    sessions::set_mute(pid, true)?;
-    let muted_guard = Muted(pid);
+    let muted_guard = Muted::new(pid)?;
     std::thread::sleep(SETTLE);
     let muted = capture(pid, seconds)?;
     drop(muted_guard);

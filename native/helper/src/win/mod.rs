@@ -34,6 +34,16 @@ pub enum HelperError {
 
 pub type Result<T> = std::result::Result<T, HelperError>;
 
+impl HelperError {
+    /// The error as text, for a caller that reports it in its own words.
+    pub fn message(&self) -> String {
+        match self {
+            HelperError::AccessDenied(m) | HelperError::Other(m) => m.clone(),
+            HelperError::CableMissing(v) => v.to_string(),
+        }
+    }
+}
+
 impl From<windows::core::Error> for HelperError {
     fn from(e: windows::core::Error) -> Self {
         let text = format!("{} (0x{:08X})", e.message(), e.code().0 as u32);

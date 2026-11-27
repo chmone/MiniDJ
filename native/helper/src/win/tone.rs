@@ -2,6 +2,7 @@
 //! shared-mode stream, so per-app routing applies to it. Like a media app, it follows the default
 //! device: it reopens its stream when the default changes or the stream fails.
 
+use super::sessions;
 use super::stream::{self, BUFFER_HNS};
 use super::{HelperError, Result};
 use crate::dsp::{SampleFormat, Sine, TONE_DBFS};
@@ -47,6 +48,12 @@ impl Player {
         };
         player.feed(sine, buf)?;
         player.client.start_stream().map_err(text("IAudioClient::Start"))?;
+        // Windows remembers a session's mute and volume per program: never play muted or turned down.
+        // The started stream's session is listed by this process's id; this runs before the pid is printed.
+        if let Err(e) = sessions::unmute_full(std::process::id()) {
+            player.close();
+            return Err(format!("session volume: {}", e.message()));
+        }
         Ok(player)
     }
 

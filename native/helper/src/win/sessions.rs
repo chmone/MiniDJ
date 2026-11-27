@@ -76,19 +76,34 @@ pub fn list() -> Result<Vec<Session>> {
     Ok(out)
 }
 
-/// Mutes or unmutes every sound session of process `pid`, through its simple volume control.
-pub fn set_mute(pid: u32, mute: bool) -> Result<()> {
+/// Applies `change` to the simple volume control of every sound session of process `pid`.
+fn each_volume(pid: u32, mut change: impl FnMut(&ISimpleAudioVolume) -> Result<()>) -> Result<()> {
     let mut found = false;
     each(|_, control, session_pid| {
         if session_pid == pid {
-            let volume = control.cast::<ISimpleAudioVolume>().context("ISimpleAudioVolume")?;
-            // SAFETY: plain COM call on a live session; no event context.
-            unsafe { volume.SetMute(mute, std::ptr::null()) }.context("ISimpleAudioVolume::SetMute")?;
+            change(&control.cast::<ISimpleAudioVolume>().context("ISimpleAudioVolume")?)?;
             found = true;
         }
         Ok(())
     })?;
     if found { Ok(()) } else { Err(HelperError::Other(format!("no sound session for process {pid}"))) }
+}
+
+/// Mutes or unmutes every sound session of process `pid`.
+pub fn set_mute(pid: u32, mute: bool) -> Result<()> {
+    // SAFETY: plain COM call on a live session; no event context.
+    each_volume(pid, |v| unsafe { v.SetMute(mute, std::ptr::null()) }.context("ISimpleAudioVolume::SetMute"))
+}
+
+/// Unmutes every sound session of process `pid` and sets it to full session volume.
+pub fn unmute_full(pid: u32) -> Result<()> {
+    each_volume(pid, |v| {
+        // SAFETY: plain COM calls on a live session; no event context.
+        unsafe {
+            v.SetMute(false, std::ptr::null()).context("ISimpleAudioVolume::SetMute")?;
+            v.SetMasterVolume(1.0, std::ptr::null()).context("ISimpleAudioVolume::SetMasterVolume")
+        }
+    })
 }
 
 pub fn sessions_json() -> Result<Value> {
