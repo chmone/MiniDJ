@@ -385,7 +385,7 @@ test('no action puts a discontinuity in the sound', () => {
   const actions: MusicActionId[] = ['high_up', 'low_down', 'mid_up', 'music_up', 'music_down', 'filter_down', 'filter_toggle', 'music_mute', 'music_mute', 'clutch', 'clutch', 'music_bass_drop', 'music_normalize'];
   for (let phase = 0; phase < 16; phase++) {
     const ch = make(); const n = SR * 4; const l = sine(1000, 0.1, n, SR, (phase / 16) * 2 * Math.PI), r = l.slice(); let a = 0;
-    for (let i = 0; i < n; i += 128) { if (i % 9600 === 4800 + phase * 3 && a < actions.length) ch.handle({ id: actions[a++]!, phase: 'down' }); ch.process(l.subarray(i, i + 128), r.subarray(i, i + 128), 128); }
+    for (let i = 0; i < n; i += 128) { if (i % 9600 === 4864 && a < actions.length) ch.handle({ id: actions[a++]!, phase: 'down' }); ch.process(l.subarray(i, i + 128), r.subarray(i, i + 128), 128); }
     let peak = 0; for (const v of l) peak = Math.max(peak, Math.abs(v));
     expect(maxDelta(l, 4800)).toBeLessThan(steady * peak * 1.08);
   }
