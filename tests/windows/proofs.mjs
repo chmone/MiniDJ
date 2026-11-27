@@ -1177,6 +1177,18 @@ try {
   New-LocalUser -Name $user -Password $secure -AccountNeverExpires -PasswordNeverExpires | Out-Null
   Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user -ErrorAction SilentlyContinue
   $result.admin = [bool](Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object { $_.Name -like "*\$user" })
+  # A scheduled task with a stored password logs the user on as a batch job, a right that the
+  # Users group does not have on Windows Server: grant it to this user alone.
+  $sid = (Get-LocalUser -Name $user).SID.Value
+  $cfg = "$dir\rights.inf"
+  & secedit /export /cfg $cfg /areas USER_RIGHTS | Out-Null
+  $lines = @(Get-Content -LiteralPath $cfg)
+  $done = $false
+  $out = foreach ($l in $lines) { if ($l -like 'SeBatchLogonRight*') { "$l,*$sid"; $done = $true } else { $l } }
+  if (-not $done) { $out = foreach ($l in $lines) { $l; if ($l -eq '[Privilege Rights]') { "SeBatchLogonRight = *$sid" } } }
+  Set-Content -LiteralPath $cfg -Value $out -Encoding Unicode
+  & secedit /configure /db "$dir\rights.sdb" /cfg $cfg /areas USER_RIGHTS | Out-Null
+  $result.batchRight = $LASTEXITCODE
   $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c $dir\minidj-helper.exe audio cable off > $dir\out.json 2>&1"
   Register-ScheduledTask -TaskName $task -Action $action -User $user -Password $password -RunLevel Limited -Force | Out-Null
   Start-ScheduledTask -TaskName $task
@@ -1188,6 +1200,7 @@ try {
   } while (($state -eq 'Running' -or $info.LastTaskResult -eq 267011 -or $info.LastTaskResult -eq 267009) -and (Get-Date) -lt $deadline)
   $result.state = "$state"
   $result.exit = [int]$info.LastTaskResult
+  $result.lastRun = "$($info.LastRunTime)"
   if (Test-Path "$dir\out.json") { $result.output = (Get-Content -Raw "$dir\out.json").Trim() }
 } catch {
   $result.error = "$_"
