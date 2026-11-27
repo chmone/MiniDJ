@@ -46,3 +46,18 @@ test('routed apps are trimmed, capped and limited in length; the input match mus
   expect(sanitizeSettings({ musicInputMatch: 'z'.repeat(201) }).musicInputMatch).toBe('CABLE Output');
   expect(sanitizeSettings({ musicInputMatch: 'Mix' }).musicInputMatch).toBe('Mix');
 });
+
+test('hostile input does not throw, pollute prototypes or leak into the result', () => {
+  const raw = JSON.parse('{"__proto__":{"polluted":1},"constructor":{"prototype":{"polluted":1}},"hud":{"__proto__":{"polluted":1},"opacity":null,"x":{"a":1},"view":{}},"musicKeys":{"__proto__":"clutch","constructor":"clutch","8":{"a":1},"9":"clutch"},"feel":{"tapSeconds":{},"holdDelaySeconds":[1],"holdSecondsCentreToEnd":null},"routedApps":[["a"],{"b":1},"ok.exe"],"musicInputMatch":{"x":1},"macroKeys":{}}');
+  raw.hud.opacity = NaN; raw.feel.tapSeconds = Infinity;
+  let s!: ReturnType<typeof sanitizeSettings>;
+  expect(() => { s = sanitizeSettings(raw); }).not.toThrow();
+  expect(s).toEqual({ ...DEFAULT_SETTINGS, musicKeys: { ...DEFAULT_SETTINGS.musicKeys, '9': 'clutch', '8': 'none' }, routedApps: ['ok.exe'] });
+  expect(Object.keys(s.musicKeys).sort()).toEqual([...KEYPAD_KEYS].sort());
+  expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  expect(Object.prototype.hasOwnProperty.call(Object.prototype, 'polluted')).toBe(false);
+});
+test('a whitespace-only input match is invalid and a valid one is trimmed', () => {
+  expect(sanitizeSettings({ musicInputMatch: '   ' }).musicInputMatch).toBe('CABLE Output');
+  expect(sanitizeSettings({ musicInputMatch: '  Mix  ' }).musicInputMatch).toBe('Mix');
+});

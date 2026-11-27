@@ -1,5 +1,6 @@
 import { copyFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { sanitizeSettings, type Settings } from '../shared/settings';
 
 /**
@@ -27,8 +28,10 @@ export class SettingsStore {
   update(patch: (s: Settings) => void): Settings {
     const draft = this.get();
     patch(draft);
-    this.current = sanitizeSettings(draft);
-    this.save(this.current);
+    const next = sanitizeSettings(draft);
+    if (isDeepStrictEqual(next, this.current)) return structuredClone(next);
+    this.current = next;
+    this.save(next);
     return structuredClone(this.current);
   }
 
@@ -36,7 +39,7 @@ export class SettingsStore {
   private read(): unknown {
     let text: string;
     try {
-      text = readFileSync(this.file, 'utf8');
+      text = readFileSync(this.file, 'utf8').replace(/^\uFEFF/, '');
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') console.error('Could not read settings:', e);
       return undefined;

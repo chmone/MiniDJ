@@ -1,5 +1,5 @@
 import { expect, test, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
 import { SettingsStore } from '../../../src/main/settingsStore'; import { DEFAULT_SETTINGS } from '../../../src/shared/settings';
 const dir = () => mkdtempSync(join(tmpdir(), 'minidj-set-'));
 test('a missing file gives defaults and update persists', () => { const d = dir(); const a = new SettingsStore(d); expect(a.load()).toEqual(DEFAULT_SETTINGS); a.update((s) => { s.hud.view = 'compact'; }); expect(new SettingsStore(d).load().hud.view).toBe('compact'); expect(existsSync(join(d, 'settings.json.tmp'))).toBe(false); });
@@ -31,4 +31,19 @@ test('a failed save is logged, never thrown, and the new settings stay in memory
   const s = new SettingsStore(d); s.load();
   expect(() => s.update((x) => { x.macroKeys = true; })).not.toThrow();
   expect(s.get().macroKeys).toBe(true); expect(err).toHaveBeenCalled(); err.mockRestore();
+  expect(existsSync(join(d, 'settings.json.tmp'))).toBe(false);
+});
+
+test('an update that changes nothing does not touch the file', () => {
+  const d = dir(); const s = new SettingsStore(d);
+  s.update((x) => { x.macroKeys = true; });
+  const f = join(d, 'settings.json'); utimesSync(f, 1000, 1000);
+  s.update((x) => { x.macroKeys = true; });
+  expect(statSync(f).mtimeMs).toBe(1000000);
+  s.update((x) => { x.macroKeys = false; });
+  expect(statSync(f).mtimeMs).not.toBe(1000000);
+});
+test('a file with a byte-order mark loads normally', () => {
+  const d = dir(); writeFileSync(join(d, 'settings.json'), '\uFEFF' + JSON.stringify({ macroKeys: true }));
+  expect(new SettingsStore(d).load().macroKeys).toBe(true); expect(existsSync(join(d, 'settings.bad.json'))).toBe(false);
 });

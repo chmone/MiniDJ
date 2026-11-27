@@ -146,3 +146,36 @@ test('app is emitted after every engine event, including stale and lost', () => 
   vi.advanceTimersByTime(3100); expect(apps).toHaveLength(2); expect(apps[1]!.engine!.audioFlowing).toBe(false);
   e.destroy(); expect(apps).toHaveLength(3); expect(apps[2]!.engine).toBeNull();
 });
+
+test('commands with a wrong-typed payload, or unknown or non-object commands, change and emit nothing', () => {
+  const { store, bus, commands, settings, apps } = appBus();
+  store.update((x) => { x.keypadSwitchOn = false; x.macroKeys = true; x.hud.view = 'compact'; x.hud.opacity = 0.5; x.hud.corner = 'bottom-left'; x.hud.monitor = 2; x.hud.guide = false; });
+  const before = store.get();
+  const bad: unknown[] = [
+    { cmd: 'setKeypadSwitch', on: 'yes' }, { cmd: 'setKeypadSwitch' }, { cmd: 'setMacroKeys', on: 1 },
+    { cmd: 'setOpacity', value: 'x' }, { cmd: 'setOpacity', value: NaN }, { cmd: 'setOpacity', value: Infinity }, { cmd: 'setOpacity' },
+    { cmd: 'setCorner', corner: 'top' }, { cmd: 'setCorner', corner: 3 },
+    { cmd: 'setMonitor', index: 'a' }, { cmd: 'setMonitor', index: 1.5 }, { cmd: 'setMonitor', index: -1 },
+    { cmd: 'showGuide', show: 'no' }, { cmd: 'showGuide' },
+    null, undefined, 'quit', 5, { cmd: 'explode' }, {},
+  ];
+  for (const c of bad) expect(() => bus.command(c as AppCommand)).not.toThrow();
+  expect(store.get()).toEqual(before);
+  expect(commands).toHaveLength(0); expect(settings).toHaveLength(0); expect(apps).toHaveLength(0);
+  bus.command({ cmd: 'setOpacity', value: 7 }); expect(store.get().hud.opacity).toBe(1);
+});
+
+test('a command that changes nothing is announced but not saved or broadcast', () => {
+  const { bus, commands, settings, apps } = appBus();
+  bus.command({ cmd: 'setOpacity', value: 0.94 }); bus.command({ cmd: 'showGuide', show: true });
+  expect(commands).toHaveLength(2); expect(settings).toHaveLength(0); expect(apps).toHaveLength(0);
+});
+
+test('settings and app are emitted before command, and command listeners see the new settings', () => {
+  const { store, bus } = appBus();
+  const order: string[] = [];
+  bus.on('settings', () => order.push('settings')); bus.on('app', () => order.push('app'));
+  bus.on('command', () => order.push(`command:${store.get().macroKeys}`));
+  bus.command({ cmd: 'setMacroKeys', on: true });
+  expect(order).toEqual(['settings', 'app', 'command:true']);
+});

@@ -74,7 +74,7 @@ export function sanitizeSettings(raw: unknown): Settings {
         .slice(0, MAX_ROUTED_APPS)
     : [...d.routedApps];
 
-  const match = r.musicInputMatch;
+  const match = typeof r.musicInputMatch === 'string' ? r.musicInputMatch.trim() : '';
   return {
     version: 1,
     hud: {
@@ -95,7 +95,7 @@ export function sanitizeSettings(raw: unknown): Settings {
       holdSecondsCentreToEnd: num(feel.holdSecondsCentreToEnd, d.feel.holdSecondsCentreToEnd, 1, 30),
     },
     routedApps,
-    musicInputMatch: typeof match === 'string' && match !== '' && match.length <= MAX_INPUT_MATCH ? match : d.musicInputMatch,
+    musicInputMatch: match !== '' && match.length <= MAX_INPUT_MATCH ? match : d.musicInputMatch,
     startWithWindows: bool(r.startWithWindows, d.startWithWindows),
   };
 }

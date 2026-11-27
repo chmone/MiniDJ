@@ -1,5 +1,6 @@
 import type { WebContents } from 'electron';
 import { EventEmitter } from 'node:events';
+import { isDeepStrictEqual } from 'node:util';
 import type { ProbeResult } from '../dsp/probe';
 import { ENGINE_SAMPLE_RATE } from '../engine/protocol';
 import type { EngineCommand } from '../preload/engine';
@@ -118,17 +119,22 @@ export class Bus extends EventEmitter {
     };
   }
 
-  /** Announces `c`; the settings commands also change and save the settings first. */
+  /**
+   * Announces `c`; the settings commands also change and save the settings first. A command that is
+   * malformed, unknown or has a wrongly typed payload is ignored entirely.
+   */
   command(c: AppCommand): void {
     const patch = settingsPatch(c);
+    if (patch === 'ignore') return;
     if (patch) {
+      const before = this.settings.get();
       const next = this.settings.update(patch);
-      this.emit('command', c);
-      this.emit('settings', next);
-      this.emit('app', this.appState);
-    } else {
-      this.emit('command', c);
+      if (!isDeepStrictEqual(before, next)) {
+        this.emit('settings', next);
+        this.emit('app', this.appState);
+      }
     }
+    this.emit('command', c);
   }
 
   private emitEngine(s: EngineState | null): void {
@@ -172,17 +178,25 @@ export class Bus extends EventEmitter {
   }
 }
 
-/** What a settings command does to the settings, or null for a command that is only announced. */
-function settingsPatch(c: AppCommand): ((s: Settings) => void) | null {
+const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
+
+/**
+ * What a settings command does to the settings; null for a command that is only announced, and
+ * 'ignore' for one that is unknown or carries a wrongly typed or unacceptable value.
+ */
+function settingsPatch(c: AppCommand): ((s: Settings) => void) | null | 'ignore' {
+  if (typeof c !== 'object' || c === null) return 'ignore';
   switch (c.cmd) {
-    case 'setKeypadSwitch': return (s) => { s.keypadSwitchOn = c.on; };
+    case 'toggleHud':
+    case 'quit': return null;
+    case 'setKeypadSwitch': return isBool(c.on) ? (s) => { s.keypadSwitchOn = c.on; } : 'ignore';
     case 'toggleKeypadSwitch': return (s) => { s.keypadSwitchOn = !s.keypadSwitchOn; };
-    case 'setMacroKeys': return (s) => { s.macroKeys = c.on; };
+    case 'setMacroKeys': return isBool(c.on) ? (s) => { s.macroKeys = c.on; } : 'ignore';
     case 'toggleHudView': return (s) => { s.hud.view = s.hud.view === 'large' ? 'compact' : 'large'; };
-    case 'setOpacity': return (s) => { s.hud.opacity = c.value; };
-    case 'setCorner': return (s) => { s.hud.corner = c.corner; };
-    case 'setMonitor': return (s) => { s.hud.monitor = c.index; };
-    case 'showGuide': return (s) => { s.hud.guide = c.show; };
-    default: return null;
+    case 'setOpacity': return typeof c.value === 'number' && Number.isFinite(c.value) ? (s) => { s.hud.opacity = c.value; } : 'ignore';
+    case 'setCorner': return c.corner === 'bottom-left' || c.corner === 'bottom-right' ? (s) => { s.hud.corner = c.corner; } : 'ignore';
+    case 'setMonitor': return Number.isInteger(c.index) && c.index >= 0 ? (s) => { s.hud.monitor = c.index; } : 'ignore';
+    case 'showGuide': return isBool(c.show) ? (s) => { s.hud.guide = c.show; } : 'ignore';
+    default: return 'ignore';
   }
 }
