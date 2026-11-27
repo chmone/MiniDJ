@@ -5,8 +5,9 @@
 //     "calls": [[...args]], "defaultIsCable": false, "fallback"?: string | null }
 // Every run appends its arguments to `calls`. Like Windows, it remembers a routed app's route: a
 // routed session plays on the cable while the cable is on, and on the speakers while it is off.
-// Several runs at once are safe: each reads, changes and writes the file under a lock.
-import { closeSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+// Several runs at once are safe: each reads, changes and writes the file under a lock (see `lock`).
+import { randomUUID } from 'node:crypto';
+import { closeSync, linkSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 
 const CABLE_MATCH = 'VB-Audio Virtual Cable';
 const RENDER_ID = '{0.0.0.00000000}.{cable-render}';
@@ -22,20 +23,69 @@ function print(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
-/** Runs `change` on the state with the file locked; a lock older than five seconds is a leftover. */
-function withState(change) {
-  const lock = `${file}.lock`;
-  const deadline = Date.now() + 10000;
-  for (;;) {
-    try {
-      closeSync(openSync(lock, 'wx'));
-      break;
-    } catch (e) {
-      if (e.code !== 'EEXIST' || Date.now() > deadline) throw e;
-      try { if (Date.now() - statSync(lock).mtimeMs > 5000) rmSync(lock, { force: true }); } catch { /* gone already */ }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-    }
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Whether the process `pid` is still running. */
+function alive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
   }
+}
+
+function readOrNull(path) {
+  try { return readFileSync(path, 'utf8'); } catch { return null; }
+}
+
+/**
+ * Takes the lock file `path` and returns its token. The lock is made whole in one step (a hard link
+ * to a file that already holds the token), so it always names its holder: "<pid> <unique id>".
+ * A lock whose holder is no longer running is a leftover. Only one waiter may remove a given
+ * leftover: the one that creates `<path>.takeover.<its id>` (which is never removed, so it cannot
+ * be won twice), and that waiter removes the lock only if it still holds the same token. A live
+ * holder's lock is never removed by anyone but its holder.
+ */
+function lock(path) {
+  const token = `${process.pid} ${randomUUID()}`;
+  const fresh = `${path}.${randomUUID()}.new`;
+  writeFileSync(fresh, token);
+  const deadline = Date.now() + 10000;
+  try {
+    for (;;) {
+      try {
+        linkSync(fresh, path);
+        return token;
+      } catch (e) {
+        if (e.code !== 'EEXIST' || Date.now() > deadline) throw e;
+      }
+      const seen = readOrNull(path);
+      if (seen !== null && !alive(Number.parseInt(seen, 10))) {
+        try {
+          closeSync(openSync(`${path}.takeover.${seen.replace(/[^\w-]/g, '_')}`, 'wx'));
+          if (readOrNull(path) === seen) rmSync(path, { force: true });
+          continue;
+        } catch (e) {
+          if (e.code !== 'EEXIST') throw e;
+        }
+      }
+      sleep(5);
+    }
+  } finally {
+    rmSync(fresh, { force: true });
+  }
+}
+
+function unlock(path, token) {
+  if (readOrNull(path) === token) rmSync(path, { force: true });
+}
+
+/** Runs `change` on the state with the file locked. */
+function withState(change) {
+  const lockPath = `${file}.lock`;
+  const token = lock(lockPath);
   try {
     const state = JSON.parse(readFileSync(file, 'utf8'));
     state.calls ??= [];
@@ -47,14 +97,8 @@ function withState(change) {
     renameSync(tmp, file);
     return result;
   } finally {
-    rmSync(lock, { force: true });
+    unlock(lockPath, token);
   }
-}
-
-/** The value after `name` in the arguments, if any. */
-function option(name) {
-  const i = args.indexOf(name);
-  return i >= 0 ? args[i + 1] : undefined;
 }
 
 const endpointState = (state) => (state.cable === 'on' ? 'active' : 'disabled');
@@ -82,12 +126,36 @@ function place(state) {
 
 const publicSession = ({ pid, exe, device, deviceId, active }) => ({ pid, exe, device, deviceId, active });
 
-function targetPids(state) {
-  const pid = option('--pid');
-  const exe = option('--exe');
-  const pids = state.sessions
-    .filter((s) => (pid !== undefined ? String(s.pid) === pid : exe !== undefined && s.exe.toLowerCase() === exe.toLowerCase()))
-    .map((s) => s.pid);
+/**
+ * The options after `audio route set|clear`, parsed as the real helper's `cli.rs` does: `--pid` or
+ * `--exe` (not both), and `--match`; anything else is an error.
+ */
+function routeTarget(rest) {
+  const values = {};
+  for (let i = 0; i < rest.length; i += 2) {
+    const name = rest[i];
+    if (!['--pid', '--exe', '--match'].includes(name)) return { error: `unexpected argument ${name}` };
+    if (rest[i + 1] === undefined) return { error: `${name} needs a value` };
+    if (name in values) return { error: `${name} given twice` };
+    values[name] = rest[i + 1];
+  }
+  const { '--pid': pid, '--exe': exe } = values;
+  if (pid !== undefined && exe !== undefined) return { error: 'audio route: give --pid or --exe, not both' };
+  if (pid !== undefined) {
+    if (!/^\d+$/.test(pid) || Number(pid) > 0xffffffff) return { error: `--pid: not a number: ${pid}` };
+    return { pid: Number(pid) };
+  }
+  if (exe !== undefined) return { exe };
+  return { error: 'audio route: --pid or --exe is required' };
+}
+
+/**
+ * The processes a route applies to, as the real helper's `pids_for`: a pid as given, without
+ * looking at the sessions; an exe through the sessions.
+ */
+function targetPids(state, target) {
+  if (target.pid !== undefined) return [target.pid];
+  const pids = state.sessions.filter((s) => s.exe.toLowerCase() === target.exe.toLowerCase()).map((s) => s.pid);
   return [...new Set(pids)].sort((a, b) => a - b);
 }
 
@@ -109,7 +177,11 @@ const commands = {
   'audio route': (state) => {
     const op = args[2];
     if (op !== 'set' && op !== 'clear') return [EXIT_FAILED, { error: `audio route: unknown operation ${op}` }];
-    const pids = targetPids(state);
+    const target = routeTarget(args.slice(3));
+    if (target.error) return [EXIT_FAILED, { error: target.error }];
+    // Like the real helper: the processes first (nothing to route is no error, cable or no cable),
+    // then, for `set` only, the cable.
+    const pids = targetPids(state, target);
     if (pids.length === 0) return [EXIT_OK, { pids }];
     if (op === 'set' && state.cable === 'absent') return [EXIT_CABLE_MISSING, cableJson(state)];
     for (const s of state.sessions) {

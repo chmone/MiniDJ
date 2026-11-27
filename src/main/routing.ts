@@ -74,6 +74,7 @@ export class RoutingManager extends EventEmitter {
   private lastSessions: SessionInfo[] = [];
 
   private busy: Promise<void> | null = null;
+  private prepared = false;
   private started = false;
   private stopped = false;
   private readonly logged = new Set<string>();
@@ -89,6 +90,19 @@ export class RoutingManager extends EventEmitter {
 
   get state(): RoutingState {
     return structuredClone(this.current);
+  }
+
+  /**
+   * For the app's launch, before audio flows and whether or not `start()` ever comes: finds out
+   * whether the cable is on and, as it is not held, switches it off. Until `start()`, ticks do
+   * nothing but retry a switch-off that failed. A missing helper is not named before `start()`.
+   */
+  async prepare(): Promise<void> {
+    if (this.started || this.stopped) return;
+    this.prepared = true;
+    await this.exclusive(async () => {
+      if (!this.started) await this.offIfOn();
+    });
   }
 
   /** Takes hold of the cable now (unless it is held already, routing is off or MiniDJ is ending). */
@@ -128,7 +142,13 @@ export class RoutingManager extends EventEmitter {
 
   /** One decision step. A tick that comes while the previous one's helper calls still run is skipped. */
   tick(): Promise<void> {
-    if (this.busy || !this.started || this.stopped) return Promise.resolve();
+    if (this.busy || this.stopped) return Promise.resolve();
+    if (!this.started) {
+      if (!this.prepared || !this.needOff) return Promise.resolve();
+      return this.exclusive(async () => {
+        if (!this.started && this.needOff) await this.switchOff();
+      });
+    }
     return this.exclusive(() => this.step());
   }
 
@@ -221,7 +241,8 @@ export class RoutingManager extends EventEmitter {
       this.needOff = true;
       const on = this.noteCable(await this.ctl.cableOn());
       if (!on.present) {
-        this.needOff = false;
+        // `cable on` switched on every side there was before it found one missing: one may still be
+        // on. `needOff` stays, and the next `off` (harmless if the cable is really gone) clears it.
         this.problem = 'no-cable';
         return;
       }
@@ -270,14 +291,14 @@ export class RoutingManager extends EventEmitter {
 
   /** Finds out whether the cable is on, and if it is (or that cannot be told), switches it off. */
   private async offIfOn(): Promise<void> {
-    if (!this.ctl.available) return this.unavailable();
+    if (!this.ctl.available) return this.lost();
     try {
       this.noteCable(await this.ctl.cableStatus());
     } catch (e) {
       // Not knowing is treated as on: the next tick tries to switch it off.
       this.needOff = true;
       this.cable = 'on';
-      if (!this.ctl.available) return this.unavailable();
+      if (!this.ctl.available) return this.lost();
       this.report(e);
       return;
     }
@@ -292,7 +313,7 @@ export class RoutingManager extends EventEmitter {
       this.needOff = false;
     } catch (e) {
       this.cable = 'on';
-      if (!this.ctl.available) return this.unavailable();
+      if (!this.ctl.available) return this.lost();
       this.report(e);
     }
   }
@@ -330,6 +351,12 @@ export class RoutingManager extends EventEmitter {
     return s;
   }
 
+  /** The helper cannot be run: nothing more can be switched. It is named a problem only once started. */
+  private lost(): void {
+    if (this.started) return this.unavailable();
+    this.needOff = false;
+  }
+
   private unavailable(): void {
     this.holding = false;
     this.needOff = false;
@@ -357,4 +384,27 @@ export class RoutingManager extends EventEmitter {
     this.logged.add(message);
     this.log(message);
   }
+}
+
+/** What the routing manager needs of the bus: the engine's states, and somewhere to put its own. */
+export interface RoutingBus {
+  on(event: 'engine', listener: (s: EngineState | null, stale: boolean) => void): unknown;
+  setRouting(r: RoutingState): void;
+}
+
+/**
+ * Connects the manager to the app: its state goes to the bus, every engine state (with whether it
+ * is a stale one) comes to it, it is prepared at once (so a cable left on is switched off from
+ * launch) and started on the engine's first flowing state. Resolves once preparing is done.
+ */
+export function attachRouting(routing: RoutingManager, bus: RoutingBus): Promise<void> {
+  routing.on('state', (r: RoutingState) => bus.setRouting(r));
+  let started = false;
+  bus.on('engine', (s, stale) => {
+    routing.onEngine(s, stale);
+    if (started || !s?.audioFlowing) return;
+    started = true;
+    void routing.start();
+  });
+  return routing.prepare();
 }

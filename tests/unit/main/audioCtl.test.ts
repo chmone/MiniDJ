@@ -4,10 +4,11 @@ test('the helper is found by override, then by platform', () => { expect(resolve
 
 // Beyond the brief: the wrapper against the fake helper, which speaks the real helper's language.
 
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { HelperAudioCtl, NullAudioCtl } from '../../../src/main/helper/audioCtl';
+import { endRunsForExit, runJson } from '../../../src/main/helper/jsonProcess';
 
 const FAKE = resolve('tests/support/fake-helper.mjs');
 
@@ -18,7 +19,8 @@ function fakeCtl(state: Record<string, unknown>, timeoutMs?: number) {
   helper.env.MINIDJ_FAKE_HELPER_STATE = file;
   const log: string[] = [];
   const ctl = new HelperAudioCtl(helper, { log: (m) => log.push(m), ...(timeoutMs ? { timeoutMs } : {}) });
-  return { ctl, log, read: () => JSON.parse(readFileSync(file, 'utf8')) as { cable: string; calls: string[][]; sessions: { pid: number; deviceId: string }[] } };
+  const run = (...args: string[]) => runJson(helper, args, 5000);
+  return { ctl, log, run, file, read: () => JSON.parse(readFileSync(file, 'utf8')) as { cable: string; calls: string[][]; sessions: { pid: number; deviceId: string }[] } };
 }
 
 test('the cable commands parse the helper\'s output, and an absent cable is no error', async () => {
@@ -49,16 +51,63 @@ test('sessions, routes and defaults go through the helper', async () => {
 
 test('a route with no cable is an error, and the helper stays available', async () => {
   const f = fakeCtl({ cable: 'absent', sessions: [{ pid: 10, exe: 'Spotify.exe', device: 'Speakers', deviceId: 'spk', active: true }] });
-  // Like the real helper: nothing to route is no error, cable or no cable.
-  expect(await f.ctl.routeSet(11)).toEqual([]);
+  // Like the real helper: a pid is routed whether or not it has a session, so with no cable it is an error.
+  await expect(f.ctl.routeSet(11)).rejects.toThrow(/cable is missing/);
   await expect(f.ctl.routeSet(10)).rejects.toThrow(/cable is missing/);
   expect(f.ctl.available).toBe(true);
+});
+
+test('the fake helper routes like the real one: by pid without looking at the sessions, by exe through them', async () => {
+  const spotify = { pid: 10, exe: 'Spotify.exe', device: 'Speakers', deviceId: 'spk', active: true };
+  const absent = fakeCtl({ cable: 'absent', sessions: [spotify] });
+  expect(await absent.run('audio', 'route', 'set', '--pid', '11')).toMatchObject({ code: 3, json: { present: false } });
+  expect(await absent.run('audio', 'route', 'set', '--exe', 'spotify.exe')).toMatchObject({ code: 3, json: { present: false } });
+  // Nothing to route is no error, cable or no cable: only an exe with no session gives nothing.
+  expect(await absent.run('audio', 'route', 'set', '--exe', 'chrome.exe')).toEqual({ code: 0, json: { pids: [] } });
+  // Clearing needs no cable.
+  expect(await absent.run('audio', 'route', 'clear', '--pid', '11')).toEqual({ code: 0, json: { pids: [11] } });
+  expect(await absent.run('audio', 'route', 'clear', '--exe', 'Spotify.exe')).toEqual({ code: 0, json: { pids: [10] } });
+  expect(await absent.run('audio', 'route', 'clear', '--exe', 'chrome.exe')).toEqual({ code: 0, json: { pids: [] } });
+  const present = fakeCtl({ cable: 'on', sessions: [spotify] });
+  expect(await present.run('audio', 'route', 'set', '--pid', '11')).toEqual({ code: 0, json: { pids: [11] } });
+  expect(await present.run('audio', 'route', 'set', '--exe', 'SPOTIFY.EXE')).toEqual({ code: 0, json: { pids: [10] } });
+  expect(await present.run('audio', 'route', 'set', '--exe', 'chrome.exe')).toEqual({ code: 0, json: { pids: [] } });
+  expect(await present.run('audio', 'route', 'clear', '--pid', '11')).toEqual({ code: 0, json: { pids: [11] } });
+  // Bad arguments are refused as the real parser refuses them.
+  expect((await present.run('audio', 'route', 'set')).code).toBe(1);
+  expect((await present.run('audio', 'route', 'set', '--pid', 'x')).code).toBe(1);
+  expect((await present.run('audio', 'route', 'set', '--pid', '1', '--exe', 'a.exe')).code).toBe(1);
 });
 
 test('the fake helper keeps every call when it is run several times at once', async () => {
   const f = fakeCtl({ cable: 'off' });
   await Promise.all(Array.from({ length: 8 }, (_, i) => (i % 2 ? f.ctl.cableStatus() : f.ctl.sessions())));
   expect(f.read().calls).toHaveLength(8);
+});
+
+test('the fake helper takes over a lock left by a run that died, without letting two runs in at once', async () => {
+  const f = fakeCtl({ cable: 'off' });
+  // A lock whose holder is gone, as a killed run would leave it.
+  writeFileSync(`${f.file}.lock`, '999999999 dead-run');
+  const old = new Date(Date.now() - 60000); utimesSync(`${f.file}.lock`, old, old);
+  await Promise.all(Array.from({ length: 16 }, () => f.ctl.sessions()));
+  expect(f.read().calls).toHaveLength(16);
+});
+
+test('when the app ends, helper runs still going are killed unless they switch the cable off or clear a route', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'minidj-slow-'));
+  const script = join(dir, 'slow.mjs');
+  writeFileSync(script, 'setTimeout(() => {}, 1500);\n');
+  const helper = resolveHelper({ MINIDJ_HELPER: script }, '/res', '/app', process.platform)!;
+  const ended: string[] = [];
+  const track = (args: string[]) => runJson(helper, args, 10000).then((r) => { ended.push(`${args.join(' ')} ${r.code}`); });
+  const runs = [['audio', 'cable', 'on'], ['audio', 'route', 'set', '--pid', '1'], ['audio', 'sessions'], ['audio', 'cable', 'off'], ['audio', 'route', 'clear', '--pid', '1']].map(track);
+  await new Promise((r) => setTimeout(r, 300));
+  endRunsForExit();
+  await new Promise((r) => setTimeout(r, 500));
+  expect(ended.sort()).toEqual(['audio cable on -1', 'audio route set --pid 1 -1', 'audio sessions -1']);
+  await Promise.all(runs);
+  expect(ended.filter((e) => e.endsWith(' 0')).sort()).toEqual(['audio cable off 0', 'audio route clear --pid 1 0']);
 });
 
 test('a helper that does not answer in time is given up', async () => {

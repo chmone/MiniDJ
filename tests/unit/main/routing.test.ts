@@ -1,5 +1,7 @@
-import { expect, test } from 'vitest';
-import { RoutingManager } from '../../../src/main/routing'; import type { AudioCtl, SessionInfo } from '../../../src/main/helper/audioCtl'; import type { EngineState } from '../../../src/shared/state';
+import { expect, test, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import type { RoutingState } from '../../../src/shared/state';
+import { attachRouting, RoutingManager } from '../../../src/main/routing'; import type { AudioCtl, SessionInfo } from '../../../src/main/helper/audioCtl'; import type { EngineState } from '../../../src/shared/state';
 class Fake implements AudioCtl { available = true; cable: 'on' | 'off' | 'absent' = 'off'; sessionsNow: SessionInfo[] = []; calls: string[] = []; defaultIsCable = false; fallback: string | null = 'Speakers'; follow = true;
   status = () => ({ present: this.cable !== 'absent', renderId: this.cable === 'absent' ? null : 'cable', renderState: this.cable === 'on' ? 'active' : 'disabled', captureState: this.cable === 'on' ? 'active' : 'disabled' });
   async cableStatus() { return this.status(); } async cableOn() { this.calls.push('on'); this.cable = 'on'; return this.status(); } async cableOff() { this.calls.push('off'); if (this.cable !== 'absent') this.cable = 'off'; return this.status(); } async cableVolumeFull() { this.calls.push('full'); }
@@ -145,6 +147,47 @@ test('a cable found on while routing is off at start is switched off', async () 
 test('a cable found on while the microphone is blocked is switched off, never on', async () => {
   const f = new Fake(); f.cable = 'on'; const { m } = bare(f, { mic: () => 'denied' }); await m.start();
   expect(f.calls).toContain('off'); expect(f.calls).not.toContain('on'); expect(f.cable).toBe('off'); expect(m.state.problem).toBe('mic-blocked');
+});
+
+// Fix round 1: a switch-on that finds the cable gone, and a cable left on before the engine ever flows.
+
+test('a switch-on that finds the cable gone still switches it off on the next tick', async () => {
+  class Vanishing extends Fake { override async cableOn() { this.calls.push('on'); this.cable = 'on'; return { ...this.status(), present: false }; } }
+  const f = new Vanishing(); const { m, clock } = bare(f); await m.start();
+  expect(m.state.problem).toBe('no-cable'); expect(f.calls).toEqual(['on']);
+  m.onEngine(eng(true)); clock.t = 500; await m.tick();
+  expect(f.calls).toEqual(['on', 'off']);
+});
+
+test('before it is started, a prepared manager switches off a cable it finds on, and retries a failure', async () => {
+  class Stubborn extends Fake { failOff = 1; override async cableOff() { if (this.failOff-- > 0) { this.calls.push('off'); throw new Error('off failed'); } return super.cableOff(); } }
+  const f = new Stubborn(); f.cable = 'on'; const { m, clock } = bare(f); await m.prepare();
+  expect(f.calls).toEqual(['off']); expect(f.cable).toBe('on'); expect(m.state.holding).toBe(false);
+  clock.t = 500; await m.tick();
+  expect(f.calls).toEqual(['off', 'off']); expect(f.cable).toBe('off');
+  clock.t = 1000; await m.tick(); expect(f.calls).toEqual(['off', 'off']);
+  // Nothing else happens before start, and start works as before.
+  await m.start(); expect(f.calls).toEqual(['off', 'off', 'on', 'full']);
+});
+
+test('a prepared manager leaves an off cable alone and does not name a missing helper before it starts', async () => {
+  const f = new Fake(); const { m } = bare(f); await m.prepare(); expect(f.calls).toEqual([]);
+  const g = new Fake(); g.available = false; const n = bare(g).m; await n.prepare(); expect(n.state.problem).toBeNull();
+  await n.start(); expect(n.state.problem).toBe('helper-missing');
+});
+
+test('the wiring prepares at once, and starts on the first flowing engine state', async () => {
+  const f = new Fake(); f.cable = 'on'; const { m } = bare(f);
+  const bus = Object.assign(new EventEmitter(), { routing: [] as RoutingState[], setRouting(r: RoutingState) { this.routing.push(r); } });
+  await attachRouting(m, bus);
+  expect(f.calls).toEqual(['off']);
+  bus.emit('engine', eng(false), false); bus.emit('engine', null, false);
+  await new Promise((r) => setTimeout(r, 10)); expect(f.calls).toEqual(['off']);
+  bus.emit('engine', eng(true), false);
+  await vi.waitFor(() => expect(f.calls).toEqual(['off', 'on', 'full']));
+  expect(bus.routing.at(-1)).toMatchObject({ cable: 'on', holding: true });
+  // The stale flag reaches the manager: a stale state lets go on the next tick.
+  bus.emit('engine', eng(false), true); await m.tick(); expect(f.cable).toBe('off');
 });
 
 test('routing switched back on takes hold only once the engine flows', async () => {

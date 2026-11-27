@@ -4,15 +4,15 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { handleAppProtocol, registerAppScheme } from './appProtocol';
 import type { Settings } from '../shared/settings';
-import type { EngineState, RoutingState } from '../shared/state';
 import type { AppCommand } from './bus';
 import { Bus } from './bus';
 import { HelperAudioCtl, NullAudioCtl, type AudioCtl } from './helper/audioCtl';
 import { resolveHelper } from './helper/helperPath';
+import { endRunsForExit } from './helper/jsonProcess';
 import { FocusedKeySource } from './keys/focusedKeySource';
 import { KeyService } from './keys/keyService';
 import { QuitState } from './quitState';
-import { RoutingManager, type MicAccess } from './routing';
+import { attachRouting, RoutingManager, type MicAccess } from './routing';
 import { SettingsStore } from './settingsStore';
 import { ShutdownSteps } from './shutdown';
 import { createTray } from './tray';
@@ -47,6 +47,11 @@ function runElevated(file: string, args: string[]): Promise<void> {
     child.once('exit', () => resolve());
   });
 }
+
+// A helper still switching the cable on or routing an app when the app ends is stopped; one that
+// is switching it off or clearing a route is left to finish.
+app.once('quit', () => endRunsForExit());
+process.once('exit', () => endRunsForExit());
 
 if (process.env.MINIDJ_USER_DATA) app.setPath('userData', process.env.MINIDJ_USER_DATA);
 
@@ -110,16 +115,9 @@ function start(): void {
     const testApps = testMode ? process.env.MINIDJ_ROUTED_APPS : undefined;
     const routedApps = () => (testApps !== undefined ? testApps.split(',').map((a) => a.trim()).filter((a) => a !== '') : current.routedApps);
     const routing = new RoutingManager(ctl, { routedApps, enabled: () => current.routingOn, micAccess: microphoneAccess });
-    routing.on('state', (r: RoutingState) => bus.setRouting(r));
-    // It starts once the engine's audio first flows, so the cable is never switched on for an
-    // engine that is not running yet.
-    let routingStarted = false;
-    bus.on('engine', (s: EngineState | null, stale: boolean) => {
-      routing.onEngine(s, stale);
-      if (routingStarted || !s?.audioFlowing) return;
-      routingStarted = true;
-      void routing.start();
-    });
+    // A cable left on is switched off from launch; routing starts once the engine's audio first
+    // flows, so the cable is never switched on for an engine that is not running yet.
+    void attachRouting(routing, bus);
     const routingTimer = setInterval(() => void routing.tick(), ROUTING_TICK_MS);
     let installing = false;
     bus.on('command', (c: AppCommand) => {
