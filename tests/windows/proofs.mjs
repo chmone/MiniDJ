@@ -331,7 +331,9 @@ const screamIsDefault = (d) => Boolean(defaultRender(d)?.name.includes(SPEAKER))
 
 async function cableState(ctx) {
   const r = await ctx.helper(['audio', 'cable', 'status']);
-  return { code: r.code, render: r.json?.render?.state ?? null, capture: r.json?.capture?.state ?? null };
+  const extra = Array.isArray(r.json?.extra) ? r.json.extra.map((e) => `${e.name}: ${e.state}`) : [];
+  const extraStates = Array.isArray(r.json?.extra) ? r.json.extra.map((e) => e.state) : [];
+  return { code: r.code, render: r.json?.render?.state ?? null, capture: r.json?.capture?.state ?? null, extra, extraStates };
 }
 
 /** Polls `audio cable status` until both sides are in `state` or `ms` pass. */
@@ -339,7 +341,8 @@ async function waitCable(ctx, state, ms, t0 = now()) {
   let last;
   for (;;) {
     last = await cableState(ctx);
-    if (last.render === state && last.capture === state) return { ok: true, ms: now() - t0, last };
+    // Every endpoint with the cable's name must follow, not only the two sides.
+    if (last.render === state && last.capture === state && last.extraStates.every((e) => e === state)) return { ok: true, ms: now() - t0, last };
     if (now() - t0 >= ms) return { ok: false, ms: null, last };
     await ctx.sleep(250);
   }
@@ -354,7 +357,7 @@ async function cableSwitch(ctx, on, waitMs = 5000) {
   return { code: r.code, immediate, ok: r.code === 0 && w.ok, ms: w.ms, last: w.last, error: r.json?.error };
 }
 
-const stateText = (s) => `render ${s?.render ?? '?'}, capture ${s?.capture ?? '?'}`;
+const stateText = (s) => `render ${s?.render ?? '?'}, capture ${s?.capture ?? '?'}${s?.extra?.length ? `, also ${s.extra.join(', ')}` : ''}`;
 
 /** The preconditions of every sound proof: cable on, Scream the default playback device. */
 async function audioBase(ctx) {
