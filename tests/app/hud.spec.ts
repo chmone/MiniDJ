@@ -103,14 +103,18 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     const h = await launchApp(); const hud = await h.windowByPath('/hud/'); await expect(hud.getByTestId('eq-high-value')).toHaveText('+0.0');
     // This test's own launch: the process that launchApp just started.
     const child = h.app.process();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const exited = new Promise<boolean>((resolve) => {
       if (child.exitCode !== null || child.signalCode !== null) resolve(true);
       child.once('exit', () => resolve(true));
-      setTimeout(() => resolve(false), 5000);
+      timer = setTimeout(() => resolve(false), 5000);
     });
     child.kill(signal);
-    expect(await exited).toBe(true);
+    const ok = await exited;
+    clearTimeout(timer);
+    // Closed before any failure is reported, so nothing is left running.
     await h.close();
+    expect(ok).toBe(true);
   });
 }
 

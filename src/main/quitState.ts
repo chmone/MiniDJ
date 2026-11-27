@@ -9,22 +9,46 @@
  */
 export type QuitSignal = 'before-quit' | 'will-quit' | 'session-end' | 'query-session-end';
 
-/** Whether a window's close may be prevented (and turned into a hide), given the quit signals seen so far. */
-export function mayPreventClose(seen: readonly QuitSignal[]): boolean {
-  return seen.length === 0;
+/**
+ * A shutdown request (`query-session-end`) allows closes for this long. It may be cancelled (another
+ * app vetoes it, or the user does), and then no `session-end` follows and the app keeps running.
+ */
+export const QUERY_SESSION_END_WINDOW_MS = 10000;
+
+export interface SeenSignal { signal: QuitSignal; at: number }
+
+/**
+ * Whether a window's close may be prevented (and turned into a hide) at time `now` (ms), given the
+ * quit signals seen so far. Any signal but a shutdown request ends that for good; a shutdown
+ * request does only for QUERY_SESSION_END_WINDOW_MS after the latest one.
+ */
+export function mayPreventClose(seen: readonly SeenSignal[], now: number): boolean {
+  let lastRequest = -Infinity;
+  for (const s of seen) {
+    if (s.signal !== 'query-session-end') return false;
+    lastRequest = Math.max(lastRequest, s.at);
+  }
+  return now - lastRequest > QUERY_SESSION_END_WINDOW_MS;
 }
 
 interface Emitter { on(event: string, listener: (...args: unknown[]) => void): unknown }
 
+/**
+ * The signals seen so far, with when they came. It runs no timer: a shutdown request wears off by
+ * comparing times when a window asks, so there is nothing to clear and nothing keeps the process alive.
+ */
 export class QuitState {
-  private readonly signals: QuitSignal[] = [];
+  private readonly signals: SeenSignal[] = [];
 
-  note(s: QuitSignal): void {
-    if (!this.signals.includes(s)) this.signals.push(s);
+  note(signal: QuitSignal): void {
+    const at = Date.now();
+    const known = this.signals.find((s) => s.signal === signal);
+    if (known) known.at = at;
+    else this.signals.push({ signal, at });
   }
 
   get seen(): readonly QuitSignal[] {
-    return this.signals;
+    return this.signals.map((s) => s.signal);
   }
 
   get quitting(): boolean {
@@ -32,7 +56,7 @@ export class QuitState {
   }
 
   mayPreventClose(): boolean {
-    return mayPreventClose(this.signals);
+    return mayPreventClose(this.signals, Date.now());
   }
 
   /** Listens to the app's `before-quit` and `will-quit`. */
