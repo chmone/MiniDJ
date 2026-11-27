@@ -133,6 +133,33 @@ function Start-AudioService {
     Get-Service AudioEndpointBuilder, Audiosrv | Format-Table -AutoSize Name, Status, StartType | Out-String | Write-Host
 }
 
+# Windows' microphone privacy setting decides whether desktop programs may open any recording device,
+# the cable's included: when it is off, every capture fails with "Access is denied". Allow it for
+# this machine and this user.
+function Grant-MicrophoneAccess {
+    Write-Stage 'Allow programs to record (microphone privacy)'
+    $store = 'SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone'
+    foreach ($key in "HKLM:\$store", "HKLM:\$store\NonPackaged", "HKCU:\$store", "HKCU:\$store\NonPackaged") {
+        $before = (Get-ItemProperty -Path $key -Name Value -ErrorAction SilentlyContinue).Value
+        if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+        Set-ItemProperty -Path $key -Name Value -Value 'Allow' -Type String
+        Write-Host "$key Value: $(if ($before) { $before } else { '(unset)' }) -> Allow"
+    }
+    $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppPrivacy'
+    if (-not (Test-Path $policy)) { New-Item -Path $policy -Force | Out-Null }
+    Set-ItemProperty -Path $policy -Name LetAppsAccessMicrophone -Value 1 -Type DWord
+    Write-Host "$policy LetAppsAccessMicrophone -> 1 (force allow)"
+}
+
+# Records briefly from the cable, to show in the log whether recording is allowed.
+function Test-CableRecording {
+    Write-Stage 'Check that the cable can be recorded'
+    $r = Invoke-Helper @('test', 'listen', '--capture', 'CABLE Output', '--hz', '440', '--seconds', '1')
+    if ($r.ExitCode -ne 0) {
+        Write-Host "::warning::setup-audio: recording from CABLE Output still fails (exit $($r.ExitCode)); the cable proofs will fail"
+    }
+}
+
 # --- Shared: the Scream package, which also carries devcon ----------------------------------------
 
 function Get-ScreamPackage {
@@ -325,10 +352,12 @@ function Save-Result([string] $ErrorText) {
 $failure = $null
 try {
     Start-AudioService
+    Grant-MicrophoneAccess
     Install-Cable
     Install-SecondDevice
     Set-DefaultDevices
     Enable-Cable
+    Test-CableRecording
 } catch {
     $failure = "$_"
     Write-Host "::error::setup-audio: $failure"
