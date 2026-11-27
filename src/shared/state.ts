@@ -18,3 +18,11 @@ export interface EngineState {
   input: { status: InputStatus; label: string | null; fillMs: number; underruns: number };
   music: MusicState;
 }
+
+export interface AppState {
+  engine: EngineState | null;
+  mode: 'music';
+  keypad: { switchOn: boolean; numLockOff: boolean; armed: boolean; available: boolean };
+  hud: { view: 'compact' | 'large'; opacity: number };
+  source: { label: string };
+}

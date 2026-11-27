@@ -1,0 +1,48 @@
+import { expect, test } from 'vitest';
+import { DEFAULT_SETTINGS, KEYPAD_KEYS, sanitizeSettings } from '../../../src/shared/settings';
+test('garbage becomes defaults', () => { for (const raw of [null, 5, 'x', [], { hud: 7, musicKeys: 'no', feel: null }]) expect(sanitizeSettings(raw)).toEqual(DEFAULT_SETTINGS); });
+test('valid fields survive and invalid ones are replaced one by one', () => {
+  const s = sanitizeSettings({ hud: { view: 'compact', opacity: 7, corner: 'top', x: 10, y: 'a' }, macroKeys: true, musicKeys: { '8': 'clutch', '9': 'explode' }, feel: { tapSeconds: 99, holdDelaySeconds: 0.5 }, routedApps: ['a.exe', '', 3] });
+  expect(s.hud.view).toBe('compact'); expect(s.hud.opacity).toBe(1); expect(s.hud.corner).toBe('bottom-right'); expect(s.hud.x).toBe(10); expect(s.hud.y).toBeNull(); expect(s.macroKeys).toBe(true);
+  expect(s.musicKeys['8']).toBe('clutch'); expect(s.musicKeys['9']).toBe('none'); expect(s.musicKeys['5']).toBe('mid_down'); expect(s.feel).toEqual({ tapSeconds: 0.5, holdDelaySeconds: 0.5, holdSecondsCentreToEnd: 6 }); expect(s.routedApps).toEqual(['a.exe']);
+});
+test('the defaults are the HUD layout', () => { expect(DEFAULT_SETTINGS.musicKeys).toMatchObject({ '8': 'high_down', '9': 'high_up', '0': 'filter_down', '.': 'filter_up', '7': 'music_mute', '+': 'clutch', '-': 'bass_reset', 'enter': 'filter_toggle', '/': 'none', '*': 'none' }); });
+
+test('the result shares nothing with the defaults or the input, and the defaults cannot be changed', () => {
+  const a = sanitizeSettings(null);
+  a.hud.view = 'compact'; a.musicKeys['0'] = 'none'; a.feel.tapSeconds = 0.4; a.routedApps.push('x.exe');
+  expect(DEFAULT_SETTINGS.hud.view).toBe('large'); expect(DEFAULT_SETTINGS.musicKeys['0']).toBe('filter_down');
+  expect(DEFAULT_SETTINGS.feel.tapSeconds).toBe(0.06); expect(DEFAULT_SETTINGS.routedApps).toEqual(['Spotify.exe']);
+  expect(sanitizeSettings(null)).toEqual(DEFAULT_SETTINGS);
+  expect(() => { (DEFAULT_SETTINGS.hud as { view: string }).view = 'compact'; }).toThrow();
+  const raw = { routedApps: ['a.exe'], feel: { tapSeconds: 0.1 } };
+  const b = sanitizeSettings(raw);
+  b.routedApps.push('b.exe'); b.feel.tapSeconds = 0.2;
+  expect(raw).toEqual({ routedApps: ['a.exe'], feel: { tapSeconds: 0.1 } });
+  expect(sanitizeSettings({ version: 7 }).version).toBe(1);
+});
+test('hud position, monitor and booleans are checked', () => {
+  const s = sanitizeSettings({ hud: { x: Infinity, y: -5.5, monitor: -1, guide: 'yes' }, keypadSwitchOn: 'no', macroKeys: 1, startWithWindows: true });
+  expect(s.hud.x).toBeNull(); expect(s.hud.y).toBe(-5.5); expect(s.hud.monitor).toBe(0); expect(s.hud.guide).toBe(true);
+  expect(s.keypadSwitchOn).toBe(true); expect(s.macroKeys).toBe(false); expect(s.startWithWindows).toBe(true);
+  expect(sanitizeSettings({ hud: { monitor: 1.5 } }).hud.monitor).toBe(0);
+  expect(sanitizeSettings({ hud: { monitor: 2 } }).hud.monitor).toBe(2);
+});
+test('numbers: non-numeric gives the default, numeric is clamped', () => {
+  expect(sanitizeSettings({ hud: { opacity: 'x' } }).hud.opacity).toBe(0.94);
+  expect(sanitizeSettings({ hud: { opacity: 0 } }).hud.opacity).toBe(0.2);
+  expect(sanitizeSettings({ feel: { tapSeconds: 'a', holdDelaySeconds: 0, holdSecondsCentreToEnd: 100 } }).feel).toEqual({ tapSeconds: 0.06, holdDelaySeconds: 0.1, holdSecondsCentreToEnd: 30 });
+});
+test('musicKeys always has exactly the 16 keys with known actions', () => {
+  const s = sanitizeSettings({ musicKeys: { '1': 'none', zzz: 'clutch', '2': 5 } });
+  expect(Object.keys(s.musicKeys).sort()).toEqual([...KEYPAD_KEYS].sort()); expect(KEYPAD_KEYS).toHaveLength(16);
+  expect(s.musicKeys['1']).toBe('none'); expect(s.musicKeys['2']).toBe('none');
+});
+test('routed apps are trimmed, capped and limited in length; the input match must be a sensible string', () => {
+  expect(sanitizeSettings({ routedApps: ['  a.exe  ', '   ', 'x'.repeat(261), 'y'.repeat(260)] }).routedApps).toEqual(['a.exe', 'y'.repeat(260)]);
+  expect(sanitizeSettings({ routedApps: Array.from({ length: 30 }, (_, i) => `a${i}.exe`) }).routedApps).toHaveLength(16);
+  expect(sanitizeSettings({ routedApps: [] }).routedApps).toEqual([]);
+  expect(sanitizeSettings({ musicInputMatch: '' }).musicInputMatch).toBe('CABLE Output');
+  expect(sanitizeSettings({ musicInputMatch: 'z'.repeat(201) }).musicInputMatch).toBe('CABLE Output');
+  expect(sanitizeSettings({ musicInputMatch: 'Mix' }).musicInputMatch).toBe('Mix');
+});

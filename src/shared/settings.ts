@@ -1,0 +1,101 @@
+import { DEFAULT_FEEL, MUSIC_ACTIONS, type Feel, type MusicActionId } from './actions';
+import { clamp } from './math';
+
+export type KeypadKey = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '.' | '/' | '*' | '-' | '+' | 'enter';
+export const KEYPAD_KEYS: readonly KeypadKey[] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '/', '*', '-', '+', 'enter'];
+
+export interface Settings {
+  version: 1;
+  hud: { view: 'compact' | 'large'; x: number | null; y: number | null; monitor: number; corner: 'bottom-left' | 'bottom-right'; opacity: number; guide: boolean };
+  keypadSwitchOn: boolean;
+  macroKeys: boolean;
+  musicKeys: Record<KeypadKey, MusicActionId | 'none'>;
+  feel: Feel;
+  routedApps: string[];
+  musicInputMatch: string;
+  startWithWindows: boolean;
+}
+
+function deepFreeze<T>(o: T): T {
+  if (o && typeof o === 'object') {
+    for (const v of Object.values(o)) deepFreeze(v);
+    Object.freeze(o);
+  }
+  return o;
+}
+
+export const DEFAULT_SETTINGS: Settings = deepFreeze<Settings>({
+  version: 1,
+  hud: { view: 'large', x: null, y: null, monitor: 0, corner: 'bottom-right', opacity: 0.94, guide: true },
+  keypadSwitchOn: true,
+  macroKeys: false,
+  musicKeys: {
+    '0': 'filter_down', '.': 'filter_up', '2': 'low_down', '3': 'low_up', '5': 'mid_down', '6': 'mid_up',
+    '8': 'high_down', '9': 'high_up', '1': 'music_down', '4': 'music_up', '7': 'music_mute',
+    '+': 'clutch', '-': 'bass_reset', '*': 'none', '/': 'none', 'enter': 'filter_toggle',
+  },
+  feel: { ...DEFAULT_FEEL },
+  routedApps: ['Spotify.exe'],
+  musicInputMatch: 'CABLE Output',
+  startWithWindows: false,
+});
+
+const MAX_ROUTED_APPS = 16;
+const MAX_APP_NAME = 260;
+const MAX_INPUT_MATCH = 200;
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const bool = (v: unknown, dflt: boolean): boolean => (typeof v === 'boolean' ? v : dflt);
+const num = (v: unknown, dflt: number, lo: number, hi: number): number => (typeof v === 'number' && Number.isFinite(v) ? clamp(v, lo, hi) : dflt);
+const oneOf = <T extends string>(v: unknown, allowed: readonly T[], dflt: T): T => (allowed.includes(v as T) ? (v as T) : dflt);
+const coordinate = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/**
+ * Turns anything (a parsed file, garbage, an old version) into valid settings: every valid field
+ * is kept, every invalid one gets its default. Always returns a fresh object.
+ */
+export function sanitizeSettings(raw: unknown): Settings {
+  const d = DEFAULT_SETTINGS;
+  const r = isRecord(raw) ? raw : {};
+  const hud = isRecord(r.hud) ? r.hud : {};
+  const keys = isRecord(r.musicKeys) ? r.musicKeys : {};
+  const feel = isRecord(r.feel) ? r.feel : {};
+
+  const musicKeys = {} as Settings['musicKeys'];
+  for (const k of KEYPAD_KEYS) {
+    musicKeys[k] = k in keys ? oneOf(keys[k], [...MUSIC_ACTIONS, 'none'], 'none') : d.musicKeys[k];
+  }
+
+  const routedApps = Array.isArray(r.routedApps)
+    ? r.routedApps
+        .filter((a): a is string => typeof a === 'string')
+        .map((a) => a.trim())
+        .filter((a) => a !== '' && a.length <= MAX_APP_NAME)
+        .slice(0, MAX_ROUTED_APPS)
+    : [...d.routedApps];
+
+  const match = r.musicInputMatch;
+  return {
+    version: 1,
+    hud: {
+      view: oneOf(hud.view, ['compact', 'large'], d.hud.view),
+      x: coordinate(hud.x),
+      y: coordinate(hud.y),
+      monitor: typeof hud.monitor === 'number' && Number.isInteger(hud.monitor) && hud.monitor >= 0 ? hud.monitor : d.hud.monitor,
+      corner: oneOf(hud.corner, ['bottom-left', 'bottom-right'], d.hud.corner),
+      opacity: num(hud.opacity, d.hud.opacity, 0.2, 1),
+      guide: bool(hud.guide, d.hud.guide),
+    },
+    keypadSwitchOn: bool(r.keypadSwitchOn, d.keypadSwitchOn),
+    macroKeys: bool(r.macroKeys, d.macroKeys),
+    musicKeys,
+    feel: {
+      tapSeconds: num(feel.tapSeconds, d.feel.tapSeconds, 0.01, 0.5),
+      holdDelaySeconds: num(feel.holdDelaySeconds, d.feel.holdDelaySeconds, 0.1, 2),
+      holdSecondsCentreToEnd: num(feel.holdSecondsCentreToEnd, d.feel.holdSecondsCentreToEnd, 1, 30),
+    },
+    routedApps,
+    musicInputMatch: typeof match === 'string' && match !== '' && match.length <= MAX_INPUT_MATCH ? match : d.musicInputMatch,
+    startWithWindows: bool(r.startWithWindows, d.startWithWindows),
+  };
+}

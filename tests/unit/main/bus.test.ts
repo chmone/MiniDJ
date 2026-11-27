@@ -1,7 +1,13 @@
 import { EventEmitter } from 'node:events';
 import type { WebContents } from 'electron';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { Bus, ENGINE_STALE_MS } from '../../../src/main/bus';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Bus, ENGINE_STALE_MS, type AppCommand } from '../../../src/main/bus';
+import { SettingsStore } from '../../../src/main/settingsStore';
+import type { AppState } from '../../../src/shared/state';
+import type { Settings } from '../../../src/shared/settings';
 import type { EngineState } from '../../../src/shared/state';
 
 /** Just enough of a WebContents for the bus: its ipc emitter, its own events and send. */
@@ -27,13 +33,15 @@ const state = (seq: number): EngineState => ({
   music: { gainDb: 0, muted: false, clutched: false, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, peakDb: [-20, -20] },
 });
 
+const testStore = () => new SettingsStore(mkdtempSync(join(tmpdir(), 'minidj-bus-')));
+
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 test('the stale limit is three seconds', () => expect(ENGINE_STALE_MS).toBe(3000));
 
 test('an engine that stops reporting is no longer flowing, and a new state restores it', () => {
-  const bus = new Bus();
+  const bus = new Bus(testStore());
   const e = fakeEngine();
   bus.attachEngine(e.wc);
   const events: (EngineState | null)[] = [];
@@ -57,7 +65,7 @@ test('an engine that stops reporting is no longer flowing, and a new state resto
 });
 
 test('an unresponsive engine window counts as stale at once', () => {
-  const bus = new Bus();
+  const bus = new Bus(testStore());
   const e = fakeEngine();
   bus.attachEngine(e.wc);
   const events: (EngineState | null)[] = [];
@@ -73,11 +81,68 @@ test('an unresponsive engine window counts as stale at once', () => {
 });
 
 test('the watchdog stops with the engine window', () => {
-  const bus = new Bus();
+  const bus = new Bus(testStore());
   const e = fakeEngine();
   bus.attachEngine(e.wc);
   e.state(state(1));
   e.destroy();
   expect(bus.engineState).toBeNull();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+function appBus() {
+  const store = testStore();
+  const bus = new Bus(store);
+  const commands: AppCommand[] = []; const settings: Settings[] = []; const apps: AppState[] = [];
+  bus.on('command', (c: AppCommand) => commands.push(c));
+  bus.on('settings', (s: Settings) => settings.push(s));
+  bus.on('app', (a: AppState) => apps.push(a));
+  return { store, bus, commands, settings, apps };
+}
+
+test('the app state is built from the settings and the engine state', () => {
+  const { bus } = appBus();
+  expect(bus.appState).toEqual({
+    engine: null, mode: 'music',
+    keypad: { switchOn: true, numLockOff: true, armed: true, available: true },
+    hud: { view: 'large', opacity: 0.94 }, source: { label: 'MUSIC' },
+  });
+  const e = fakeEngine(); bus.attachEngine(e.wc); e.state(state(4));
+  expect(bus.appState.engine!.seq).toBe(4);
+  bus.command({ cmd: 'setKeypadSwitch', on: false });
+  expect(bus.appState.keypad).toEqual({ switchOn: false, numLockOff: true, armed: false, available: true });
+});
+
+test('settings commands update the store and emit command, settings and app', () => {
+  const { store, bus, commands, settings, apps } = appBus();
+  bus.command({ cmd: 'toggleKeypadSwitch' });
+  expect(store.get().keypadSwitchOn).toBe(false);
+  expect(commands).toEqual([{ cmd: 'toggleKeypadSwitch' }]); expect(settings).toHaveLength(1); expect(apps).toHaveLength(1);
+  expect(settings[0]!.keypadSwitchOn).toBe(false); expect(apps[0]!.keypad.switchOn).toBe(false);
+  bus.command({ cmd: 'toggleKeypadSwitch' }); expect(store.get().keypadSwitchOn).toBe(true);
+  bus.command({ cmd: 'setMacroKeys', on: true }); expect(store.get().macroKeys).toBe(true);
+  bus.command({ cmd: 'toggleHudView' }); expect(store.get().hud.view).toBe('compact'); expect(bus.appState.hud.view).toBe('compact');
+  bus.command({ cmd: 'toggleHudView' }); expect(store.get().hud.view).toBe('large');
+  bus.command({ cmd: 'setOpacity', value: 0.5 }); expect(bus.appState.hud.opacity).toBe(0.5);
+  bus.command({ cmd: 'setOpacity', value: 7 }); expect(store.get().hud.opacity).toBe(1);
+  bus.command({ cmd: 'setCorner', corner: 'bottom-left' }); expect(store.get().hud.corner).toBe('bottom-left');
+  bus.command({ cmd: 'setMonitor', index: 2 }); expect(store.get().hud.monitor).toBe(2);
+  bus.command({ cmd: 'showGuide', show: false }); expect(store.get().hud.guide).toBe(false);
+  expect(commands).toHaveLength(10); expect(settings).toHaveLength(10); expect(apps).toHaveLength(10);
+});
+
+test('toggleHud and quit are only announced', () => {
+  const { store, bus, commands, settings, apps } = appBus();
+  const before = store.get();
+  bus.command({ cmd: 'toggleHud' }); bus.command({ cmd: 'quit' });
+  expect(commands).toEqual([{ cmd: 'toggleHud' }, { cmd: 'quit' }]);
+  expect(settings).toHaveLength(0); expect(apps).toHaveLength(0); expect(store.get()).toEqual(before);
+});
+
+test('app is emitted after every engine event, including stale and lost', () => {
+  const { bus, apps } = appBus();
+  const e = fakeEngine(); bus.attachEngine(e.wc);
+  e.state(state(1)); expect(apps).toHaveLength(1); expect(apps[0]!.engine!.audioFlowing).toBe(true);
+  vi.advanceTimersByTime(3100); expect(apps).toHaveLength(2); expect(apps[1]!.engine!.audioFlowing).toBe(false);
+  e.destroy(); expect(apps).toHaveLength(3); expect(apps[2]!.engine).toBeNull();
 });

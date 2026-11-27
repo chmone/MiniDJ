@@ -4,7 +4,21 @@ import type { ProbeResult } from '../dsp/probe';
 import { ENGINE_SAMPLE_RATE } from '../engine/protocol';
 import type { EngineCommand } from '../preload/engine';
 import type { ActionEvent } from '../shared/actions';
-import type { EngineState } from '../shared/state';
+import type { Settings } from '../shared/settings';
+import type { AppState, EngineState } from '../shared/state';
+import type { SettingsStore } from './settingsStore';
+
+export type AppCommand =
+  | { cmd: 'setKeypadSwitch'; on: boolean }
+  | { cmd: 'toggleKeypadSwitch' }
+  | { cmd: 'setMacroKeys'; on: boolean }
+  | { cmd: 'toggleHudView' }
+  | { cmd: 'setOpacity'; value: number }
+  | { cmd: 'setCorner'; corner: 'bottom-left' | 'bottom-right' }
+  | { cmd: 'setMonitor'; index: number }
+  | { cmd: 'showGuide'; show: boolean }
+  | { cmd: 'toggleHud' }
+  | { cmd: 'quit' };
 
 /** How much longer than its own length a probe may take before it is given up. */
 const PROBE_GRACE_SECONDS = 5;
@@ -17,7 +31,9 @@ interface PendingProbe { resolve(r: ProbeResult): void; reject(e: Error): void; 
  * The main process's link to the engine window: actions and commands out, state and probe results
  * in. Emits 'engine' with each new state, once with `audioFlowing` forced false when the engine
  * goes stale (no state for ENGINE_STALE_MS, or its window stops responding), and with null when the
- * engine goes away.
+ * engine goes away. Also holds the app-level state: emits 'command' with each AppCommand, and for
+ * the settings commands 'settings' with the new settings; 'app' with each new AppState (after a
+ * settings change and after every 'engine' event).
  */
 export class Bus extends EventEmitter {
   private engine: WebContents | null = null;
@@ -27,6 +43,10 @@ export class Bus extends EventEmitter {
   private nextProbeId = 1;
   private readonly probes = new Map<number, PendingProbe>();
 
+  constructor(private readonly settings: SettingsStore) {
+    super();
+  }
+
   attachEngine(wc: WebContents): void {
     this.lose(new Error('engine replaced'));
     this.engine = wc;
@@ -35,7 +55,7 @@ export class Bus extends EventEmitter {
       this.state = s;
       this.stale = false;
       this.watch();
-      this.emit('engine', s);
+      this.emitEngine(s);
     });
     wc.ipc.on('engine:probe', (_e, r: ProbeResult) => {
       const p = this.engine === wc && r ? this.probes.get(r.id) : undefined;
@@ -85,6 +105,37 @@ export class Bus extends EventEmitter {
     return this.state && this.stale ? { ...this.state, audioFlowing: false } : this.state;
   }
 
+  get appState(): AppState {
+    const s = this.settings.get();
+    const numLockOff = true;
+    return {
+      engine: this.engineState,
+      mode: 'music',
+      // The real values come with the Windows keypad work.
+      keypad: { switchOn: s.keypadSwitchOn, numLockOff, armed: s.keypadSwitchOn && numLockOff, available: true },
+      hud: { view: s.hud.view, opacity: s.hud.opacity },
+      source: { label: 'MUSIC' },
+    };
+  }
+
+  /** Announces `c`; the settings commands also change and save the settings first. */
+  command(c: AppCommand): void {
+    const patch = settingsPatch(c);
+    if (patch) {
+      const next = this.settings.update(patch);
+      this.emit('command', c);
+      this.emit('settings', next);
+      this.emit('app', this.appState);
+    } else {
+      this.emit('command', c);
+    }
+  }
+
+  private emitEngine(s: EngineState | null): void {
+    this.emit('engine', s);
+    this.emit('app', this.appState);
+  }
+
   /** Restarts the countdown after which the latest state is stale. */
   private watch(): void {
     if (this.staleTimer !== null) clearTimeout(this.staleTimer);
@@ -97,7 +148,7 @@ export class Bus extends EventEmitter {
     this.staleTimer = null;
     if (!this.state || this.stale) return;
     this.stale = true;
-    this.emit('engine', this.engineState);
+    this.emitEngine(this.engineState);
   }
 
   private send(channel: string, payload: unknown): void {
@@ -116,7 +167,22 @@ export class Bus extends EventEmitter {
     this.stale = false;
     if (this.state !== null) {
       this.state = null;
-      this.emit('engine', null);
+      this.emitEngine(null);
     }
+  }
+}
+
+/** What a settings command does to the settings, or null for a command that is only announced. */
+function settingsPatch(c: AppCommand): ((s: Settings) => void) | null {
+  switch (c.cmd) {
+    case 'setKeypadSwitch': return (s) => { s.keypadSwitchOn = c.on; };
+    case 'toggleKeypadSwitch': return (s) => { s.keypadSwitchOn = !s.keypadSwitchOn; };
+    case 'setMacroKeys': return (s) => { s.macroKeys = c.on; };
+    case 'toggleHudView': return (s) => { s.hud.view = s.hud.view === 'large' ? 'compact' : 'large'; };
+    case 'setOpacity': return (s) => { s.hud.opacity = c.value; };
+    case 'setCorner': return (s) => { s.hud.corner = c.corner; };
+    case 'setMonitor': return (s) => { s.hud.monitor = c.index; };
+    case 'showGuide': return (s) => { s.hud.guide = c.show; };
+    default: return null;
   }
 }
