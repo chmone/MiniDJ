@@ -24,13 +24,18 @@ export type MicAccess = 'granted' | 'denied' | 'unknown';
 export interface RoutingOptions {
   routedApps: () => string[];
   enabled: () => boolean;
+  /** Whether a guard is watching, ready to switch the cable off if MiniDJ goes. Without one the cable is not held. */
+  guarded?: () => boolean;
   now?: () => number;
   micAccess?: () => MicAccess;
   log?: (message: string) => void;
 }
 
-/** Why the cable is not held: the engine stopped (retake when it flows again), routing is off, MiniDJ is ending, or wait for the next try. */
-type Released = 'engine' | 'disabled' | 'stopped' | 'retry';
+/**
+ * Why the cable is not held: the engine stopped (retake when it flows again), routing is off, no
+ * guard is watching (retake once one is), MiniDJ is ending, or wait for the next try.
+ */
+type Released = 'engine' | 'disabled' | 'unguarded' | 'stopped' | 'retry';
 
 /** At most this many distinct messages are remembered as already logged. */
 const MAX_LOGGED = 50;
@@ -40,13 +45,15 @@ const MAX_LOGGED = 50;
  * and gives it back to the speakers whenever it cannot. Holding means: the cable is on, and the
  * chosen apps are routed to it once MiniDJ hears the cable. It lets go (clears the routes, then
  * switches the cable off) when the engine stops flowing, the input goes missing, routing is
- * switched off, or `stop()` is called. All decisions happen in `tick()`; `onEngine()` only records.
+ * switched off, no guard is watching, the cable is found switched off by someone else (see
+ * `recheckCable()`), or `stop()` is called. All decisions happen in `tick()`; `onEngine()` only records.
  * Neither throws: helper failures are logged once per distinct message. A helper call that fails
  * while the cable may be on leaves the manager switching it off on every tick until that succeeds.
  * Emits 'state' with each new RoutingState.
  */
 export class RoutingManager extends EventEmitter {
   private readonly now: () => number;
+  private readonly guarded: () => boolean;
   private readonly micAccess: () => MicAccess;
   private readonly log: (message: string) => void;
 
@@ -54,6 +61,10 @@ export class RoutingManager extends EventEmitter {
   private holding = false;
   private released: Released = 'retry';
   private retryAt = Infinity;
+  /** After letting go of a cable found switched off by someone else, no retake before this. */
+  private retakeNotBefore = -Infinity;
+  /** Asked to look at the cable again: while holding, find out whether it is still on. */
+  private recheck = false;
   /** The cable may be on although it is not held: switch it off on the next tick. */
   private needOff = false;
   private cable: 'on' | 'off' | 'absent' = 'off';
@@ -82,6 +93,7 @@ export class RoutingManager extends EventEmitter {
   constructor(private readonly ctl: AudioCtl, private readonly o: RoutingOptions) {
     super();
     this.now = o.now ?? Date.now;
+    this.guarded = o.guarded ?? (() => true);
     this.micAccess = o.micAccess ?? (() => 'granted');
     this.log = o.log ?? ((m) => console.warn(m));
     this.flowSince = this.now();
@@ -116,8 +128,22 @@ export class RoutingManager extends EventEmitter {
         await this.offIfOn();
         return;
       }
+      if (!this.guarded()) {
+        this.released = 'unguarded';
+        this.problem = 'no-guard';
+        await this.offIfOn();
+        return;
+      }
       await this.takeHold();
     });
+  }
+
+  /**
+   * Asks the manager to look at the cable again (the guard may have switched it off): if it is no
+   * longer on while held, the next tick lets go properly and takes hold again RETAKE_AFTER_MS later.
+   */
+  recheckCable(): void {
+    if (this.holding) this.recheck = true;
   }
 
   /**
@@ -193,8 +219,26 @@ export class RoutingManager extends EventEmitter {
       this.problem = null;
       return;
     }
+    // No guard, no hold: if MiniDJ died now, nothing would give the music back to the speakers.
+    if (!this.guarded()) {
+      if (this.holding) await this.letGo('unguarded');
+      else if (this.needOff) await this.switchOff();
+      this.released = 'unguarded';
+      this.problem = 'no-guard';
+      return;
+    }
+    if (this.problem === 'no-guard') this.problem = null;
     if (this.holding) {
       if (this.engineLost || (!this.flowing && now - this.flowSince >= RELEASE_AFTER_MS)) return this.letGo('engine');
+      if (this.recheck) {
+        this.noteCable(await this.ctl.cableStatus());
+        this.recheck = false;
+        if (this.cable !== 'on') {
+          await this.letGo('engine');
+          this.retakeNotBefore = now + RETAKE_AFTER_MS;
+          return;
+        }
+      }
       if (this.input === 'missing' && now - Math.max(this.inputSince, this.holdSince) >= INPUT_MISSING_AFTER_MS) return this.letGo('retry');
       // Music is moved only onto a cable that MiniDJ can hear.
       const hears = this.input === 'ok' || this.input === 'silent';
@@ -208,7 +252,8 @@ export class RoutingManager extends EventEmitter {
     // Every take-hold here waits for the engine to flow. A blocked microphone is asked again on every tick.
     const due = this.flowing && (
       this.released === 'disabled'
-      || (this.released === 'engine' && now - this.flowSince >= RETAKE_AFTER_MS)
+      || this.released === 'unguarded'
+      || (this.released === 'engine' && now - this.flowSince >= RETAKE_AFTER_MS && now >= this.retakeNotBefore)
       || (this.released === 'retry' && now >= this.retryAt)
       || (this.released === 'retry' && this.problem === 'mic-blocked' && this.micAccess() !== 'denied'));
     if (due) await this.takeHold();
@@ -267,6 +312,7 @@ export class RoutingManager extends EventEmitter {
   /** Clears the routes of the running routed apps (best effort), then switches the cable off. */
   private async letGo(why: Released): Promise<void> {
     this.holding = false;
+    this.recheck = false;
     this.released = why;
     this.retryAt = this.now() + RETRY_INPUT_MS;
     this.problem = null;
@@ -395,16 +441,25 @@ export interface RoutingBus {
 /**
  * Connects the manager to the app: its state goes to the bus, every engine state (with whether it
  * is a stale one) comes to it, it is prepared at once (so a cable left on is switched off from
- * launch) and started on the engine's first flowing state. Resolves once preparing is done.
+ * launch) and started on the engine's first flowing state, not before `startAfter` has settled
+ * (the guard's launch: a guard watches before the cable can go on). Resolves once preparing is done.
  */
-export function attachRouting(routing: RoutingManager, bus: RoutingBus): Promise<void> {
+export function attachRouting(routing: RoutingManager, bus: RoutingBus, o: { startAfter?: Promise<unknown> } = {}): Promise<void> {
   routing.on('state', (r: RoutingState) => bus.setRouting(r));
   let started = false;
-  bus.on('engine', (s, stale) => {
-    routing.onEngine(s, stale);
-    if (started || !s?.audioFlowing) return;
+  let ready = o.startAfter === undefined;
+  let flowing = false;
+  const maybeStart = () => {
+    if (started || !ready || !flowing) return;
     started = true;
     void routing.start();
+  };
+  const settle = () => { ready = true; maybeStart(); };
+  o.startAfter?.then(settle, settle);
+  bus.on('engine', (s, stale) => {
+    routing.onEngine(s, stale);
+    flowing = !!s?.audioFlowing;
+    maybeStart();
   });
   return routing.prepare();
 }

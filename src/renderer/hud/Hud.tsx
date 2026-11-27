@@ -33,7 +33,7 @@ const SOURCE = { labelX: 20, y: 58, gainSize: 15, statusY: 84, meterLeft: 116, m
 
 const STATUS_COLOUR: Record<StatusText, string> = {
   PLAYING: 'var(--green)', CLUTCH: 'var(--orange)', MUTED: 'var(--red)', 'NO SOUND': 'var(--orange)', 'NO INPUT': 'var(--red)', STARTING: 'var(--muted)',
-  'CHECK OUTPUT': 'var(--orange)', 'NO CABLE': 'var(--red)', 'NO SPEAKERS': 'var(--red)', 'MIC BLOCKED': 'var(--red)',
+  'CHECK OUTPUT': 'var(--orange)', 'NO CABLE': 'var(--red)', 'NO SPEAKERS': 'var(--red)', 'MIC BLOCKED': 'var(--red)', 'NO GUARD': 'var(--red)',
 };
 
 /** The level meter falls by this factor every 100 ms… */

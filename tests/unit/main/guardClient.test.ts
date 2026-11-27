@@ -1,0 +1,158 @@
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { AudioClock, GuardClient, beatHealthy, type GuardDeps } from '../../../src/main/helper/guardClient';
+// The client logs what goes wrong to the console by default; these tests cause that on purpose.
+beforeEach(() => { vi.spyOn(console, 'warn').mockImplementation(() => {}); });
+afterEach(() => { vi.restoreAllMocks(); });
+const rig = () => { const r = { launches: [] as string[][], beats: [] as string[], alive: true, fail: false, deps: null as unknown as GuardDeps }; r.deps = { launch: async (args) => { r.launches.push(args); return r.fail ? null : { pid: 500 + r.launches.length }; }, writeBeat: (t) => { r.beats.push(t); }, isAlive: () => r.alive }; return r; };
+test('it launches the guard and beats ok or bad with a rising counter', async () => { const r = rig(); let healthy = true; const g = new GuardClient(r.deps, { pid: 77, beatFile: '/u/guard.beat', healthy: () => healthy }); await g.start(); expect(r.launches).toEqual([['guard', 'watch', '--parent', '77', '--beat-file', '/u/guard.beat', '--timeout-ms', '3000']]); expect(r.beats).toEqual(['bad 0']); await g.beat(); healthy = false; await g.beat(); expect(r.beats).toEqual(['bad 0', 'ok 1', 'bad 2']); });
+test('a guard that has gone is launched again once things are healthy', async () => { const r = rig(); let healthy = false; const g = new GuardClient(r.deps, { pid: 1, beatFile: 'f', healthy: () => healthy }); await g.start(); r.alive = false; for (let i = 0; i < 20; i++) await g.beat(); expect(g.launches).toBe(1); healthy = true; for (let i = 0; i < 10; i++) await g.beat(); expect(g.launches).toBe(2); });
+test('a failed launch is tried again at the next check', async () => { const r = rig(); r.fail = true; const g = new GuardClient(r.deps, { pid: 1, beatFile: 'f', healthy: () => true }); await g.start(); r.fail = false; for (let i = 0; i < 10; i++) await g.beat(); expect(r.launches).toHaveLength(2); });
+test('stop writes stop and then stays quiet', async () => { const r = rig(); const g = new GuardClient(r.deps, { pid: 1, beatFile: 'f', healthy: () => true }); await g.start(); g.stop(); await g.beat(); await g.beat(); expect(r.beats).toEqual(['bad 0', 'stop']); });
+
+// Beyond the brief: what a beat means, and nothing the guard client does may disturb the app.
+
+test('the beat is bad only while the cable may be on and audio has not flowed for more than four seconds', () => {
+  for (const cable of ['off', 'absent', 'unavailable'] as const) {
+    expect(beatHealthy(cable, 0)).toBe(true);
+    expect(beatHealthy(cable, 60000)).toBe(true);
+  }
+  expect(beatHealthy('on', 0)).toBe(true);
+  expect(beatHealthy('on', 3999)).toBe(true);
+  expect(beatHealthy('on', 4000)).toBe(true);
+  expect(beatHealthy('on', 4001)).toBe(false);
+  expect(beatHealthy('on', 60000)).toBe(false);
+});
+
+test('audio that has never flowed counts from the start, and flowing audio resets the count', () => {
+  let t = 1000; const c = new AudioClock(() => t);
+  t = 3000; expect(c.sinceAudioMs()).toBe(2000);
+  c.onEngine(true); t = 3500; expect(c.sinceAudioMs()).toBe(500);
+  c.onEngine(false); t = 9000; expect(c.sinceAudioMs()).toBe(6000);
+  c.onEngine(true); expect(c.sinceAudioMs()).toBe(0);
+});
+
+test('a launch that never finishes does not hold back the beats, and no second launch starts meanwhile', async () => {
+  const beats: string[] = []; let launches = 0;
+  const g = new GuardClient({ launch: () => { launches++; return new Promise(() => {}); }, writeBeat: (t) => { beats.push(t); }, isAlive: () => false }, { pid: 1, beatFile: 'f', healthy: () => true, log: () => {} });
+  void g.start();
+  for (let i = 0; i < 25; i++) await g.beat();
+  expect(beats).toHaveLength(26); expect(beats.at(-1)).toBe('ok 25'); expect(launches).toBe(1);
+});
+
+test('a beat that cannot be written does not throw, is "no guard", and recovers when writing works again', async () => {
+  const r = rig(); let broken = false; const log: string[] = []; const changes: boolean[] = [];
+  const g = new GuardClient({ ...r.deps, writeBeat: (t) => { if (broken) throw new Error('disk full'); r.beats.push(t); } }, { pid: 1, beatFile: 'f', healthy: () => true, log: (m) => { log.push(m); }, onGuarded: (v) => { changes.push(v); } });
+  await g.start(); expect(g.guarded).toBe(true);
+  broken = true; await g.beat(); await g.beat(); await g.beat();
+  expect(g.guarded).toBe(false); expect(log.filter((l) => l.includes('disk full'))).toHaveLength(1);
+  broken = false; await g.beat();
+  expect(g.guarded).toBe(true); expect(r.beats.at(-1)).toBe('ok 4');
+  expect(changes).toEqual([true, false, true]);
+});
+
+test('a failed or throwing launch is "no guard" until a later launch succeeds', async () => {
+  const r = rig(); let mode: 'throw' | 'null' | 'ok' = 'throw'; const log: string[] = [];
+  const g = new GuardClient({ ...r.deps, launch: async (args) => { r.launches.push(args); if (mode === 'throw') throw new Error('helper broke'); return mode === 'null' ? null : { pid: 9 }; } }, { pid: 1, beatFile: 'f', healthy: () => true, log: (m) => { log.push(m); } });
+  await g.start(); expect(g.guarded).toBe(false); expect(log.some((l) => l.includes('helper broke'))).toBe(true);
+  mode = 'null'; for (let i = 0; i < 10; i++) await g.beat(); expect(r.launches).toHaveLength(2); expect(g.guarded).toBe(false);
+  mode = 'ok'; for (let i = 0; i < 9; i++) await g.beat(); expect(g.guarded).toBe(false);
+  await g.beat(); expect(r.launches).toHaveLength(3); expect(g.guarded).toBe(true);
+});
+
+test('a guard found gone is reported, and stays guarded while it is launched again', async () => {
+  const r = rig(); let gone = 0; const states: boolean[] = [];
+  const g = new GuardClient(r.deps, { pid: 1, beatFile: 'f', healthy: () => true, onGone: () => { gone++; }, onGuarded: (v) => { states.push(v); } });
+  await g.start(); for (let i = 0; i < 10; i++) await g.beat(); expect(gone).toBe(0);
+  r.alive = false; for (let i = 0; i < 10; i++) await g.beat();
+  expect(gone).toBe(1); expect(r.launches).toHaveLength(2); expect(g.guarded).toBe(true); expect(states).toEqual([true]);
+});
+
+test('a guard found gone while things are unhealthy is "no guard" until it is launched again', async () => {
+  const r = rig(); let healthy = false;
+  const g = new GuardClient(r.deps, { pid: 1, beatFile: 'f', healthy: () => healthy });
+  await g.start(); r.alive = false; for (let i = 0; i < 10; i++) await g.beat();
+  expect(g.guarded).toBe(false); expect(r.launches).toHaveLength(1);
+  r.alive = true; healthy = true; for (let i = 0; i < 10; i++) await g.beat();
+  expect(g.guarded).toBe(true); expect(r.launches).toHaveLength(2);
+});
+
+test('after stop nothing is launched or written, even by a launch still in progress', async () => {
+  const r = rig(); let finish!: (v: { pid: number } | null) => void; r.fail = true;
+  const g = new GuardClient({ ...r.deps, launch: (args) => { r.launches.push(args); return r.launches.length === 1 ? Promise.resolve(null) : new Promise((res) => { finish = res; }); } }, { pid: 1, beatFile: 'f', healthy: () => true });
+  await g.start(); for (let i = 0; i < 10; i++) void g.beat();
+  expect(r.launches).toHaveLength(2);
+  g.stop(); finish({ pid: 3 }); await new Promise((res) => setTimeout(res, 0));
+  for (let i = 0; i < 30; i++) await g.beat();
+  expect(r.launches).toHaveLength(2); expect(r.beats.at(-1)).toBe('stop'); expect(r.beats.filter((b) => b === 'stop')).toHaveLength(1);
+  g.stop(); expect(r.beats.filter((b) => b === 'stop')).toHaveLength(1);
+});
+
+test('nothing throws: not a beat that cannot be written, not a stop that cannot be written, not an isAlive that throws', async () => {
+  const g = new GuardClient({ launch: async () => ({ pid: 1 }), writeBeat: () => { throw new Error('no'); }, isAlive: () => { throw new Error('ps broke'); } }, { pid: 1, beatFile: 'f', healthy: () => { throw new Error('healthy broke'); }, log: () => {} });
+  await expect(g.start()).resolves.toBeUndefined();
+  for (let i = 0; i < 20; i++) await expect(g.beat()).resolves.toBeUndefined();
+  expect(() => g.stop()).not.toThrow();
+});
+
+// Beyond the brief: the client's deps against the fake helper's guard, which behaves like the real one.
+
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { helperGuardDeps, processAlive } from '../../../src/main/helper/guardClient';
+import { resolveHelper } from '../../../src/main/helper/helperPath';
+
+const started: number[] = [];
+afterEach(() => { for (const pid of started.splice(0)) if (processAlive(pid)) process.kill(pid, 'SIGKILL'); });
+
+function fakeGuard(state: Record<string, unknown> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'minidj-guard-'));
+  const file = join(dir, 'state.json'); const beatFile = join(dir, 'guard.beat');
+  writeFileSync(file, JSON.stringify({ cable: 'on', sessions: [], calls: [], defaultIsCable: false, ...state }));
+  const helper = resolveHelper({ MINIDJ_HELPER: resolve('tests/support/fake-helper.mjs') }, '/res', '/app', process.platform)!;
+  helper.env.MINIDJ_FAKE_HELPER_STATE = file;
+  const deps = helperGuardDeps(helper, beatFile);
+  const read = () => JSON.parse(readFileSync(file, 'utf8')) as { cable: string; calls: string[][]; guards?: number[] };
+  const launch = async (parent: number, timeoutMs = 3000) => { const r = await deps.launch(['guard', 'watch', '--parent', String(parent), '--beat-file', beatFile, '--timeout-ms', String(timeoutMs)]); if (r) started.push(r.pid); return r; };
+  return { deps, beatFile, read, launch };
+}
+
+test('the fake guard starts a watching copy, keeps quiet while fresh ok beats come, and stands down at stop', async () => {
+  const f = fakeGuard(); f.deps.writeBeat('bad 0');
+  const r = await f.launch(process.pid, 1000); expect(r).toEqual({ pid: expect.any(Number) });
+  expect(f.deps.isAlive(r!.pid)).toBe(true);
+  for (let i = 1; i <= 10; i++) { f.deps.writeBeat(`ok ${i}`); await new Promise((res) => setTimeout(res, 200)); }
+  expect(f.read().cable).toBe('on'); expect(f.read().guards).toEqual([r!.pid]);
+  f.deps.writeBeat('stop');
+  await vi.waitFor(() => expect(processAlive(r!.pid)).toBe(false), { timeout: 2000 });
+  expect(f.read().cable).toBe('on'); expect(existsSync(`${f.beatFile}.log`)).toBe(false);
+  expect(f.read().calls.map((c) => c.at(-1))).toEqual(['1000', '--foreground']);
+});
+
+test('the fake guard switches the cable off at once when its parent is gone, logs it and exits', async () => {
+  const f = fakeGuard(); f.deps.writeBeat('bad 0');
+  const parent = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
+  const r = await f.launch(parent.pid!);
+  await new Promise((res) => setTimeout(res, 300)); expect(f.read().cable).toBe('on');
+  const killedAt = Date.now(); parent.kill('SIGKILL');
+  await vi.waitFor(() => expect(f.read().cable).toBe('off'), { timeout: 2000 });
+  expect(Date.now() - killedAt).toBeLessThan(1000);
+  await vi.waitFor(() => expect(processAlive(r!.pid)).toBe(false), { timeout: 2000 });
+  expect(readFileSync(`${f.beatFile}.log`, 'utf8')).toContain('"reason":"parent"');
+});
+
+test('the fake guard acts on stale beats: bad and an unchanged ok are no news', async () => {
+  const f = fakeGuard(); f.deps.writeBeat('ok 1');
+  const r = await f.launch(process.pid, 600);
+  await new Promise((res) => setTimeout(res, 300)); f.deps.writeBeat('bad 2'); expect(f.read().cable).toBe('on');
+  await vi.waitFor(() => expect(f.read().cable).toBe('off'), { timeout: 2000 });
+  await vi.waitFor(() => expect(processAlive(r!.pid)).toBe(false), { timeout: 2000 });
+  expect(readFileSync(`${f.beatFile}.log`, 'utf8')).toContain('"reason":"heartbeat"');
+});
+
+test('a guard launch that fails is an error with the helper\'s message', async () => {
+  const f = fakeGuard({ guardFails: true });
+  await expect(f.launch(process.pid)).rejects.toThrow(/guard watch failed \(exit 1\): CreateProcessW/);
+  expect(f.read().guards).toBeUndefined();
+});

@@ -1,5 +1,6 @@
 import { _electron, type ElectronApplication, type Page } from '@playwright/test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -19,7 +20,7 @@ export type AppHandle = {
   engineState(): Promise<EngineState | null>;
   probe(freqs: number[], seconds: number): Promise<ProbeResult>;
   engineCommand(c: EngineCommand): Promise<void>;
-  /** Resolves with the exit code once the app's process has ended (at once if it already has). */
+  /** Resolves with the exit code once the app's process, and any fake guard it started, has ended (at once if they have). */
   waitForExit(): Promise<number>;
   close(): Promise<void>;
 };
@@ -75,6 +76,44 @@ process.once('exit', () => {
   // Only synchronous work is possible here, and Playwright's connection may already be gone.
   if (open && open.child.exitCode === null && open.child.signalCode === null) open.child.kill();
 });
+
+/** Whether `pid` is running; one that has ended but not been reaped yet is not. */
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EPERM') return false;
+  }
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Once the app has ended, waits for the fake helper's guards (their process ids are in its state
+ * file) to end too: each either was told to stop or acts on its parent being gone. One still
+ * running after `timeoutMs` is a fault: it is killed, so that none outlives the test, and reported.
+ */
+async function guardsEnded(stateFile: string | undefined, timeoutMs = 5000): Promise<void> {
+  if (!stateFile) return;
+  const guards = () => {
+    try {
+      const pids = (JSON.parse(readFileSync(stateFile, 'utf8')) as { guards?: number[] }).guards ?? [];
+      return pids.filter(running);
+    } catch {
+      return [];
+    }
+  };
+  const deadline = Date.now() + timeoutMs;
+  while (guards().length > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+  const left = guards();
+  if (left.length === 0) return;
+  for (const pid of left) process.kill(pid, 'SIGKILL');
+  throw new Error(`fake guard(s) ${left.join(', ')} still running ${timeoutMs} ms after the app ended`);
+}
 
 const exitCodeOf = (child: ChildProcess) => new Promise<number>((res) => {
   if (child.exitCode !== null) res(child.exitCode);
@@ -152,6 +191,7 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
   }
 
   const windowByPath = (part: string) => findWindow(app, part, 30000, installed ? log : undefined);
+  const stateFile = opts.env?.MINIDJ_FAKE_HELPER_STATE;
   let engine: Page;
   try {
     engine = await windowByPath('/engine/');
@@ -172,19 +212,26 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
     engineState: () => app.evaluate(() => (globalThis as MainGlobal).__minidj?.bus.engineState ?? null),
     probe: (freqs, seconds) => app.evaluate((_, [f, s]) => (globalThis as MainGlobal).__minidj!.bus.probe(f, s), [freqs, seconds] as const),
     engineCommand: (c) => app.evaluate((_, c) => (globalThis as MainGlobal).__minidj!.bus.engineCommand(c), c),
-    waitForExit: () => exitCodeOf(app.process()),
+    waitForExit: async () => {
+      const code = await exitCodeOf(app.process());
+      await guardsEnded(stateFile);
+      return code;
+    },
     close: async () => {
       if (open?.handle === handle) open = null;
       await closeApp(app, installed, log);
+      await guardsEnded(stateFile);
       await rm(userData, { recursive: true, force: true });
     },
   };
   const child = app.process();
   open = { handle, child };
-  // An app that ends by itself is no leftover; its data directory goes with it.
+  // An app that ends by itself is no leftover; its data directory goes with it, once its guards
+  // (which write their log beside the beat file there) have ended. A guard that lingers is
+  // reported by waitForExit() or close().
   child.once('exit', () => {
     if (open?.handle === handle) open = null;
-    void rm(userData, { recursive: true, force: true });
+    void guardsEnded(stateFile).catch(() => {}).then(() => rm(userData, { recursive: true, force: true }));
   });
   return handle;
 }

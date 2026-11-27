@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import type { HelperCommand } from './helperPath';
 
 /** The helper could not be started at all (missing, not executable). */
@@ -20,10 +21,13 @@ function letsGo(args: readonly string[]): boolean {
   return group === 'audio' && ((sub === 'cable' && op === 'off') || (sub === 'route' && op === 'clear'));
 }
 
+/** Long-running helpers started through a spawner and not ended yet. */
+const longRunning = new Set<ChildProcess>();
+
 /**
  * For the app's last moments: kills every helper run still going, except those that switch the
- * cable off or clear a route. A switch-on or a route that finished after MiniDJ is gone would put
- * the music on a cable nobody hears.
+ * cable off or clear a route, and every long-running helper. A switch-on or a route that finished
+ * after MiniDJ is gone would put the music on a cable nobody hears.
  */
 export function endRunsForExit(): void {
   for (const [child, args] of running) {
@@ -31,6 +35,58 @@ export function endRunsForExit(): void {
     running.delete(child);
     child.kill();
   }
+  for (const child of longRunning) child.kill();
+  longRunning.clear();
+}
+
+/** A long-running helper: lines to its input, lines from its output, and its end. */
+export interface ChildLike { stdin: { write(s: string): boolean; end(): void }; onLine(cb: (line: string) => void): void; onExit(cb: (code: number | null) => void): void; kill(): void }
+export type Spawner = (args: string[]) => ChildLike;
+
+/**
+ * Starts long-running helpers with line input and output. A child that cannot be started ends at
+ * once with code null; `onExit` comes after its last line. Writing to a child that has ended is
+ * ignored (false). Every child still running when the app ends is killed (see `endRunsForExit`).
+ */
+export function makeSpawner(helper: HelperCommand): Spawner {
+  return (args) => {
+    const child = spawn(helper.command, [...helper.prefix, ...args], {
+      env: { ...process.env, ...helper.env },
+      stdio: ['pipe', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
+    longRunning.add(child);
+    const lineListeners: ((line: string) => void)[] = [];
+    const exitListeners: ((code: number | null) => void)[] = [];
+    let ended = false;
+    let exitCode: number | null = null;
+    const end = (code: number | null) => {
+      if (ended) return;
+      ended = true;
+      exitCode = code;
+      longRunning.delete(child);
+      for (const cb of exitListeners.splice(0)) cb(code);
+    };
+    // A child that has gone may still be written to before its end is seen.
+    child.stdin!.on('error', () => {});
+    createInterface({ input: child.stdout! }).on('line', (line) => {
+      for (const cb of lineListeners) cb(line);
+    });
+    child.once('error', () => {
+      // An error before the process ever ran means it could not be started: no 'close' follows.
+      if (child.pid === undefined) end(null);
+    });
+    child.once('close', (code) => end(code));
+    return {
+      stdin: {
+        write: (s) => (!ended && child.stdin!.writable ? child.stdin!.write(s) : false),
+        end: () => { child.stdin!.end(); },
+      },
+      onLine: (cb) => { lineListeners.push(cb); },
+      onExit: (cb) => { if (ended) cb(exitCode); else exitListeners.push(cb); },
+      kill: () => { child.kill(); },
+    };
+  };
 }
 
 /**

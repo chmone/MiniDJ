@@ -199,3 +199,52 @@ test('routing switched back on takes hold only once the engine flows', async () 
   clock.t = 5500; m.onEngine(eng(true)); await m.tick();
   expect(f.cable).toBe('on'); expect(m.state.holding).toBe(true);
 });
+
+// Task 8: no guard, no hold; a guard that acted is noticed; routing starts only once a guard watches.
+
+test('without a guard the cable is never switched on, and "no guard" is named; a guard arriving lets routing start', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; let guarded = false; const clock = { t: 0 };
+  const m = new RoutingManager(f, { routedApps: () => ['spotify.exe'], enabled: () => true, guarded: () => guarded, now: () => clock.t, log: () => {} });
+  await m.start(); m.onEngine(eng(true));
+  expect(f.calls).not.toContain('on'); expect(m.state).toMatchObject({ holding: false, problem: 'no-guard' });
+  for (clock.t = 500; clock.t <= 40000; clock.t += 500) await m.tick();
+  expect(f.calls).not.toContain('on'); expect(m.state.problem).toBe('no-guard');
+  guarded = true; clock.t = 40500; await m.tick();
+  expect(f.cable).toBe('on'); expect(m.state).toMatchObject({ holding: true, problem: null });
+});
+
+test('a guard lost while holding lets go (routes cleared, cable off) and names it', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; let guarded = true; const clock = { t: 0 };
+  const m = new RoutingManager(f, { routedApps: () => ['spotify.exe'], enabled: () => true, guarded: () => guarded, now: () => clock.t, log: () => {} });
+  await m.start(); m.onEngine(eng(true)); await m.tick(); expect(f.calls).toContain('set 10');
+  f.calls.length = 0; guarded = false; clock.t = 500; await m.tick();
+  expect(f.calls).toEqual(['clear 10', 'off']); expect(m.state).toMatchObject({ cable: 'off', holding: false, problem: 'no-guard' });
+});
+
+test('a missing helper is named before a missing guard', async () => {
+  const f = new Fake(); f.available = false;
+  const m = new RoutingManager(f, { routedApps: () => [], enabled: () => true, guarded: () => false, log: () => {} });
+  await m.start(); expect(m.state.problem).toBe('helper-missing');
+});
+
+test('a cable switched off behind its back is noticed when asked to look again: it lets go and takes hold a second later', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; const { m, clock } = bare(f); await m.start(); m.onEngine(eng(true)); await m.tick();
+  expect(f.calls).toContain('set 10'); expect(m.state.holding).toBe(true);
+  // A recheck while the cable is still on changes nothing.
+  m.recheckCable(); clock.t = 500; await m.tick(); expect(m.state.holding).toBe(true);
+  f.cable = 'off'; f.calls.length = 0; m.recheckCable(); clock.t = 10000; m.onEngine(eng(true)); await m.tick();
+  expect(f.calls).toEqual(['clear 10', 'off']); expect(m.state).toMatchObject({ holding: false, cable: 'off' });
+  clock.t = 10900; await m.tick(); expect(m.state.holding).toBe(false);
+  clock.t = 11000; await m.tick(); expect(f.cable).toBe('on'); expect(m.state.holding).toBe(true);
+});
+
+test('the wiring starts routing only once the guard has been launched', async () => {
+  const f = new Fake(); const { m } = bare(f);
+  const bus = Object.assign(new EventEmitter(), { setRouting(_r: RoutingState) {} });
+  let launched!: () => void; const ready = new Promise<void>((r) => { launched = r; });
+  await attachRouting(m, bus, { startAfter: ready });
+  bus.emit('engine', eng(true), false); bus.emit('engine', eng(true), false);
+  await new Promise((r) => setTimeout(r, 10)); expect(f.calls).not.toContain('on');
+  launched();
+  await vi.waitFor(() => expect(f.calls).toEqual(['on', 'full']));
+});

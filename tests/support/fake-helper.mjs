@@ -2,12 +2,15 @@
 // line, prints the same JSON and exits with the same codes, against a state file named by
 // MINIDJ_FAKE_HELPER_STATE:
 //   { "cable": "on" | "off" | "absent", "sessions": [{ pid, exe, device, deviceId, active }],
-//     "calls": [[...args]], "defaultIsCable": false, "fallback"?: string | null }
-// Every run appends its arguments to `calls`. Like Windows, it remembers a routed app's route: a
+//     "calls": [[...args]], "defaultIsCable": false, "fallback"?: string | null,
+//     "guardFails"?: boolean, "guards"?: [pid] }
+// Every run appends its arguments to `calls`; each watching guard adds its process id to `guards`. Like Windows, it remembers a routed app's route: a
 // routed session plays on the cable while the cable is on, and on the speakers while it is off.
 // Several runs at once are safe: each reads, changes and writes the file under a lock (see `lock`).
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { closeSync, linkSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, linkSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 const CABLE_MATCH = 'VB-Audio Virtual Cable';
 const RENDER_ID = '{0.0.0.00000000}.{cable-render}';
@@ -82,15 +85,15 @@ function unlock(path, token) {
   if (readOrNull(path) === token) rmSync(path, { force: true });
 }
 
-/** Runs `change` on the state with the file locked. */
-function withState(change) {
+/** Runs `change` on the state with the file locked; unless `record` is false, this run's arguments go into `calls`. */
+function withState(change, record = true) {
   const lockPath = `${file}.lock`;
   const token = lock(lockPath);
   try {
     const state = JSON.parse(readFileSync(file, 'utf8'));
     state.calls ??= [];
     state.sessions ??= [];
-    state.calls.push(args);
+    if (record) state.calls.push(args);
     const result = change(state);
     const tmp = `${file}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(state, null, 2));
@@ -159,7 +162,7 @@ function targetPids(state, target) {
   return [...new Set(pids)].sort((a, b) => a - b);
 }
 
-/** One handler per `group sub`; later tasks add `guard …` and `keys`. Each returns [exit code, JSON]. */
+/** One handler per `group sub` (`guard watch`, which runs on, is `guardWatch`; a later task adds `keys`). Each returns [exit code, JSON]. */
 const commands = {
   'audio cable': (state) => {
     const op = args[2];
@@ -201,11 +204,107 @@ const commands = {
   },
 };
 
+/**
+ * The options after `guard watch`, parsed as the real helper's `cli.rs` does: `--parent` and
+ * `--beat-file` are required, `--timeout-ms` defaults to 3000, `--match` is accepted, and
+ * `--foreground` is a flag; anything else is an error.
+ */
+function guardOptions(rest) {
+  const values = {};
+  let foreground = false;
+  for (let i = 0; i < rest.length; i++) {
+    const name = rest[i];
+    if (name === '--foreground') { foreground = true; continue; }
+    if (!['--parent', '--beat-file', '--timeout-ms', '--match'].includes(name)) return { error: `unexpected argument ${name}` };
+    if (rest[i + 1] === undefined) return { error: `${name} needs a value` };
+    if (name in values) return { error: `${name} given twice` };
+    values[name] = rest[++i];
+  }
+  const { '--parent': parent, '--beat-file': beatFile, '--timeout-ms': timeout = '3000' } = values;
+  if (parent === undefined) return { error: '--parent is required' };
+  if (beatFile === undefined) return { error: '--beat-file is required' };
+  if (!/^\d+$/.test(parent)) return { error: `--parent: not a number: ${parent}` };
+  if (!/^\d+$/.test(timeout)) return { error: `--timeout-ms: not a number: ${timeout}` };
+  return { parent: Number(parent), beatFile, timeoutMs: Number(timeout), foreground };
+}
+
+/** How often the watching copy looks at the beat file and the parent. */
+const GUARD_POLL_MS = 100;
+
+/** Whether `pid` is running; a process that has ended but not been reaped yet is not. */
+function running(pid) {
+  if (!alive(pid)) return false;
+  const stat = readOrNull(`/proc/${pid}/stat`);
+  return stat === null || stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
+}
+
+/**
+ * `guard watch`, as the real one (`native/helper/src/win/guard.rs`): without `--foreground` it
+ * starts a detached copy of itself with `--foreground` added, prints its process id and exits.
+ * The copy records its process id in the state's `guards`, then polls the beat file and the parent
+ * without holding the lock. Only a changed text starting `ok ` is news; `stop` ends it quietly. It
+ * acts once, when the parent is gone or no news came for longer than the timeout (counted from its
+ * start): it switches the cable off (through the same locked path), appends a line to
+ * `<beat file>.log`, and exits. A state with `"guardFails": true` makes the launch fail.
+ */
+function guardWatch() {
+  const o = guardOptions(args.slice(2));
+  if (o.error) {
+    withState(() => {});
+    print({ error: o.error });
+    return EXIT_FAILED;
+  }
+  if (!o.foreground) {
+    if (withState((state) => state.guardFails === true)) {
+      print({ error: 'CreateProcessW: the guard could not be started' });
+      return EXIT_FAILED;
+    }
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...args, '--foreground'], { detached: true, stdio: 'ignore', env: process.env });
+    if (child.pid === undefined) {
+      print({ error: 'CreateProcessW: the guard could not be started' });
+      return EXIT_FAILED;
+    }
+    child.unref();
+    print({ started: true, pid: child.pid });
+    return EXIT_OK;
+  }
+  withState((state) => { (state.guards ??= []).push(process.pid); });
+  const start = performance.now();
+  let lastAlive = 0;
+  let lastText = null;
+  for (;;) {
+    const now = performance.now() - start;
+    const raw = readOrNull(o.beatFile);
+    if (raw !== null) {
+      const text = raw.trim();
+      const changed = text !== lastText;
+      lastText = text;
+      if (text === 'stop') {
+        print({ stopped: true });
+        return EXIT_OK;
+      }
+      if (changed && text.startsWith('ok ')) lastAlive = now;
+    }
+    const reason = !running(o.parent) ? 'parent' : now - lastAlive > o.timeoutMs ? 'heartbeat' : null;
+    if (reason) {
+      withState((state) => {
+        if (state.cable !== 'absent') state.cable = 'off';
+        place(state);
+      }, false);
+      appendFileSync(`${o.beatFile}.log`, `${JSON.stringify({ event: 'cable-off', reason })}\n`);
+      print({ event: 'cable-off', reason });
+      return EXIT_OK;
+    }
+    sleep(GUARD_POLL_MS);
+  }
+}
+
 function main() {
   if (!file) {
     print({ error: 'MINIDJ_FAKE_HELPER_STATE is not set' });
     return EXIT_FAILED;
   }
+  if (args[0] === 'guard' && args[1] === 'watch') return guardWatch();
   const handler = commands[`${args[0]} ${args[1]}`];
   const [code, json] = withState((state) => (handler ? handler(state) : [EXIT_FAILED, { error: 'not implemented' }]));
   print(json);

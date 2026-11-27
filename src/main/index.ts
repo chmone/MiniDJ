@@ -1,12 +1,14 @@
 import { app, BrowserWindow, session, shell, systemPreferences } from 'electron';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { handleAppProtocol, registerAppScheme } from './appProtocol';
 import type { Settings } from '../shared/settings';
+import type { EngineState } from '../shared/state';
 import type { AppCommand } from './bus';
 import { Bus } from './bus';
 import { HelperAudioCtl, NullAudioCtl, type AudioCtl } from './helper/audioCtl';
+import { AudioClock, beatHealthy, GUARD_BEAT_MS, GuardClient, helperGuardDeps } from './helper/guardClient';
 import { resolveHelper } from './helper/helperPath';
 import { endRunsForExit } from './helper/jsonProcess';
 import { FocusedKeySource } from './keys/focusedKeySource';
@@ -116,10 +118,39 @@ function start(): void {
     const ctl: AudioCtl = helper ? new HelperAudioCtl(helper) : new NullAudioCtl();
     const testApps = testMode ? process.env.MINIDJ_ROUTED_APPS : undefined;
     const routedApps = () => (testApps !== undefined ? testApps.split(',').map((a) => a.trim()).filter((a) => a !== '') : current.routedApps);
-    const routing = new RoutingManager(ctl, { routedApps, enabled: () => current.routingOn, micAccess: microphoneAccess });
-    // A cable left on is switched off from launch; routing starts once the engine's audio first
-    // flows, so the cable is never switched on for an engine that is not running yet.
-    void attachRouting(routing, bus);
+    // Beside the app runs a guard, which switches the cable off if MiniDJ dies or freezes. It is fed
+    // beats that are bad only while the cable may be on and no audio has flowed for a while.
+    // Without a helper there is no guard, and no routing either.
+    let guard: GuardClient | null = null;
+    const routing = new RoutingManager(ctl, { routedApps, enabled: () => current.routingOn, guarded: () => guard?.guarded ?? true, micAccess: microphoneAccess });
+    const audio = new AudioClock();
+    bus.on('engine', (s: EngineState | null, stale: boolean) => audio.onEngine(!!s?.audioFlowing && !stale));
+    let guardTimer: ReturnType<typeof setInterval> | null = null;
+    let guardLaunched: Promise<void> = Promise.resolve();
+    if (helper) {
+      const beatFile = join(app.getPath('userData'), 'guard.beat');
+      try {
+        mkdirSync(dirname(beatFile), { recursive: true });
+      } catch (e) {
+        console.warn('Guard: could not make the folder for the beat file:', e);
+      }
+      const g = new GuardClient(helperGuardDeps(helper, beatFile), {
+        pid: process.pid,
+        beatFile,
+        healthy: () => beatHealthy(routing.state.cable, audio.sinceAudioMs()),
+        // A guard that has gone may have switched the cable off: the routing manager looks again.
+        onGone: () => routing.recheckCable(),
+        onGuarded: () => void routing.tick(),
+      });
+      guard = g;
+      // The beats run from the moment the launch starts, so a guard that has just come up hears one in time.
+      guardTimer = setInterval(() => void g.beat(), GUARD_BEAT_MS);
+      guardLaunched = g.start();
+    }
+    // A cable left on is switched off from launch; routing starts once a guard watches (or could
+    // not be launched) and the engine's audio flows, so the cable is never switched on for an
+    // engine that is not running yet. Without a guard it is not switched on at all.
+    void attachRouting(routing, bus, { startAfter: guardLaunched });
     const routingTimer = setInterval(() => void routing.tick(), ROUTING_TICK_MS);
     let installing = false;
     bus.on('command', (c: AppCommand) => {
@@ -144,6 +175,12 @@ function start(): void {
     shutdown.add('give the music back to the speakers', async () => {
       clearInterval(routingTimer);
       await routing.stop();
+      // The guard stands down only once the cable is known not to be on. Otherwise the beats end
+      // with the app, and the guard switches the cable off once MiniDJ's process has gone.
+      if (guard && routing.state.cable !== 'on') {
+        if (guardTimer !== null) clearInterval(guardTimer);
+        guard.stop();
+      }
     });
     let quitting = false;
     let stepsDone = false;
