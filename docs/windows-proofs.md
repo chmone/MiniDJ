@@ -5,7 +5,7 @@ MiniDJ's Windows parts (routing an app's sound through a virtual cable, putting 
 ## Which run this is
 
 - **Run:** id 46063036307 of the "Windows proofs" workflow in this repository (job 140721627545). It succeeded.
-- **Commit:** the report names it as commit 27d6645 on the session branch (9f289b4 in the worktree it was made in).
+- **Commit:** the run was made on commit `27d66456ad0d5bfd22ec3e8f84c8ce720cfd86a0`.
 - **Machine image:** `win25-vs2026`, version 20261123.321.1, labelled `windows-latest`.
 - **Windows:** Microsoft Windows Server 2025 Datacenter, version 10.0.26100, build 26100.33828.
 - **Cable package:** `VBCABLE_Driver_Pack46.zip` from `https://download.vb-audio.com/Download_CABLE/`. It was fetched without the "allow unpinned" option, and its SHA-256 matched the pin: `bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90`.
@@ -97,4 +97,4 @@ These proofs used keys sent by a test program. "The witness" is a second test pr
 - Recording from the cable needed the machine's microphone privacy setting turned on, which the test setup did itself.
 - Times come from two-second recordings, so they cannot show anything faster than about two seconds.
 
-These points are checked by hand in the preview checklist.
+These points are checked by hand in the preview checklist (`docs/preview-checklist.md`), which is written when the preview is handed over.
