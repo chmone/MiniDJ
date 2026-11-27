@@ -109,6 +109,9 @@ test('the installer left the machine as it found it', () => {
   // The brief's checks, with the declined leg's cable left switched on as it was.
   expect(s.render.state).toBe(managed ? 'disabled' : 'active');
   expect(s.capture.state).toBe(managed ? 'disabled' : 'active');
+  // Every endpoint with the cable's name follows, "CABLE In 16ch" included.
+  const extra = (s.extra as { name: string; state: string }[]).map((e) => `${e.name}: ${e.state}`);
+  expect(extra).toEqual((s.extra as { name: string }[]).map((e) => `${e.name}: ${managed ? 'disabled' : 'active'}`));
   expect(run('audio', 'devices').render.find((d: { default: boolean }) => d.default).name).toContain('Scream');
   expect(existsSync(join(dirname(exe), 'resources', 'vbcable', 'installed-by-minidj'))).toBe(process.env.MINIDJ_E2E_CABLE === 'fresh');
   expect(markers.managed).toBe(managed);

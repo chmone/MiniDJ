@@ -212,10 +212,6 @@ jobs:
         timeout-minutes: 15
         env:
           MINIDJ_E2E_RESULTS: windows-e2e-results.json
-          # Playwright's log of the launch (the command, the app's output, the connection) and the
-          # app's own Chromium log, for when the installed app does not answer.
-          DEBUG: pw:browser*
-          ELECTRON_ENABLE_LOGGING: '1'
         run: npx playwright test --config playwright.e2e.config.ts
       - name: Show the state after the tests
         if: always() && steps.install.outcome != 'skipped'

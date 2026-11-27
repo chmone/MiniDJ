@@ -128,6 +128,7 @@ function Get-State {
         render = $(if ($c.Json -and $c.Json.render) { $c.Json.render.state } else { $null })
         capture = $(if ($c.Json -and $c.Json.capture) { $c.Json.capture.state } else { $null })
         extra = @($(if ($c.Json -and $c.Json.extra) { $c.Json.extra | ForEach-Object { "$($_.name): $($_.state)" } }))
+        extraStates = @($(if ($c.Json -and $c.Json.extra) { $c.Json.extra | ForEach-Object { $_.state } }))
     }
     Write-Host "cable: present $($cable.present), render $($cable.render), capture $($cable.capture), extra $($cable.extra -join '; ')"
     Write-Host 'devices:'
@@ -223,7 +224,8 @@ try {
                 Check (-not $state.cable.present) 'fresh leg: no cable before Setup'
             } else {
                 Check $state.cable.present "${Leg} leg: the cable is there before Setup"
-                Check ($state.cable.render -eq 'active' -and $state.cable.capture -eq 'active') "${Leg} leg: the cable is switched on before Setup (render $($state.cable.render), capture $($state.cable.capture))"
+                $extraOn = @($state.cable.extraStates | Where-Object { $_ -ne 'active' }).Count -eq 0
+                Check ($state.cable.render -eq 'active' -and $state.cable.capture -eq 'active' -and $extraOn) "${Leg} leg: the cable is switched on before Setup (render $($state.cable.render), capture $($state.cable.capture), also $($state.cable.extra -join '; '))"
             }
             $expectManage = if ($Leg -eq 'preinstalled') { 1 } else { $null }
             Check ($null -eq $state.record.CableInstalledByMiniDJ -and $state.record.ManageCable -eq $expectManage) "record before Setup: CableInstalledByMiniDJ $($state.record.CableInstalledByMiniDJ) (expected none), ManageCable $($state.record.ManageCable) (expected $(if ($null -ne $expectManage) { $expectManage } else { 'none' }))"
@@ -271,7 +273,9 @@ try {
             Write-Host "defaults before Setup: playback $($before.renderName), recording $($before.captureName)"
             Check $state.cable.present 'the cable is still installed (a silent uninstall never removes the driver)'
             $want = if ($Managed) { 'disabled' } else { 'active' }
-            Check ($state.cable.render -eq $want -and $state.cable.capture -eq $want) "the cable is $want (render $($state.cable.render), capture $($state.cable.capture))"
+            # Every endpoint with the cable's name, not only the two sides.
+            $extraOff = @($state.cable.extraStates | Where-Object { $_ -ne $want }).Count -eq 0
+            Check ($state.cable.render -eq $want -and $state.cable.capture -eq $want -and $extraOff) "the cable is $want (render $($state.cable.render), capture $($state.cable.capture), also $($state.cable.extra -join '; '))"
             Check ($null -eq $state.run) "the Run value MiniDJGuard is gone ($(if ($null -ne $state.run) { $state.run } else { 'absent' }))"
             Check (-not $state.files.shortcut) 'the shortcut is gone'
             Check (-not $state.files.appExe) 'MiniDJ.exe is gone'
