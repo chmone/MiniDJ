@@ -14,6 +14,10 @@ It changes machine-wide settings: it trusts certificates as root and trusted pub
 kernel drivers, and forces the microphone privacy policy on. It is meant for a throwaway CI machine
 only, and refuses to run anywhere else unless -ThisMachineIsThrowaway is given.
 
+With -SkipCable it installs no cable: it only trusts the signers of the cable package's driver
+catalogues (so that MiniDJ Setup can later install the cable without a prompt), installs Scream and
+makes it the default. The cable must then not be on the machine yet; if it is, that is an error.
+
 .EXAMPLE
 pwsh tests/windows/setup-audio.ps1 -Helper native/helper/target/release/minidj-helper.exe
 #>
@@ -22,6 +26,7 @@ param(
     [string] $VendorDir = (Join-Path $PSScriptRoot '..\..\vendor\vbcable'),
     [string] $WorkDir = (Join-Path ([System.IO.Path]::GetTempPath()) 'minidj-setup'),
     [string] $ResultFile = 'windows-setup.json',
+    [switch] $SkipCable,
     [switch] $ThisMachineIsThrowaway
 )
 
@@ -260,6 +265,21 @@ function Install-Cable {
     throw 'VB-CABLE could not be installed: neither VBCABLE_Setup_x64.exe nor devcon produced both cable endpoints'
 }
 
+# -SkipCable: no cable, but its signers trusted, so that the installer under test can install it silently.
+function Approve-CablePackage {
+    Write-Stage 'Trust the VB-CABLE package (the cable itself is left to MiniDJ Setup)'
+    $pkg = (Resolve-Path -LiteralPath $VendorDir).Path
+    if (-not (Test-Path (Join-Path $pkg 'VBCABLE_Setup_x64.exe'))) { throw "$pkg has no VBCABLE_Setup_x64.exe: run node scripts/fetch-vendor.mjs first" }
+    if (Test-CablePresent) {
+        $script:Result.cableInstall = 'skipped-but-present'
+        throw 'a cable is already on this machine, but -SkipCable needs a machine without one'
+    }
+    Add-CatalogSigners $pkg
+    Get-ChildItem Cert:\LocalMachine\TrustedPublisher | Format-Table -AutoSize Subject, Thumbprint | Out-String | Write-Host
+    $script:Result.cableInstall = 'skipped'
+    Write-Host 'VB-CABLE: not installed (-SkipCable); its signers are trusted'
+}
+
 # --- Stage 3 ------------------------------------------------------------------------------------
 
 function Find-Signtool {
@@ -366,11 +386,13 @@ $failure = $null
 try {
     Start-AudioService
     Grant-MicrophoneAccess
-    Install-Cable
+    if ($SkipCable) { Approve-CablePackage } else { Install-Cable }
     Install-SecondDevice
     Set-DefaultDevices
-    Enable-Cable
-    Test-CableRecording
+    if (-not $SkipCable) {
+        Enable-Cable
+        Test-CableRecording
+    }
 } catch {
     $failure = "$_"
     Write-Host "::error::setup-audio: $failure"

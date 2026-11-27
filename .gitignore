@@ -10,3 +10,9 @@ windows-proofs.json
 windows-proofs.log
 windows-setup.json
 windows-setup.log
+test-results-e2e
+windows-e2e-*.json
+windows-e2e-machine.log
+e2e-defaults.json
+e2e-setup
+e2e-helper

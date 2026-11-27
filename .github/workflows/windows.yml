@@ -16,6 +16,10 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'scripts/make-icon.mjs'
+      # What the installed app is tested with.
+      - 'tests/app/windows-e2e.spec.ts'
+      - 'tests/support/**'
+      - 'playwright.e2e.config.ts'
 # The proofs run third-party driver tools as administrator; nothing here writes to the repository.
 permissions:
   contents: read
@@ -122,3 +126,154 @@ jobs:
           path: dist/MiniDJ-Setup-*.exe
           retention-days: 14
           if-no-files-found: error
+      # The e2e job checks the machine with this copy of the helper, never with the installed one.
+      - name: Upload the helper
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 5
+        with:
+          name: minidj-helper
+          path: native/helper/target/release/minidj-helper.exe
+          retention-days: 14
+          if-no-files-found: error
+  # Installs MiniDJ with its own installer on a throwaway machine and tests the installed app. Three legs:
+  # fresh (no cable: Setup installs it), preinstalled (a cable, and a yes on record from an earlier
+  # install), declined (a cable, and nothing on record: a silent Setup must leave it alone).
+  e2e:
+    needs: installer
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        cable: [fresh, preinstalled, declined]
+    env:
+      MINIDJ_E2E_CABLE: ${{ matrix.cable }}
+      MINIDJ_E2E_DEFAULTS: ${{ github.workspace }}\e2e-defaults.json
+      # In test mode the app reads its routed apps and its input from these.
+      MINIDJ_ROUTED_APPS: minidj-helper.exe
+      MINIDJ_INPUT_MATCH: CABLE Output
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the dependencies
+        run: npm ci
+        timeout-minutes: 10
+      - name: Download the installer
+        uses: actions/download-artifact@v4
+        timeout-minutes: 5
+        with:
+          name: MiniDJ-Setup
+          path: e2e-setup
+      - name: Download the helper
+        uses: actions/download-artifact@v4
+        timeout-minutes: 5
+        with:
+          name: minidj-helper
+          path: e2e-helper
+      - name: Fetch the VB-CABLE package
+        run: node scripts/fetch-vendor.mjs
+        timeout-minutes: 5
+      - name: Set up the sound devices
+        timeout-minutes: 12
+        run: |
+          $skip = if ($env:MINIDJ_E2E_CABLE -eq 'fresh') { @('-SkipCable') } else { @() }
+          pwsh -NoProfile -File tests/windows/setup-audio.ps1 -Helper e2e-helper/minidj-helper.exe @skip
+          exit $LASTEXITCODE
+      - name: Record a yes from an earlier install
+        if: matrix.cable == 'preinstalled'
+        timeout-minutes: 1
+        run: |
+          reg add HKCU\Software\MiniDJ /v ManageCable /t REG_DWORD /d 1 /f
+          exit $LASTEXITCODE
+      - name: Record the state before Setup
+        timeout-minutes: 2
+        run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action Record -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS
+      - name: Install MiniDJ silently
+        id: install
+        timeout-minutes: 8
+        run: |
+          $setup = @(Get-ChildItem -Path e2e-setup -Filter 'MiniDJ-Setup-*.exe' -File)
+          if ($setup.Count -ne 1) { Write-Host "::error::expected one MiniDJ-Setup-*.exe, found $($setup.Count)"; exit 1 }
+          "MINIDJ_E2E_SETUP=$($setup[0].FullName)" >> $env:GITHUB_ENV
+          "MINIDJ_E2E_EXE=$(Join-Path $env:LOCALAPPDATA 'Programs\MiniDJ\MiniDJ.exe')" >> $env:GITHUB_ENV
+          pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action Install -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Setup $setup[0].FullName -Label 'after Setup'
+          exit $LASTEXITCODE
+      - name: Test the installed app
+        id: spec
+        if: always() && steps.install.outcome != 'skipped'
+        timeout-minutes: 15
+        env:
+          MINIDJ_E2E_RESULTS: windows-e2e-results.json
+        run: npx playwright test --config playwright.e2e.config.ts
+      - name: Show the state after the tests
+        if: always() && steps.install.outcome != 'skipped'
+        timeout-minutes: 2
+        run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action Show -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Label 'after the tests' -NoAppRunning
+      # Setup run again over the installed app is an upgrade: the old version's silent uninstall with
+      # /KEEP_APP_DATA, then a fresh install. It must leave everything as it was.
+      - name: Run Setup again (an upgrade)
+        id: upgrade
+        if: always() && steps.install.outcome != 'skipped'
+        timeout-minutes: 8
+        run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action Install -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Setup $env:MINIDJ_E2E_SETUP -Label 'after the upgrade'
+      - name: Check the state after the upgrade
+        if: always() && steps.upgrade.outcome != 'skipped'
+        timeout-minutes: 5
+        env:
+          MINIDJ_E2E_RESULTS: windows-e2e-upgrade-results.json
+        run: npx playwright test --config playwright.e2e.config.ts --grep "the installer left the machine as it found it"
+      - name: Uninstall MiniDJ silently
+        id: uninstall
+        if: always() && steps.install.outcome != 'skipped'
+        timeout-minutes: 12
+        run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action Uninstall -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Label 'after the uninstall'
+      - name: Check what the uninstall left
+        if: always() && steps.uninstall.outcome != 'skipped'
+        timeout-minutes: 2
+        run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckUninstalled -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'uninstall checks'
+      # Once Setup has run, every result file must be there: a missing one is an error.
+      - name: Upload the e2e results
+        uses: actions/upload-artifact@v4
+        if: always() && steps.install.outcome != 'skipped'
+        timeout-minutes: 5
+        with:
+          name: windows-e2e-${{ matrix.cable }}
+          path: |
+            windows-setup.json
+            windows-setup.log
+            e2e-defaults.json
+            windows-e2e-machine.json
+            windows-e2e-machine.log
+            windows-e2e-results.json
+            windows-e2e-upgrade-results.json
+            test-results-e2e/
+          retention-days: 7
+          if-no-files-found: error
+      # A run that failed before Setup keeps whatever logs exist, without a second failure.
+      - name: Upload the setup logs
+        uses: actions/upload-artifact@v4
+        if: always() && steps.install.outcome == 'skipped'
+        timeout-minutes: 5
+        with:
+          name: windows-e2e-${{ matrix.cable }}-setup
+          path: |
+            windows-setup.json
+            windows-setup.log
+            e2e-defaults.json
+            windows-e2e-machine.json
+            windows-e2e-machine.log
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Check that every result file was written
+        if: always() && steps.install.outcome != 'skipped'
+        timeout-minutes: 1
+        run: |
+          $missing = @('windows-setup.json', 'windows-setup.log', 'e2e-defaults.json', 'windows-e2e-machine.json', 'windows-e2e-machine.log', 'windows-e2e-results.json', 'windows-e2e-upgrade-results.json') |
+            Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }
+          if ($missing) { Write-Host "::error::missing result files: $($missing -join ', ')"; exit 1 }
+          Write-Host 'all seven result files are present'

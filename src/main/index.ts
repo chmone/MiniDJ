@@ -66,7 +66,9 @@ app.on('second-instance', () => showHud());
 function start(): void {
   app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
   app.commandLine.appendSwitch('disable-renderer-backgrounding');
-  if (testMode) {
+  // Tests use Chromium's fake microphone, except with MINIDJ_REAL_DEVICES=1: the installed app on the
+  // Windows build machine must record from the real cable.
+  if (testMode && process.env.MINIDJ_REAL_DEVICES !== '1') {
     app.commandLine.appendSwitch('use-fake-device-for-media-stream');
     app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
     if (process.env.MINIDJ_FAKE_CAPTURE) {

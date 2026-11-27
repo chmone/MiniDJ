@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import type { ProbeResult } from '../../src/dsp/probe';
 import type { Bus } from '../../src/main/bus';
 import type { EngineCommand } from '../../src/preload/engine';
@@ -61,15 +61,32 @@ const exitCodeOf = (child: ChildProcess) => new Promise<number>((res) => {
  * by itself (a second copy of a running app): it is started as a plain process, left alone by the
  * "close the leftover app" logic, and the result is its exit code.
  */
-export async function launchApp(opts: { env?: Record<string, string>; fakeCapture?: string; expectExit: true }): Promise<{ exitCode: number }>;
-export async function launchApp(opts?: { env?: Record<string, string>; fakeCapture?: string; expectExit?: false }): Promise<AppHandle>;
-export async function launchApp(opts: { env?: Record<string, string>; fakeCapture?: string; expectExit?: boolean } = {}): Promise<AppHandle | { exitCode: number }> {
+export type LaunchOptions = {
+  env?: Record<string, string>;
+  fakeCapture?: string;
+  /**
+   * An installed app to launch (such as `MiniDJ.exe`) instead of the built one. It records from the
+   * real sound devices (MINIDJ_REAL_DEVICES=1), and its input is MINIDJ_INPUT_MATCH from this
+   * process's environment or `env`, not the fake device.
+   */
+  executablePath?: string;
+};
+export async function launchApp(opts: LaunchOptions & { expectExit: true }): Promise<{ exitCode: number }>;
+export async function launchApp(opts?: LaunchOptions & { expectExit?: false }): Promise<AppHandle>;
+export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } = {}): Promise<AppHandle | { exitCode: number }> {
+  // The built app is run by Electron from the source tree; an installed one is run as it is.
+  const command = opts.executablePath ?? electronPath;
+  const args = opts.executablePath ? [] : ['.', '--no-sandbox'];
+  const cwd = opts.executablePath ? dirname(opts.executablePath) : root;
+  const defaults: Record<string, string> = opts.executablePath
+    ? { MINIDJ_TEST: '1', MINIDJ_REAL_DEVICES: '1' }
+    : { MINIDJ_TEST: '1', MINIDJ_INPUT_MATCH: 'Fake' };
   if (opts.expectExit) {
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
-    Object.assign(env, { MINIDJ_TEST: '1', MINIDJ_INPUT_MATCH: 'Fake' }, opts.env);
+    Object.assign(env, defaults, opts.env);
     if (opts.fakeCapture) env.MINIDJ_FAKE_CAPTURE = opts.fakeCapture;
-    const child = spawn(electronPath, ['.', '--no-sandbox'], { cwd: root, env, stdio: 'ignore' });
+    const child = spawn(command, args, { cwd, env, stdio: 'ignore' });
     const timer = setTimeout(() => child.kill(), 60000);
     try {
       return { exitCode: await exitCodeOf(child) };
@@ -82,12 +99,12 @@ export async function launchApp(opts: { env?: Record<string, string>; fakeCaptur
   const userData = await mkdtemp(join(tmpdir(), 'minidj-'));
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
-  Object.assign(env, { MINIDJ_TEST: '1', MINIDJ_USER_DATA: userData, MINIDJ_INPUT_MATCH: 'Fake' }, opts.env);
+  Object.assign(env, defaults, { MINIDJ_USER_DATA: userData }, opts.env);
   if (opts.fakeCapture) env.MINIDJ_FAKE_CAPTURE = opts.fakeCapture;
 
   let app: ElectronApplication;
   try {
-    app = await _electron.launch({ executablePath: electronPath, args: ['.', '--no-sandbox'], cwd: root, env });
+    app = await _electron.launch({ executablePath: command, args, cwd, env });
   } catch (e) {
     await rm(userData, { recursive: true, force: true });
     throw e;
