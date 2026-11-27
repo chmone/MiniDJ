@@ -814,31 +814,58 @@ const PROOFS = [
   },
   {
     id: 'P6',
-    name: 'a routed app that starts while the cable is off is heard on Scream',
+    name: 'an app with a remembered route that starts while the cable is off is heard on Scream',
     required: true,
-    limitS: 60,
+    limitS: 90,
     async run(ctx) {
+      // 1. The remembered route: tone A is routed to the cable and heard there. A and the late tone
+      //    are the same program, so Windows should remember the route for both.
       await audioBase(ctx);
-      const tone = await startTone(ctx, 440);
-      await routeToCable(ctx, tone);
-      ctx.at('cable off');
+      const a = await startTone(ctx, 440);
+      await routeToCable(ctx, a);
+      // 2. A ends with its route left in place, then the cable goes off (MiniDJ is gone).
+      ctx.at('end A, cable off');
+      a.proc.kill();
+      await Promise.race([a.proc.done, ctx.sleep(5000)]);
+      ctx.check();
+      if (!a.proc.exit) throw new Precondition(`tone A (pid ${a.pid}) did not end`);
       const off = await cableSwitch(ctx, false);
       if (!off.ok) throw new Precondition(`the cable could not be switched off (${stateText(off.last)})`);
-      ctx.at('second tone');
+      // 3. Tone B starts late, with no routing call at all: it must be heard on Scream within 3 s.
+      ctx.at('start B');
       const t0 = now();
-      // Not cleared: whatever route Windows keeps for the program must apply to the late starter.
       const late = await startTone(ctx, 660, { clear: false });
-      // And routed explicitly too, as MiniDJ routes an app it finds.
-      const r = await ctx.helper(['audio', 'route', 'set', '--pid', late.pid]);
       const w = await within(ctx, t0, 3, heardOn(ctx, 'scream', 660));
+      ctx.data.lateStart = { ms: w.ms, lateMs: w.lateMs, attempts: w.attempts };
+      // 4. Observations only: where B's session is, and whether B follows the remembered route by
+      //    itself when the cable returns.
+      ctx.at('observe B');
       const s = await ctx.helper(['audio', 'sessions']);
-      ctx.data.routeExit = r.code;
-      ctx.data.attempts = w.attempts;
-      ctx.data.sessions = (s.json?.sessions ?? []).filter((x) => x.pid === late.pid);
-      return {
-        pass: w.ok,
-        detail: `660 Hz tone started with the cable off (route set exit ${r.code}); ${withinText(w, 'heard on Scream', 3)} (${levels(w.last)})`,
-      };
+      const bSessions = (s.json?.sessions ?? []).filter((x) => x.pid === late.pid);
+      ctx.data.sessionsWithCableOff = bSessions;
+      const t1 = now();
+      const on = await ctx.helper(['audio', 'cable', 'on']);
+      const follows = await within(ctx, t1, 5, onlyOn(ctx, 'cable', 660));
+      ctx.data.cableBack = { onExit: on.code, followsRoute: follows.ok, ms: follows.ms, attempts: follows.attempts };
+      const s2 = await ctx.helper(['audio', 'sessions']);
+      ctx.data.sessionsWithCableOn = (s2.json?.sessions ?? []).filter((x) => x.pid === late.pid);
+      // 5. Clear the program's route while B runs and the cable is on, end B, and check that a fresh
+      //    tone plays on Scream: a route left behind would poison the proofs that follow.
+      ctx.at('clear the route');
+      const clear = await ctx.helper(['audio', 'route', 'clear', '--pid', late.pid]);
+      late.proc.kill();
+      await Promise.race([late.proc.done, ctx.sleep(5000)]);
+      ctx.check();
+      const fresh = await startTone(ctx, 440, { clear: false });
+      const clean = await within(ctx, now(), 5, onlyOn(ctx, 'scream', fresh.hz));
+      ctx.data.cleared = { clearExit: clear.code, freshOnScream: clean.ok, ms: clean.ms, last: clean.last };
+      const where = bSessions.map((x) => x.device).join('; ') || 'none listed';
+      const detail =
+        `B started with the cable off: ${withinText(w, 'heard on Scream', 3)} (${levels(w.last)}); B's session: ${where}; ` +
+        `a late-started app follows its remembered route when the cable returns: ${follows.ok ? `yes (on the cable only after ${follows.ms} ms)` : `no (${levels(follows.last)})`}; ` +
+        `route clear exit ${clear.code}, a fresh tone ${clean.ok ? 'plays on Scream only' : `is not on Scream only (${levels(clean.last)}): a route was left behind`}`;
+      // Required: B audible on Scream. The clean-up check counts too: a route left behind breaks later proofs.
+      return { pass: w.ok && clean.ok, detail };
     },
   },
   {
