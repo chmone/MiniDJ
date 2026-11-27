@@ -1,0 +1,25 @@
+import { expect, test } from '@playwright/test';
+import { mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
+import type { MusicActionId } from '../../src/shared/actions';
+import { launchApp } from '../support/launch'; import { testSignal } from '../support/wav';
+const wav = join(mkdtempSync(join(tmpdir(), 'minidj-')), 'signal.wav'); testSignal(wav);
+const tap = async (h: Awaited<ReturnType<typeof launchApp>>, id: MusicActionId, times = 1) => { for (let i = 0; i < times; i++) { await h.dispatch({ id, phase: 'down' }); await h.dispatch({ id, phase: 'up' }); } await new Promise((r) => setTimeout(r, 400)); };
+test('the cable stand-in is heard at the right pitch, level and side', async () => {
+  const h = await launchApp({ fakeCapture: wav }); await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 10000 }).toBe('ok'); expect((await h.engineState())!.audioFlowing).toBe(true);
+  const p = await h.probe([100, 440, 620, 1000, 8000], 1); expect(p.toneDb[0][3]).toBeGreaterThan(-21.5); expect(p.toneDb[0][3]).toBeLessThan(-18.5); expect(p.toneDb[0][1]).toBeGreaterThan(-22); expect(p.toneDb[1][1]).toBeLessThan(-60); expect(p.toneDb[1][2]).toBeGreaterThan(-22); expect(p.toneDb[0][2]).toBeLessThan(-60);
+  await h.close();
+});
+test('EQ, filter and mute act on the sound', async () => {
+  const h = await launchApp({ fakeCapture: wav }); await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 10000 }).toBe('ok'); const base = await h.probe([100, 1000, 8000], 1);
+  await tap(h, 'low_down', 7); const cut = await h.probe([100, 1000, 8000], 1); expect(cut.toneDb[0][0]).toBeLessThan(base.toneDb[0][0]! - 6); expect(Math.abs(cut.toneDb[0][2]! - base.toneDb[0][2]!)).toBeLessThan(1);
+  await tap(h, 'music_normalize'); await tap(h, 'filter_down', 12); const lp = await h.probe([100, 1000, 8000], 1); expect(lp.toneDb[0][2]).toBeLessThan(base.toneDb[0][2]! - 40); expect(Math.abs(lp.toneDb[0][0]! - base.toneDb[0][0]!)).toBeLessThan(1.5);
+  await tap(h, 'music_mute'); const mute = await h.probe([1000], 0.5); expect(mute.toneDb[0][0]).toBeLessThan(-90);
+  await h.close();
+});
+test('ten seconds of input cause no underruns', async () => { const h = await launchApp({ fakeCapture: wav }); await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 10000 }).toBe('ok'); const before = (await h.engineState())!.input.underruns; await new Promise((r) => setTimeout(r, 10000)); expect((await h.engineState())!.input.underruns).toBe(before); await h.close(); });
+test('the input can vanish and return', async () => {
+  const h = await launchApp({ fakeCapture: wav }); await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 10000 }).toBe('ok');
+  await h.engineCommand({ cmd: 'test:dropInput' }); await expect.poll(async () => (await h.engineState())?.input.status).toBe('missing'); expect((await h.probe([1000], 0.5)).toneDb[0][0]).toBeLessThan(-90); expect((await h.engineState())!.audioFlowing).toBe(true);
+  await h.engineCommand({ cmd: 'test:restoreInput' }); await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 5000 }).toBe('ok'); expect((await h.probe([1000], 0.5)).toneDb[0][0]).toBeGreaterThan(-22);
+  await h.close();
+});
