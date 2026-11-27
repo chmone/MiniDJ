@@ -4,6 +4,7 @@ import { ACTION_LABELS } from '../../shared/actions';
 import { KEYPAD_KEYS, type Settings } from '../../shared/settings';
 import type { Bus } from '../bus';
 import type { Rect } from '../hudPlacement';
+import type { QuitState } from '../quitState';
 import { uiWindowOptions, type UiLink } from './uiLink';
 
 /** The guide's size; its page is laid out for exactly this. */
@@ -17,13 +18,13 @@ export function guideKeys(s: Settings): GuideKey[] {
 /**
  * The keybind guide: a small always-on-top window that shows the key table. It exists only while
  * shown; closing it destroys the window, so nothing of it keeps running. A window closed by the
- * user or the system (not by the app quitting) turns the guide off in the settings.
+ * user or the system (not because the app or the session is ending) turns the guide off in the settings.
  */
 export class GuideWindow {
   private win: BrowserWindow | null = null;
   private keys: GuideKey[];
 
-  constructor(private readonly link: UiLink, private readonly bus: Bus, settings: Settings, private readonly quitting: () => boolean) {
+  constructor(private readonly link: UiLink, private readonly bus: Bus, settings: Settings, private readonly quit: QuitState) {
     this.keys = guideKeys(settings);
     bus.on('settings', (next: Settings) => {
       this.keys = guideKeys(next);
@@ -44,12 +45,13 @@ export class GuideWindow {
     const win = new BrowserWindow(uiWindowOptions(at));
     this.win = win;
     win.setAlwaysOnTop(true, 'screen-saver');
+    this.quit.watchWindow(win);
     win.once('ready-to-show', () => { if (!win.isDestroyed()) win.showInactive(); });
     win.once('close', () => {
       if (this.win !== win) return;
       // Forgotten first, so the settings change this causes does not try to close it again.
       this.win = null;
-      if (!this.quitting()) this.bus.command({ cmd: 'showGuide', show: false });
+      if (this.quit.mayPreventClose()) this.bus.command({ cmd: 'showGuide', show: false });
     });
     win.once('closed', () => { if (this.win === win) this.win = null; });
     this.link.attach(win.webContents, { loaded: () => this.sendKeys() });

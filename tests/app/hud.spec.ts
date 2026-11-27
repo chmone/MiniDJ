@@ -97,3 +97,40 @@ test('long filter texts fit beside the bar in both views', async () => {
   }
   await h.close();
 });
+
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  test(`a ${signal} to the app ends it promptly, even with the HUD up`, async () => {
+    const h = await launchApp(); const hud = await h.windowByPath('/hud/'); await expect(hud.getByTestId('eq-high-value')).toHaveText('+0.0');
+    // This test's own launch: the process that launchApp just started.
+    const child = h.app.process();
+    const exited = new Promise<boolean>((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) resolve(true);
+      child.once('exit', () => resolve(true));
+      setTimeout(() => resolve(false), 5000);
+    });
+    child.kill(signal);
+    expect(await exited).toBe(true);
+    await h.close();
+  });
+}
+
+test('the HUD announces every change of visibility', async () => {
+  const h = await launchApp(); const hud = await h.windowByPath('/hud/'); await expect(hud.getByTestId('eq-high-value')).toHaveText('+0.0');
+  await h.main('(() => { globalThis.__seen = []; __minidj.hud.on("visibility", (v) => globalThis.__seen.push(v)); })()');
+  expect(await h.main<boolean>('__minidj.hud.visible')).toBe(true);
+  await h.main(`${HUD}.close()`);
+  await expect.poll(() => h.main<boolean[]>('globalThis.__seen')).toEqual([false]);
+  expect(await h.main<boolean>('__minidj.hud.visible')).toBe(false);
+  await h.main('__minidj.bus.command({ cmd: "toggleHud" })');
+  await expect.poll(() => h.main<boolean[]>('globalThis.__seen')).toEqual([false, true]);
+  await h.main('__minidj.bus.command({ cmd: "toggleHud" })');
+  await expect.poll(() => h.main<boolean[]>('globalThis.__seen')).toEqual([false, true, false]);
+  // A window destroyed outright is announced as hidden, and the next show makes a new one.
+  await h.main('__minidj.bus.command({ cmd: "toggleHud" })');
+  await h.main(`${HUD}.destroy()`);
+  await expect.poll(() => h.main<boolean[]>('globalThis.__seen')).toEqual([false, true, false, true, false]);
+  await h.main('__minidj.bus.command({ cmd: "toggleHud" })');
+  await expect.poll(() => h.main<boolean[]>('globalThis.__seen')).toEqual([false, true, false, true, false, true]);
+  await expect.poll(() => h.main<boolean>(`${HUD}?.isVisible() ?? false`)).toBe(true);
+  await h.close();
+});

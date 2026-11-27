@@ -1,6 +1,8 @@
-import { app, BrowserWindow, Menu, screen, type MenuItemConstructorOptions, type Rectangle } from 'electron';
+import { BrowserWindow, Menu, screen, type MenuItemConstructorOptions, type Rectangle } from 'electron';
+import { EventEmitter } from 'node:events';
 import type { Settings } from '../../shared/settings';
 import type { AppCommand, Bus } from '../bus';
+import type { QuitState } from '../quitState';
 import { keepOnScreen, placeGuide, placeHud, resizeKeepingCorner, type Rect } from '../hudPlacement';
 import { GUIDE_SIZE, GuideWindow } from './guideWindow';
 import { IS_WINDOWS, uiWindowOptions, type UiLink } from './uiLink';
@@ -46,20 +48,20 @@ const workAreas = (): Rect[] => screen.getAllDisplays().map((d) => rect(d.workAr
  * The corner HUD and, with it, the keybind guide. Follows the settings (view, opacity, corner,
  * monitor, guide) and display changes, hides and shows on `toggleHud`, moves with drags and saves
  * where it was dropped. Closing the window (by the user or the system) hides it instead, unless the
- * app is quitting; a window that was destroyed all the same is made again on the next show.
- * It never touches the engine.
+ * app or the session is ending; a window that was destroyed all the same is made again on the
+ * next show. Emits 'visibility' (a boolean) whenever it becomes hidden or shown, however that
+ * happened. It never touches the engine.
  */
-export class HudWindow {
+export class HudWindow extends EventEmitter {
   private win: BrowserWindow;
   private settings: Settings;
-  private visible = true;
-  private quitting = false;
+  private shown = true;
   private readonly guide: GuideWindow;
 
-  constructor(private readonly bus: Bus, private readonly link: UiLink, settings: Settings) {
+  constructor(private readonly bus: Bus, private readonly link: UiLink, settings: Settings, private readonly quit: QuitState) {
+    super();
     this.settings = settings;
-    app.once('before-quit', () => { this.quitting = true; });
-    this.guide = new GuideWindow(link, bus, settings, () => this.quitting);
+    this.guide = new GuideWindow(link, bus, settings, quit);
     this.win = this.create();
     bus.on('settings', (next: Settings) => this.follow(next));
     bus.on('command', (c: AppCommand) => { if (c.cmd === 'toggleHud') this.toggle(); });
@@ -72,15 +74,16 @@ export class HudWindow {
     const win = new BrowserWindow(uiWindowOptions(placeHud(this.settings.hud, workAreas())));
     win.setAlwaysOnTop(true, 'screen-saver');
     win.setOpacity(this.settings.hud.opacity);
+    this.quit.watchWindow(win);
     win.once('ready-to-show', () => { if (this.visible && !win.isDestroyed()) win.showInactive(); });
     win.on('close', (e) => {
-      if (this.quitting) return;
+      if (!this.quit.mayPreventClose()) return;
       e.preventDefault();
       if (this.visible) this.toggle();
     });
     win.once('closed', () => {
       if (this.win !== win) return;
-      this.visible = false;
+      this.setShown(false);
       this.guide.close();
     });
     this.link.attach(win.webContents, {
@@ -139,8 +142,19 @@ export class HudWindow {
     this.bus.command({ cmd: 'setHudPosition', x: b.x, y: b.y, monitor });
   }
 
+  /** Whether the HUD is meant to be on screen. */
+  get visible(): boolean {
+    return this.shown;
+  }
+
+  private setShown(v: boolean): void {
+    if (v === this.shown) return;
+    this.shown = v;
+    this.emit('visibility', v);
+  }
+
   private toggle(): void {
-    this.visible = !this.visible;
+    this.setShown(!this.shown);
     if (!this.alive) {
       // Destroyed after all: a new window shows itself once it is ready.
       if (this.visible) this.win = this.create();

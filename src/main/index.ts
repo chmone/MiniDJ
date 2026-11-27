@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { handleAppProtocol, registerAppScheme } from './appProtocol';
 import type { Settings } from '../shared/settings';
 import { Bus } from './bus';
+import { QuitState } from './quitState';
 import { SettingsStore } from './settingsStore';
 import { createEngineWindow } from './windows/engineWindow';
 import { HudWindow } from './windows/hudWindow';
@@ -24,6 +25,10 @@ if (testMode) {
 
 registerAppScheme();
 
+// Whether the app is ending, for every window that would otherwise turn a close into a hide.
+const quit = new QuitState();
+quit.watchApp(app);
+
 // No window of the app may leave its own page or open another window.
 app.on('web-contents-created', (_e, wc) => guardWebContents(wc));
 
@@ -42,7 +47,8 @@ void app.whenReady().then(async () => {
   const inputMatch = testMode ? (process.env.MINIDJ_INPUT_MATCH ?? '') : current.musicInputMatch;
   const engine = createEngineWindow({ inputMatch, feel: current.feel, testMode });
   bus.attachEngine(engine.webContents);
-  new HudWindow(bus, new UiLink(bus), current);
+  const hud = new HudWindow(bus, new UiLink(bus), current, quit);
+  if (testMode) globalThis.__minidj!.hud = hud;
   bus.on('settings', (next: Settings) => {
     const prev = current;
     current = next;
