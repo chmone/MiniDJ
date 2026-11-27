@@ -388,8 +388,11 @@ async function listen(ctx, where, hz) {
     where === 'cable'
       ? ['test', 'listen', '--capture', CABLE_OUT, '--hz', hz, '--seconds', LISTEN_SECONDS]
       : ['test', 'listen', '--loopback', SPEAKER, '--hz', hz, '--seconds', LISTEN_SECONDS];
+  const startedAt = now();
   const r = await ctx.helper(args, { timeoutMs: 20000 });
-  return { db: typeof r.json?.toneDb === 'number' ? r.json.toneDb : null, code: r.code, endMs: r.endMs };
+  // A reading counts only when the helper says it recorded: exit 0 with a number.
+  const db = r.code === 0 && typeof r.json?.toneDb === 'number' ? r.json.toneDb : null;
+  return { db, code: r.code, startedAt, endMs: r.endMs };
 }
 
 /** How far apart overlapping listening attempts are started. */
@@ -407,11 +410,12 @@ async function within(ctx, t0, limitS, attempt) {
   const running = new Set();
   let best = null;
   const launch = () => {
+    const startedMs = now() - t0;
     const p = attempt()
       .then(
         (a) => {
           const ms = Math.max(0, a.endMs - t0);
-          attempts.push({ ms, ...a.values });
+          attempts.push({ ms, startedMs, ...a.values });
           if (a.ok && (best === null || ms < best.ms)) best = { ms, values: a.values };
         },
         (e) => attempts.push({ error: e.message }),
@@ -427,7 +431,7 @@ async function within(ctx, t0, limitS, attempt) {
   ctx.check();
   attempts.sort((a, b) => (a.ms ?? 0) - (b.ms ?? 0));
   const last = attempts.filter((a) => a.ms !== undefined).at(-1);
-  const values = (a) => (a ? Object.fromEntries(Object.entries(a).filter(([k]) => k !== 'ms')) : {});
+  const values = (a) => (a ? Object.fromEntries(Object.entries(a).filter(([k]) => k !== 'ms' && k !== 'startedMs')) : {});
   if (best && best.ms <= limitMs) return { ok: true, ms: best.ms, attempts, last: best.values };
   if (best) return { ok: false, ms: null, lateMs: best.ms, attempts, last: best.values };
   return { ok: false, ms: null, attempts, last: values(last) };
@@ -451,6 +455,33 @@ function withinText(w, what, limitS) {
   return `not ${what} within ${limitS} s`;
 }
 
+/** "Full level": the -12 dBFS tone, allowing for some loss on the way. */
+const FULL_DB = -20;
+
+/**
+ * Fail-open means the tone comes back and stays back. After the first detection (`w`), a further
+ * recording, started only now and so measuring a stretch that begins after the reported time, must
+ * hear the tone at full level. Also reports when the first full-level recording ended, counting only
+ * recordings whose measured half began at or after the first detection (a recording's measured half
+ * begins at least LISTEN_SECONDS / 2 after it was started).
+ */
+async function staysBack(ctx, t0, w, where, hz) {
+  if (!w.ok) return { ok: false, text: '' };
+  const confirm = await listen(ctx, where, hz);
+  const confirmMs = confirm.endMs - t0;
+  const half = (LISTEN_SECONDS * 1000) / 2;
+  const later = w.attempts.filter((a) => typeof a.startedMs === 'number' && a.startedMs + half >= w.ms && a[where] > FULL_DB);
+  const ends = later.map((a) => a.ms);
+  if (confirm.db !== null && confirm.db > FULL_DB) ends.push(confirmMs);
+  const firstFullMs = ends.length ? Math.min(...ends) : null;
+  const ok = confirm.db !== null && confirm.db > FULL_DB;
+  ctx.data.staysBack = { confirmDb: confirm.db, confirmMs, firstFullMs, fullDb: FULL_DB };
+  const text = ok
+    ? `; stays back: ${db(confirm.db)} in a later recording ending at ${confirmMs} ms; first full-level recording ended at ${firstFullMs} ms`
+    : `; did NOT stay back: a later recording ending at ${confirmMs} ms read ${db(confirm.db)} (full level is above ${FULL_DB} dB)`;
+  return { ok, text };
+}
+
 const levels = (values) =>
   Object.entries(values ?? {})
     .map(([k, v]) => `${k === 'scream' ? 'Scream' : k} ${db(v)}`)
@@ -461,9 +492,10 @@ async function routeToCable(ctx, tone, limitS = 5) {
   const t0 = now();
   const r = await ctx.helper(['audio', 'route', 'set', '--pid', tone.pid]);
   if (r.code !== 0) throw new Precondition(`audio route set --pid ${tone.pid} failed: ${resultText(r)}`);
-  const w = await within(ctx, t0, limitS, heardOn(ctx, 'cable', tone.hz));
+  // Routed means it has left Scream too, or a fail-open proof could pass without anything moving back.
+  const w = await within(ctx, t0, limitS, onlyOn(ctx, 'cable', tone.hz));
   ctx.data.routedOnCable = { ms: w.ms, last: w.last };
-  if (!w.ok) throw new Precondition(`after routing, the tone was not heard on the cable within ${limitS} s (${levels(w.last)})`);
+  if (!w.ok) throw new Precondition(`after routing, the tone was not heard on the cable only within ${limitS} s (${levels(w.last)})`);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -783,9 +815,10 @@ const PROOFS = [
       const t0 = now();
       const off = await ctx.helper(['audio', 'cable', 'off']);
       const w = await within(ctx, t0, 5, heardOn(ctx, 'scream'));
+      const back = await staysBack(ctx, t0, w, 'scream', 440);
       ctx.data.offExit = off.code;
       ctx.data.attempts = w.attempts;
-      return { pass: off.code === 0 && w.ok, detail: `cable off exit ${off.code}; ${withinText(w, 'heard on Scream', 5)} (${levels(w.last)})` };
+      return { pass: off.code === 0 && w.ok && back.ok, detail: `cable off exit ${off.code}; ${withinText(w, 'heard on Scream', 5)} (${levels(w.last)})${back.text}` };
     },
   },
   {
@@ -836,6 +869,7 @@ const PROOFS = [
       const t0 = now();
       const late = await startTone(ctx, 660, { clear: false });
       const w = await within(ctx, t0, 3, heardOn(ctx, 'scream', 660));
+      const back = await staysBack(ctx, t0, w, 'scream', 660);
       ctx.data.lateStart = { ms: w.ms, lateMs: w.lateMs, attempts: w.attempts };
       // 4. Observations only: where B's session is, and whether B follows the remembered route by
       //    itself when the cable returns.
@@ -861,11 +895,11 @@ const PROOFS = [
       ctx.data.cleared = { clearExit: clear.code, freshOnScream: clean.ok, ms: clean.ms, last: clean.last };
       const where = bSessions.map((x) => x.device).join('; ') || 'none listed';
       const detail =
-        `B started with the cable off: ${withinText(w, 'heard on Scream', 3)} (${levels(w.last)}); B's session: ${where}; ` +
+        `B started with the cable off: ${withinText(w, 'heard on Scream', 3)} (${levels(w.last)})${back.text}; B's session: ${where}; ` +
         `a late-started app follows its remembered route when the cable returns: ${follows.ok ? `yes (on the cable only after ${follows.ms} ms)` : `no (${levels(follows.last)})`}; ` +
         `route clear exit ${clear.code}, a fresh tone ${clean.ok ? 'plays on Scream only' : `is not on Scream only (${levels(clean.last)}): a route was left behind`}`;
       // Required: B audible on Scream. The clean-up check counts too: a route left behind breaks later proofs.
-      return { pass: w.ok && clean.ok, detail };
+      return { pass: w.ok && back.ok && clean.ok, detail };
     },
   },
   {
@@ -924,12 +958,13 @@ const PROOFS = [
       const t0 = now();
       treeKill(ctx, scene.dummy.pid);
       const w = await within(ctx, t0, 5, heardOn(ctx, 'scream'));
+      const back = await staysBack(ctx, t0, w, 'scream', 440);
       const entries = await waitGuardLog(ctx, scene.beater.file, (e) => e.event === 'cable-off', 5000);
       ctx.data.log = entries;
       ctx.data.attempts = w.attempts;
       const off = entries.find((e) => e.event === 'cable-off');
-      const pass = off?.reason === 'parent' && w.ok;
-      return { pass, detail: `guard log: ${JSON.stringify(entries)}; ${withinText(w, 'heard on Scream', 5)} after the kill (${levels(w.last)})` };
+      const pass = off?.reason === 'parent' && w.ok && back.ok;
+      return { pass, detail: `guard log: ${JSON.stringify(entries)}; ${withinText(w, 'heard on Scream', 5)} after the kill (${levels(w.last)})${back.text}` };
     },
   },
   {
@@ -943,12 +978,13 @@ const PROOFS = [
       scene.beater.stop();
       const t0 = scene.beater.last ?? now();
       const w = await within(ctx, t0, 5, heardOn(ctx, 'scream'));
+      const back = await staysBack(ctx, t0, w, 'scream', 440);
       const entries = await waitGuardLog(ctx, scene.beater.file, (e) => e.event === 'cable-off', 5000);
       ctx.data.log = entries;
       ctx.data.attempts = w.attempts;
       const off = entries.find((e) => e.event === 'cable-off');
-      const pass = off?.reason === 'heartbeat' && w.ok;
-      return { pass, detail: `guard log: ${JSON.stringify(entries)}; ${withinText(w, 'heard on Scream', 5)} after the last beat (${levels(w.last)})` };
+      const pass = off?.reason === 'heartbeat' && w.ok && back.ok;
+      return { pass, detail: `guard log: ${JSON.stringify(entries)}; ${withinText(w, 'heard on Scream', 5)} after the last beat (${levels(w.last)})${back.text}` };
     },
   },
   {
@@ -1001,7 +1037,7 @@ const PROOFS = [
       await ctx.sleep(4000);
       const after = await cableState(ctx);
       ctx.data.stop = { exited, exitMs, status: after, log: guardLog(beater2.file) };
-      const part2 = exited && after.render === 'active' && after.capture === 'active';
+      const part2 = exited && after.render === 'active' && after.capture === 'active' && after.extraStates.every((e) => e === 'active');
       return {
         pass: part1 && part2,
         detail:
@@ -1122,9 +1158,11 @@ const PROOFS = [
       ];
       const keysOk = sameKeys(out.keys, want);
       const witnessOk = !sawKey(out.witness, 'kp8');
+      // The point of P19 is Num Lock on: both the independent source and the ready line must say so.
+      const numLockOn = s.independent === true && s.ready.numLockOff === false;
       return {
-        pass: out.code === 0 && keysOk && witnessOk,
-        detail: `ready numLockOff ${s.ready.numLockOff} (PowerShell: Num Lock ${s.independent ? 'on' : 'off'}); keys printed: ${keysText(out.keys)}; witness saw: ${witnessText(out.witness)}`,
+        pass: numLockOn && out.code === 0 && keysOk && witnessOk,
+        detail: `ready numLockOff ${s.ready.numLockOff} (PowerShell: Num Lock ${s.independent ? 'on' : 'off'}${numLockOn ? '' : '; NOT both on'}); keys printed: ${keysText(out.keys)}; witness saw: ${witnessText(out.witness)}`,
       };
     },
   },
@@ -1327,6 +1365,8 @@ async function describeMachine() {
 }
 
 let reported = false;
+/** Set when the result file could not be written: the run then fails, whatever the proofs said. */
+let writeFailed = false;
 function report(results, env, note) {
   if (reported) return;
   reported = true;
@@ -1334,6 +1374,7 @@ function report(results, env, note) {
   try {
     fs.writeFileSync(OUT_JSON, `${JSON.stringify(forJson, null, 2)}\n`);
   } catch (e) {
+    writeFailed = true;
     console.log(`could not write ${OUT_JSON}: ${e.message}`);
   }
   for (const r of results) {
@@ -1411,7 +1452,7 @@ async function main() {
   } catch {
     // Temporary files only.
   }
-  const failed = results.some((r) => r.required && !r.pass) || Boolean(deadlineNote?.includes('deadline'));
+  const failed = results.some((r) => r.required && !r.pass) || Boolean(deadlineNote?.includes('deadline')) || writeFailed;
   process.exit(failed ? 1 : 0);
 }
 
