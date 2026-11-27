@@ -51,7 +51,7 @@ Proofs P1 to P16 and P19 were required; P17 and P18 were questions to answer. Al
 
 ### The guard (fail-open)
 
-Fail-open means the music returns to the normal device when MiniDJ stops. P9, P10 and P11 did not kill or freeze MiniDJ itself: a stand-in process took MiniDJ's place, and what was tested is the helper's guard. The app's own use of the guard is tested separately.
+Fail-open means the music returns to the normal device when MiniDJ stops. P9, P10 and P11 did not kill or freeze MiniDJ itself: a stand-in process took MiniDJ's place, so this run shows the helper's guard doing its job, and does not show MiniDJ itself being killed or frozen.
 
 - **P9, MiniDJ killed.** The guard logged `cable-off` with reason `parent`. The tone was first heard on Scream 2105 ms after the kill, at -12.3 dB (limit 5 s), and stayed (-12.0 dB in a recording ending at 6146 ms). The music was back at full level (above -20 dB) in the recording ending at 3609 ms.
 - **P10, MiniDJ frozen** (still alive but no longer sending its heartbeat). The guard logged `cable-off` with reason `heartbeat`. The tone was first heard on Scream 3075 ms after the last heartbeat, at -42.5 dB (limit 5 s). That first recording caught only the start of the returning tone; the later recording ending at 6618 ms read -12.0 dB. The first full-level recording ended at 4587 ms after the last heartbeat, the figure closest to the five-second limit.
@@ -91,7 +91,7 @@ Each conclusion is what this run showed, on the machine described above.
 
 - The "heard" line (-45 dB): the narrowest reading was P10's first detection at -42.5 dB, 2.5 dB of margin. Every other heard reading was -12.0 to -12.3 dB.
 - Every "not heard" reading was -200.0 dB, and every "stays back" recording read -12.0 dB.
-- The tightest time limits were the 3 s ones: P6 at 2065 ms and P3 at 2073 ms (935 ms and 927 ms to spare). The 5 s limits had at least 1925 ms to spare (P10).
+- The tightest time limits were the 3 s ones: P6 at 2065 ms and P3 at 2073 ms (935 ms and 927 ms to spare). The 5 s limits had at least 1925 ms to spare (P10). The limits apply to the first-heard time; measured to full level instead, P10 had 413 ms to spare (5000 - 4587).
 
 ## What this does not prove
 
@@ -99,7 +99,7 @@ Each conclusion is what this run showed, on the machine described above.
 - The music app was a test tone, not Spotify.
 - Keys were injected by a program, not typed on a real keyboard, so Windows' own behaviour for Shift with the keypad while Num Lock is on was not exercised.
 - Recording from the cable needed the machine's microphone privacy setting turned on, which the test setup did itself.
-- The guard was tested with a stand-in process in MiniDJ's place, not with MiniDJ itself being killed or frozen; the app's own use of the guard is tested separately.
+- The guard was tested with a stand-in process in MiniDJ's place, so MiniDJ itself being killed or frozen was not shown.
 - Times come from two-second recordings, so they cannot show anything faster than about two seconds.
 
 These points are checked by hand in the preview checklist (`docs/preview-checklist.md`), which is written when the preview is handed over.
