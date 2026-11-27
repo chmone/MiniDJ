@@ -1,0 +1,271 @@
+import { DEFAULT_FEEL, type ActionEvent, type Feel } from '../shared/actions';
+import { clamp, dbToGain } from '../shared/math';
+import {
+  CLUTCH_DB, CLUTCH_DOWN_SECONDS, CLUTCH_UP_SECONDS, FADE_SECONDS, FILTER_POS_LIMIT, FILTER_SWITCH_SECONDS,
+  MUSIC_EQ_LIMIT_DB, MUSIC_EQ_STEP_DB, MUSIC_GAIN_MAX_DB, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_STEP_DB, MUTE_FADE_SECONDS,
+} from '../shared/music';
+import type { MusicState } from '../shared/state';
+import { Glide } from './glide';
+import { MusicEq } from './musicEq';
+import { MusicFilter } from './musicFilter';
+import { StepControl } from './stepControl';
+
+/** Longest stretch of audio processed with one set of EQ and filter settings. */
+const CHUNK = 32;
+const MIN_TAP_SECONDS = 0.005;
+const MIN_HOLD_CENTRE_TO_END = 0.5;
+const FADE_STEP_DB = 2;
+const CLUTCH_FADE_DB = -30;
+const CLUTCH_FADE_DOWN_SECONDS = 0.3;
+const CLUTCH_FADE_UP_SECONDS = 0.4;
+const BASS_DROP_DB = [-12, 8] as const;
+const BASS_CUT_DB = [-12, 6] as const;
+const PEAK_FLOOR_DB = -200;
+
+function finiteOr(v: number, fallback: number): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function sanitise(feel: Feel): Feel {
+  return {
+    tapSeconds: Math.max(MIN_TAP_SECONDS, finiteOr(feel.tapSeconds, DEFAULT_FEEL.tapSeconds)),
+    holdDelaySeconds: Math.max(0, finiteOr(feel.holdDelaySeconds, DEFAULT_FEEL.holdDelaySeconds)),
+    holdSecondsCentreToEnd: Math.max(MIN_HOLD_CENTRE_TO_END, finiteOr(feel.holdSecondsCentreToEnd, DEFAULT_FEEL.holdSecondsCentreToEnd)),
+  };
+}
+
+/** The music channel: EQ, then filter, then fader, steered by key actions. */
+export class MusicChannel {
+  private feel: Feel;
+  private readonly eq: MusicEq;
+  private readonly filter: MusicFilter;
+
+  private readonly low: Glide;
+  private readonly mid: Glide;
+  private readonly high: Glide;
+  private readonly dial: Glide;
+  private readonly volume: Glide;
+  private readonly lowStep: StepControl;
+  private readonly midStep: StepControl;
+  private readonly highStep: StepControl;
+  private readonly dialStep: StepControl;
+  private readonly volumeStep: StepControl;
+
+  private readonly clutchAmount: Glide;  // 0 released, 1 clutched
+  private readonly fadeOffset: Glide;    // 0 or CLUTCH_FADE_DB
+  private readonly muteGain: Glide;      // 1 or 0
+  private readonly filterMix: Glide;     // 1 on, 0 off
+
+  private clutched = false;
+  private fadedOut = false;
+  private muted = false;
+  private filterOn = true;
+  private bassDropIndex = 0;
+  private bassCutIndex = 0;
+
+  private readonly scratchL = new Float32Array(CHUNK);
+  private readonly scratchR = new Float32Array(CHUNK);
+  private faderGain: number;
+  private peakL = 0;
+  private peakR = 0;
+
+  constructor(private readonly sampleRate: number, feel: Feel) {
+    this.feel = sanitise(feel);
+    this.eq = new MusicEq(sampleRate);
+    this.filter = new MusicFilter(sampleRate);
+    const tapSeconds = this.feel.tapSeconds;
+    const glide = (value: number, min: number, max: number) => new Glide({ value, min, max, sampleRate, tapSeconds });
+    this.low = glide(0, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB);
+    this.mid = glide(0, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB);
+    this.high = glide(0, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB);
+    this.dial = glide(0, -FILTER_POS_LIMIT, FILTER_POS_LIMIT);
+    this.volume = glide(0, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_MAX_DB);
+    const delay = this.feel.holdDelaySeconds;
+    const eqSpec = () => ({ step: MUSIC_EQ_STEP_DB, holdRatePerSecond: 0 });
+    this.lowStep = new StepControl(this.low, eqSpec(), delay);
+    this.midStep = new StepControl(this.mid, eqSpec(), delay);
+    this.highStep = new StepControl(this.high, eqSpec(), delay);
+    this.dialStep = new StepControl(this.dial, { step: 1, holdRatePerSecond: 0, detent: 0 }, delay);
+    this.volumeStep = new StepControl(this.volume, { step: MUSIC_GAIN_STEP_DB, holdRatePerSecond: 0 }, delay);
+    this.applyHoldRates();
+    this.clutchAmount = glide(0, 0, 1);
+    this.fadeOffset = glide(0, CLUTCH_FADE_DB, 0);
+    this.muteGain = glide(1, 0, 1);
+    this.filterMix = glide(1, 0, 1);
+    this.faderGain = this.computeFaderGain();
+  }
+
+  setFeel(feel: Feel): void {
+    this.feel = sanitise(feel);
+    for (const g of [this.low, this.mid, this.high, this.dial, this.volume]) g.setTapSeconds(this.feel.tapSeconds);
+    for (const c of [this.lowStep, this.midStep, this.highStep, this.dialStep, this.volumeStep]) c.setHoldDelaySeconds(this.feel.holdDelaySeconds);
+    this.applyHoldRates();
+  }
+
+  handle(ev: ActionEvent): void {
+    const up = ev.phase === 'up';
+    switch (ev.id) {
+      case 'low_down': return this.step(this.lowStep, -1, up);
+      case 'low_up': return this.step(this.lowStep, 1, up);
+      case 'mid_down': return this.step(this.midStep, -1, up);
+      case 'mid_up': return this.step(this.midStep, 1, up);
+      case 'high_down': return this.step(this.highStep, -1, up);
+      case 'high_up': return this.step(this.highStep, 1, up);
+      case 'filter_down': return this.step(this.dialStep, -1, up);
+      case 'filter_up': return this.step(this.dialStep, 1, up);
+      case 'music_down': return this.step(this.volumeStep, -1, up);
+      case 'music_up': return this.step(this.volumeStep, 1, up);
+    }
+    if (up) return;
+    switch (ev.id) {
+      case 'filter_toggle':
+        this.filterOn = !this.filterOn;
+        this.filterMix.moveTo(this.filterOn ? 1 : 0, FILTER_SWITCH_SECONDS);
+        break;
+      case 'music_mute':
+        this.muted = !this.muted;
+        this.muteGain.moveTo(this.muted ? 0 : 1, MUTE_FADE_SECONDS);
+        break;
+      case 'clutch':
+        this.clutched = !this.clutched;
+        this.clutchAmount.moveTo(this.clutched ? 1 : 0, this.clutched ? CLUTCH_DOWN_SECONDS : CLUTCH_UP_SECONDS);
+        break;
+      case 'music_fade_up': this.fadeVolume(FADE_STEP_DB); break;
+      case 'music_fade_down': this.fadeVolume(-FADE_STEP_DB); break;
+      case 'music_clutch_fade':
+        this.fadedOut = !this.fadedOut;
+        this.fadeOffset.moveTo(this.fadedOut ? CLUTCH_FADE_DB : 0, this.fadedOut ? CLUTCH_FADE_DOWN_SECONDS : CLUTCH_FADE_UP_SECONDS);
+        break;
+      case 'music_bass_drop':
+        this.setLow(BASS_DROP_DB[this.bassDropIndex]!);
+        this.bassDropIndex = 1 - this.bassDropIndex;
+        break;
+      case 'bass_cut_boost':
+        this.setLow(BASS_CUT_DB[this.bassCutIndex]!);
+        this.bassCutIndex = 1 - this.bassCutIndex;
+        break;
+      case 'bass_reset':
+        this.setLow(0);
+        this.bassDropIndex = 0;
+        this.bassCutIndex = 0;
+        break;
+      case 'music_normalize':
+        this.setLow(0);
+        this.midStep.cancel();
+        this.highStep.cancel();
+        this.volumeStep.cancel();
+        this.mid.moveTo(0);
+        this.high.moveTo(0);
+        this.volume.moveTo(0);
+        this.clutched = false;
+        this.clutchAmount.moveTo(0, CLUTCH_UP_SECONDS);
+        this.fadedOut = false;
+        this.fadeOffset.moveTo(0, CLUTCH_FADE_UP_SECONDS);
+        break;
+    }
+  }
+
+  releaseAll(): void {
+    for (const c of [this.lowStep, this.midStep, this.highStep, this.dialStep, this.volumeStep]) c.cancel();
+  }
+
+  process(l: Float32Array, r: Float32Array, frames: number): void {
+    let peakL = 0;
+    let peakR = 0;
+    const sl = this.scratchL;
+    const sr = this.scratchR;
+    for (let start = 0; start < frames; start += CHUNK) {
+      const n = Math.min(CHUNK, frames - start);
+      for (let i = 0; i < n; i++) { sl[i] = l[start + i]!; sr[i] = r[start + i]!; }
+
+      const wasMoving = this.anyMoving();
+      this.lowStep.advance(n);
+      this.midStep.advance(n);
+      this.highStep.advance(n);
+      this.dialStep.advance(n);
+      this.volumeStep.advance(n);
+      this.clutchAmount.advance(n);
+      this.fadeOffset.advance(n);
+      this.muteGain.advance(n);
+      this.filterMix.advance(n);
+      if (wasMoving || this.anyMoving()) {
+        this.eq.set(this.low.value, this.mid.value, this.high.value);
+        this.filter.set(this.dial.value * this.filterMix.value);
+      }
+
+      this.eq.process(sl, sr, n);
+      this.filter.process(sl, sr, n);
+
+      const from = this.faderGain;
+      const to = this.computeFaderGain();
+      const slope = (to - from) / n;
+      for (let i = 0; i < n; i++) {
+        const g = from + slope * (i + 1);
+        const outL = sl[i]! * g;
+        const outR = sr[i]! * g;
+        l[start + i] = outL;
+        r[start + i] = outR;
+        const aL = Math.abs(Math.fround(outL));
+        const aR = Math.abs(Math.fround(outR));
+        if (aL > peakL) peakL = aL;
+        if (aR > peakR) peakR = aR;
+      }
+      this.faderGain = to;
+    }
+    this.peakL = peakL;
+    this.peakR = peakR;
+  }
+
+  state(): MusicState {
+    return {
+      gainDb: this.volume.value,
+      muted: this.muted,
+      clutched: this.clutched,
+      eqLowDb: this.low.value,
+      eqMidDb: this.mid.value,
+      eqHighDb: this.high.value,
+      filterPos: this.dial.value,
+      filterOn: this.filterOn,
+      peakDb: [toDb(this.peakL), toDb(this.peakR)],
+    };
+  }
+
+  private step(control: StepControl, direction: 1 | -1, up: boolean): void {
+    if (up) control.up(direction); else control.down(direction);
+  }
+
+  private setLow(db: number): void {
+    this.lowStep.cancel();
+    this.low.moveTo(db);
+  }
+
+  private fadeVolume(deltaDb: number): void {
+    this.volumeStep.cancel();
+    this.volume.moveTo(clamp(this.volume.target + deltaDb, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_MAX_DB), FADE_SECONDS);
+  }
+
+  private applyHoldRates(): void {
+    const span = this.feel.holdSecondsCentreToEnd;
+    const eq = MUSIC_EQ_LIMIT_DB / span;
+    this.lowStep.setHoldRatePerSecond(eq);
+    this.midStep.setHoldRatePerSecond(eq);
+    this.highStep.setHoldRatePerSecond(eq);
+    this.dialStep.setHoldRatePerSecond(FILTER_POS_LIMIT / span);
+    this.volumeStep.setHoldRatePerSecond(36 / span);
+  }
+
+  private anyMoving(): boolean {
+    return this.low.moving || this.mid.moving || this.high.moving || this.dial.moving || this.volume.moving
+      || this.clutchAmount.moving || this.fadeOffset.moving || this.muteGain.moving || this.filterMix.moving;
+  }
+
+  private computeFaderGain(): number {
+    const base = this.volume.value + this.fadeOffset.value;
+    const effectiveDb = base + this.clutchAmount.value * (Math.min(base, CLUTCH_DB) - base);
+    return dbToGain(effectiveDb) * this.muteGain.value;
+  }
+}
+
+function toDb(peak: number): number {
+  return peak <= 0 ? PEAK_FLOOR_DB : Math.max(PEAK_FLOOR_DB, 20 * Math.log10(peak));
+}

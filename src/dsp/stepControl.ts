@@ -48,6 +48,9 @@ export class StepControl {
 
   setHoldDelaySeconds(s: number): void { this.holdDelaySeconds = s; }
 
+  /** Takes effect from the next hold; a hold already turning keeps its rate. */
+  setHoldRatePerSecond(r: number): void { this.spec.holdRatePerSecond = r; }
+
   advance(frames: number): void {
     const sampleRate = this.glide.sampleRate;
     let remaining = frames;
