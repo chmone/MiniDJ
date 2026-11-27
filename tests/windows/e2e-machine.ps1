@@ -7,12 +7,23 @@ silently, prints what they left, and checks what the silent uninstall must leave
 Called once per step of the job with -Action:
   Record            checks the leg's starting point (fresh: no cable; preinstalled and declined: the
                     cable on) and saves the default playback and recording devices to -DefaultsFile
-  Install           runs -Setup with /S, waits for it (time limit -TimeoutSeconds), and prints the state
+  Install           runs -Setup with /S, waits for it (time limit -TimeoutSeconds), and prints the state;
+                    with -Upgrade (Setup run over the installed app) it first puts a file of its own in
+                    the install folder and then requires it gone: the old version was uninstalled first
+  CheckDefaults     the managed legs, right after Setup: switches the cable on and requires the default
+                    playback device (and in preinstalled the recording one) to be the one from before
+                    Setup, then switches it off. It also shows that this check can fail here: a cable
+                    made the default, switched off and on again, must come back as the default.
+  CableOn           switches the cable on and requires every endpoint active, so that what a later step
+                    sees switched off is that step's doing
   Show              prints the state, under -Label; with -NoAppRunning it also checks that no MiniDJ
                     is running (and ends any that is)
-  Uninstall         runs the uninstaller's silent command (QuietUninstallString), waits for it and its
-                    temporary copy to end and for the app to be gone, and prints the state
+  Uninstall         runs the uninstaller's silent command (QuietUninstallString), requires exit code 0,
+                    waits for it and its temporary copy to end and for the app to be gone, and prints
+                    the state
   CheckUninstalled  checks the state the silent uninstall must leave for the leg
+  CheckResults      checks a Playwright JSON result file (-Results): exactly the tests in -Passed (titles
+                    separated by '|') passed, exactly -Skipped others were skipped, and none failed
 
 Every state it checks is printed first. It uses -Helper, the helper built in the job, never the
 installed one. It appends to windows-e2e-machine.log (a transcript) and windows-e2e-machine.json (one
@@ -22,7 +33,7 @@ It runs installers and drivers' tools that change the whole machine: like setup-
 to run outside a throwaway GitHub Actions runner unless -ThisMachineIsThrowaway is given.
 #>
 param(
-    [Parameter(Mandatory = $true)] [ValidateSet('Record', 'Install', 'Show', 'Uninstall', 'CheckUninstalled')] [string] $Action,
+    [Parameter(Mandatory = $true)] [ValidateSet('Record', 'Install', 'CheckDefaults', 'CableOn', 'Show', 'Uninstall', 'CheckUninstalled', 'CheckResults')] [string] $Action,
     [Parameter(Mandatory = $true)] [ValidateSet('fresh', 'preinstalled', 'declined')] [string] $Leg,
     [Parameter(Mandatory = $true)] [string] $Helper,
     [string] $Setup,
@@ -30,6 +41,11 @@ param(
     [string] $Label = $Action,
     [int] $TimeoutSeconds = 300,
     [switch] $NoAppRunning,
+    [switch] $Upgrade,
+    [string] $Results,
+    # Test titles separated by '|' (pwsh -File passes every argument as one string).
+    [string] $Passed = '',
+    [int] $Skipped = 0,
     [switch] $ThisMachineIsThrowaway
 )
 
@@ -215,6 +231,31 @@ function Invoke-Waited([string] $File, [string[]] $Arguments) {
     return $p.ExitCode
 }
 
+# Switches the cable with this script's helper and waits up to 15 s for every endpoint with the cable's
+# name to agree; a check, printed either way.
+function Set-Cable([bool] $On) {
+    $op = if ($On) { 'on' } else { 'off' }
+    $want = if ($On) { 'active' } else { 'disabled' }
+    $r = Invoke-Helper @('audio', 'cable', $op)
+    $deadline = (Get-Date).AddSeconds(15)
+    do {
+        $c = Invoke-Helper @('audio', 'cable', 'status')
+        $states = @()
+        if ($c.Json) { $states = @($c.Json.render.state, $c.Json.capture.state) + @($c.Json.extra | ForEach-Object { $_.state }) }
+        $ok = $r.ExitCode -eq 0 -and $states.Count -ge 2 -and @($states | Where-Object { $_ -ne $want }).Count -eq 0
+        if ($ok) { break }
+        Start-Sleep -Milliseconds 500
+    } while ((Get-Date) -lt $deadline)
+    Check $ok "audio cable ${op}: every endpoint $want (exit $($r.ExitCode); states $($states -join ', '))"
+    return $ok
+}
+
+# Every spec in a Playwright JSON report, however deep its suites go.
+function Get-Specs($Suite) {
+    foreach ($s in @($Suite.specs)) { if ($s) { $s } }
+    foreach ($c in @($Suite.suites)) { if ($c) { Get-Specs $c } }
+}
+
 $state = $null
 try {
     switch ($Action) {
@@ -236,6 +277,15 @@ try {
         'Install' {
             if (-not $Setup) { throw '-Setup is required for Install' }
             $Setup = (Resolve-Path -LiteralPath $Setup).Path
+            # An upgrade uninstalls the old version first, which removes the install folder: a file of
+            # this script's own there must be gone afterwards (a Setup that only wrote over the files
+            # would leave it).
+            $probe = Join-Path $InstallDir 'e2e-upgrade-probe'
+            if ($Upgrade) {
+                Check (Test-Path -LiteralPath $AppExe) "before the upgrade, MiniDJ.exe is installed at $AppExe"
+                New-Item -ItemType File -Path $probe -Force | Out-Null
+                Check (Test-Path -LiteralPath $probe) "before the upgrade: put $probe beside MiniDJ.exe"
+            }
             $code = Invoke-Waited $Setup @('/S')
             $script:Notes.setupExit = $code
             Check ($code -eq 0) "Setup /S exit code $code"
@@ -244,6 +294,69 @@ try {
             Check $state.files.appExe "MiniDJ.exe is at $AppExe"
             # A silent install must not start the app.
             Check (-not ($state.processes | Where-Object { $_ -like 'MiniDJ *' })) 'Setup /S left no MiniDJ running'
+            if ($Upgrade) {
+                $left = Test-Path -LiteralPath $probe
+                Write-Host "after the upgrade, ${probe}: $(if ($left) { 'still there' } else { 'gone' })"
+                Check (-not $left) 'the upgrade removed the old version first (the probe file is gone)'
+            }
+        }
+        'CheckDefaults' {
+            if (-not $Managed) { throw 'CheckDefaults is for the managed legs only' }
+            # With the cable switched off, Scream is the only playback device left and there is no
+            # recording device, so the defaults say nothing then. They are compared with the cable on.
+            $before = Get-Content -LiteralPath $DefaultsFile -Raw | ConvertFrom-Json
+            Write-Host "defaults before Setup: playback $($before.renderName) ($($before.render)), recording $(if ($before.captureName) { "$($before.captureName) ($($before.capture))" } else { 'none' })"
+            Write-Host ''
+            Write-Host '-- with the cable switched on, the defaults must be the ones from before Setup'
+            $null = Set-Cable $true
+            $now = Get-Defaults
+            Check ($now.render -eq $before.render) "default playback device with the cable on: $($now.renderName) ($($now.render)); expected $($before.renderName) ($($before.render))"
+            if ($Leg -eq 'preinstalled') {
+                Check ($now.capture -eq $before.capture) "default recording device with the cable on: $($now.captureName) ($($now.capture)); expected $($before.captureName) ($($before.capture))"
+            } else {
+                Write-Host "default recording device with the cable on: $($now.captureName) (there was no recording device before Setup, so nothing is required)"
+            }
+            $null = Set-Cable $false
+            Write-Host ''
+            Write-Host '-- the check above can fail on this machine: a cable made the default comes back as the default'
+            $null = Set-Cable $true
+            $r = Invoke-Helper @('audio', 'default-set', '--match', 'CABLE Input')
+            Check ($r.ExitCode -eq 0) "audio default-set --match 'CABLE Input': exit $($r.ExitCode)"
+            $null = Set-Cable $false
+            $null = Set-Cable $true
+            $back = Get-Defaults
+            $script:Notes.cableCameBackAsDefault = [bool]($back.renderName -and $back.renderName.Contains('CABLE Input'))
+            Check $script:Notes.cableCameBackAsDefault "after off and on, CABLE Input is the default playback device again (it is: $($back.renderName)). If not, the comparison above cannot tell a cable left as the default from one put back."
+            $r = Invoke-Helper @('audio', 'default-set', '--match', 'Scream')
+            Check ($r.ExitCode -eq 0) "audio default-set --match Scream: exit $($r.ExitCode)"
+            $null = Set-Cable $false
+            $state = Get-State
+            Check ($state.defaults.render -eq $before.render) "the default playback device is $($before.renderName) again"
+        }
+        'CableOn' {
+            $null = Set-Cable $true
+            $state = Get-State
+        }
+        'CheckResults' {
+            $want = @($Passed -split '\|' | Where-Object { $_ })
+            $json = Get-Content -LiteralPath $Results -Raw | ConvertFrom-Json
+            $specs = @(Get-Specs $json)
+            $passedNow = @()
+            $skippedNow = @()
+            $other = @()
+            Write-Host "results in ${Results}:"
+            foreach ($s in $specs) {
+                $status = (@($s.tests | ForEach-Object { $_.status }) | Select-Object -Unique) -join ','
+                Write-Host "  $($status.PadRight(10)) $($s.title)"
+                if ($status -eq 'expected') { $passedNow += $s.title }
+                elseif ($status -eq 'skipped') { $skippedNow += $s.title }
+                else { $other += "$($s.title): $status" }
+            }
+            Check ($other.Count -eq 0) "no test failed, was flaky or did not run ($(if ($other) { $other -join '; ' } else { 'none' }))"
+            $missing = @($want | Where-Object { $_ -notin $passedNow })
+            $extra = @($passedNow | Where-Object { $_ -notin $want })
+            Check ($missing.Count -eq 0 -and $extra.Count -eq 0) "passed: $($passedNow.Count), expected $($want.Count)$(if ($missing) { "; missing: $($missing -join '; ')" })$(if ($extra) { "; unexpected: $($extra -join '; ')" })"
+            Check ($skippedNow.Count -eq $Skipped) "skipped: $($skippedNow.Count), expected $Skipped"
         }
         'Show' {
             $state = Get-State
@@ -262,6 +375,7 @@ try {
             $uninstallArgs = @($Matches[2] -split '\s+' | Where-Object { $_ })
             $code = Invoke-Waited $file $uninstallArgs
             $script:Notes.uninstallExit = $code
+            Check ($code -eq 0) "the uninstaller's exit code $code"
             # The NSIS uninstaller copies itself to the temporary folder and runs from there.
             $gone = Wait-Until { -not (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in @('Un_A', 'Au_') -or $_.ProcessName -like 'Uninstall*' }) -and -not (Test-Path -LiteralPath $AppExe) } $TimeoutSeconds 'the uninstaller to finish and MiniDJ.exe to be gone'
             Check $gone "the uninstall ended and removed MiniDJ.exe within $TimeoutSeconds s"

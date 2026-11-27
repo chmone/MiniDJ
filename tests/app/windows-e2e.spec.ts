@@ -89,10 +89,14 @@ function expectedDefault(before: Defaults, flow: 'render' | 'capture', cableOff:
 }
 
 // The tests run in this order, one at a time (playwright.e2e.config.ts); a failure does not stop the next.
-test.skip(process.platform !== 'win32' || !exe, 'Windows runner only');
+// On a GitHub Actions runner the installed app must be given: a missing one fails test 1 there
+// instead of skipping everything.
+test.skip(process.platform !== 'win32' || (!exe && process.env.GITHUB_ACTIONS !== 'true'), 'Windows runner only');
 
 test('the installer left the machine as it found it', () => {
-  say(`leg ${leg}; installed app ${exe} (${existsSync(exe) ? 'present' : 'MISSING'})`);
+  say(`leg ${leg}; installed app ${exe || '(MINIDJ_E2E_EXE not set)'} (${exe && existsSync(exe) ? 'present' : 'MISSING'})`);
+  expect(exe, 'MINIDJ_E2E_EXE names the installed MiniDJ.exe').toBeTruthy();
+  expect(existsSync(exe), `${exe} exists`).toBe(true);
   expect(['fresh', 'preinstalled', 'declined']).toContain(leg);
   const s = run('audio', 'cable', 'status');
   const installedBy = regDword(RECORD_KEY, 'CableInstalledByMiniDJ');
@@ -137,10 +141,17 @@ test('a routed app plays through MiniDJ', async () => {
     await expect.poll(async () => (await engine())?.input.status, { timeout: 30000 }).toBe('ok'); await expect.poll(async () => { const p = await app.probe([440], 1); const v = p.toneDb[0][0]; say(`probe 440 Hz: ${v?.toFixed(1)} dB`); return v; }, { timeout: 15000 }).toBeGreaterThan(-45);
     expect(run('audio', 'cable', 'status').render.state).toBe('active');
     await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeLessThan(-70); await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeGreaterThan(-45);
+    say(`engine at the end: ${JSON.stringify(await app.engineState())}`);
+    // Closed as asked, the app switches the cable off itself and stands its guard down: the guard
+    // writes a `cable-off` line only when it had to do that job.
+    h = null;
+    await app.close({ keepData: true });
+    expect(cableState()).toBe('disabled');
+    expect(await app.guardLog()).not.toContain('cable-off');
+    await app.removeData();
   } finally {
-    if (h) { await h.engineState().then((e) => say(`engine at the end: ${JSON.stringify(e)}`), () => {}); await h.close(); }
+    if (h) await h.close().catch((e: unknown) => say(`closing after a failure: ${(e as Error).message}`));
     tone.kill();
-    try { say(`cable after closing the app: ${cableState()}`); } catch (e) { say(`cable status failed: ${(e as Error).message}`); }
   }
 });
 
@@ -169,9 +180,15 @@ test('keypad keys work with another window in front, and only when armed', async
 test('quitting normally also switches the cable off', async () => {
   test.skip(!managed, 'the declined leg: MiniDJ may not use the cable (what the app does then is Part B)');
   const h = await launchApp({ executablePath: exe });
-  await expect.poll(() => run('audio', 'cable', 'status').render.state, { timeout: 15000 }).toBe('active');
-  const exited = h.waitForExit(); await h.main('__minidj.bus.command({ cmd: "quit" })'); await exited;
-  expect(run('audio', 'cable', 'status').render.state).toBe('disabled');
+  try {
+    await expect.poll(() => run('audio', 'cable', 'status').render.state, { timeout: 15000 }).toBe('active');
+    const exited = h.waitForExit(); await h.main('__minidj.bus.command({ cmd: "quit" })'); await exited;
+    expect(run('audio', 'cable', 'status').render.state).toBe('disabled');
+    // The app switched it off itself, not its guard after it had gone.
+    expect(await h.guardLog()).not.toContain('cable-off');
+  } finally {
+    await h.close().catch((e: unknown) => say(`closing: ${(e as Error).message}`));
+  }
 });
 
 test('the declined leg: the app leaves the cable alone', async () => {

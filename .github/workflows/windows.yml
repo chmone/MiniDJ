@@ -157,7 +157,9 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 5
       - uses: actions/setup-node@v4
+        timeout-minutes: 5
         with:
           node-version: 22
       - name: Install the dependencies
@@ -206,6 +208,12 @@ jobs:
           "MINIDJ_E2E_EXE=$(Join-Path $env:LOCALAPPDATA 'Programs\MiniDJ\MiniDJ.exe')" >> $env:GITHUB_ENV
           pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action Install -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Setup $setup[0].FullName -Label 'after Setup'
           exit $LASTEXITCODE
+      # With the cable off, Scream is the only playback device and there is no recording device, so the
+      # defaults prove nothing then: they are compared with the cable switched on, before the app runs.
+      - name: Check the defaults with the cable on
+        if: matrix.cable != 'declined'
+        timeout-minutes: 3
+        run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckDefaults -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'defaults with the cable on'
       - name: Test the installed app
         id: spec
         if: always() && steps.install.outcome != 'skipped'
@@ -218,18 +226,28 @@ jobs:
         timeout-minutes: 2
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action Show -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Label 'after the tests' -NoAppRunning
       # Setup run again over the installed app is an upgrade: the old version's silent uninstall with
-      # /KEEP_APP_DATA, then a fresh install. It must leave everything as it was.
+      # /KEEP_APP_DATA, then a fresh install. It must leave everything as it was. In the managed legs the
+      # cable is switched on first, so that finding it off afterwards is the upgrade's doing.
+      - name: Switch the cable on before the upgrade
+        if: always() && steps.install.outcome != 'skipped' && matrix.cable != 'declined'
+        timeout-minutes: 2
+        run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CableOn -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Label 'before the upgrade'
       - name: Run Setup again (an upgrade)
         id: upgrade
         if: always() && steps.install.outcome != 'skipped'
         timeout-minutes: 8
-        run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action Install -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Setup $env:MINIDJ_E2E_SETUP -Label 'after the upgrade'
+        run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action Install -Upgrade -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Setup $env:MINIDJ_E2E_SETUP -Label 'after the upgrade'
       - name: Check the state after the upgrade
         if: always() && steps.upgrade.outcome != 'skipped'
         timeout-minutes: 5
         env:
           MINIDJ_E2E_RESULTS: windows-e2e-upgrade-results.json
         run: npx playwright test --config playwright.e2e.config.ts --grep "the installer left the machine as it found it"
+      # As before the upgrade: what the uninstall check finds switched off, the uninstaller switched off.
+      - name: Switch the cable on before the uninstall
+        if: always() && steps.install.outcome != 'skipped' && matrix.cable != 'declined'
+        timeout-minutes: 2
+        run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CableOn -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Label 'before the uninstall'
       - name: Uninstall MiniDJ silently
         id: uninstall
         if: always() && steps.install.outcome != 'skipped'
@@ -239,6 +257,19 @@ jobs:
         if: always() && steps.uninstall.outcome != 'skipped'
         timeout-minutes: 2
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckUninstalled -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'uninstall checks'
+      # A spec that skipped what it should have run would still be green: the results must list exactly
+      # the tests expected to pass in this leg, and every other test skipped.
+      - name: Check which tests ran
+        if: always() && steps.install.outcome != 'skipped'
+        timeout-minutes: 1
+        run: |
+          $first = 'the installer left the machine as it found it'
+          if ($env:MINIDJ_E2E_CABLE -eq 'declined') { $passed = $first; $skipped = 6 }
+          else { $passed = "$first|a routed app plays through MiniDJ|quitting normally also switches the cable off"; $skipped = 4 }
+          pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckResults -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Results windows-e2e-results.json -Passed $passed -Skipped $skipped -Label 'tests run'
+          $a = $LASTEXITCODE
+          pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckResults -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Results windows-e2e-upgrade-results.json -Passed $first -Skipped 0 -Label 'tests run after the upgrade'
+          if ($a -ne 0 -or $LASTEXITCODE -ne 0) { exit 1 }
       # Once Setup has run, every result file must be there: a missing one is an error.
       - name: Upload the e2e results
         uses: actions/upload-artifact@v4

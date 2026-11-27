@@ -22,7 +22,20 @@ export type AppHandle = {
   engineCommand(c: EngineCommand): Promise<void>;
   /** Resolves with the exit code once the app's process, and any fake guard it started, has ended (at once if they have). */
   waitForExit(): Promise<number>;
-  close(): Promise<void>;
+  /**
+   * Closes the app and removes its data folder (`keepData` leaves it, for `guardLog()`). An installed
+   * app that has not quit 15 s after being asked is ended by force, and then close() rejects.
+   */
+  close(opts?: { keepData?: boolean }): Promise<void>;
+  /** The app's data folder. An installed app's is kept after it ends, until close() or removeData(). */
+  userData: string;
+  /**
+   * Once the app has ended (and its guard has had time to act), what the guard wrote beside its beat
+   * file (`guard.beat.log`): it writes there only when it switched the cable off itself. '' if nothing.
+   */
+  guardLog(): Promise<string>;
+  /** Removes the app's data folder. */
+  removeData(): Promise<void>;
 };
 
 const root = resolve(import.meta.dirname, '../..');
@@ -50,24 +63,29 @@ async function findWindow(app: ElectronApplication, part: string, timeoutMs = 30
 
 /**
  * Closes the app. An installed one gets 15 s to quit by itself; then it and everything it started
- * are ended, so that a hung close cannot hold up the test run.
+ * are ended, so that a hung close cannot hold up the test run. Resolves with whether that force was
+ * needed.
  */
-async function closeApp(app: ElectronApplication, installed: boolean, log: (text: string) => void): Promise<void> {
+async function closeApp(app: ElectronApplication, installed: boolean, log: (text: string) => void): Promise<boolean> {
   if (!installed) {
     await app.close().catch(() => {});
-    return;
+    return false;
   }
   const child = app.process();
   const t0 = Date.now();
   const closed = await Promise.race([app.close().then(() => true, () => true), new Promise<false>((r) => setTimeout(() => r(false), 15000))]);
   if (closed) {
     log(`closed after ${Date.now() - t0} ms`);
-    return;
+    return false;
   }
   log(`did not close within 15 s: ending process ${child.pid} and everything it started`);
   if (process.platform === 'win32' && child.pid) spawnSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'inherit', timeout: 15000 });
   else child.kill('SIGKILL');
+  return true;
 }
+
+/** How long the guard is given, after the app has gone, to act on it (it looks every 250 ms). */
+const GUARD_SETTLE_MS = 3000;
 
 // Tests run one at a time. A test that fails before calling close() leaves its app open; the next
 // launch closes it, and so does the end of the test process.
@@ -239,25 +257,43 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
       await guardsEnded(stateFile);
       return code;
     },
-    close: async () => {
+    close: async ({ keepData = false } = {}) => {
       if (open?.handle === handle) open = null;
+      let forced = false;
       try {
-        await closeApp(app, installed, log);
+        forced = await closeApp(app, installed, log);
         // A guard that outlives its app is a fault, and is reported after the directory has gone.
         await guardsEnded(stateFile);
       } finally {
-        await removeUserData();
+        if (!keepData) await removeUserData();
       }
+      // An app that did not quit when asked is a fault, even though the test run could go on.
+      if (forced) throw new Error('the installed app did not quit within 15 s of being asked to, and was ended by force (see the [launch] lines above)');
     },
+    userData,
+    guardLog: async () => {
+      await exitCodeOf(app.process());
+      await new Promise((r) => setTimeout(r, GUARD_SETTLE_MS));
+      let text = '';
+      try {
+        text = readFileSync(join(userData, 'guard.beat.log'), 'utf8');
+      } catch {
+        // No log: the guard never acted.
+      }
+      log(`guard.beat.log: ${text.trim() || '(none)'}`);
+      return text;
+    },
+    removeData: async () => { await removeUserData(); },
   };
   const child = app.process();
   open = { handle, child };
   // An app that ends by itself is no leftover; its data directory goes with it, once its guards
   // (which write their log beside the beat file there) have ended. A guard that lingers is
   // reported by waitForExit() or close().
+  // An installed app's folder is kept until the test has read the guard's log there.
   child.once('exit', () => {
     if (open?.handle === handle) open = null;
-    void guardsEnded(stateFile).catch(() => {}).then(() => removeUserData());
+    if (!installed) void guardsEnded(stateFile).catch(() => {}).then(() => removeUserData());
   });
   return handle;
 }
