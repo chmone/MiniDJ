@@ -25,9 +25,27 @@ test('a guard that cannot be launched keeps the cable off and the HUD says NO GU
   const h = await launchApp({ env: f.env }); const hud = await h.windowByPath('/hud/');
   await expect(hud.getByText('NO GUARD')).toBeVisible({ timeout: 10000 });
   await expect.poll(async () => (await h.main<{ routing: { problem: string } }>('__minidj.bus.appState')).routing.problem).toBe('no-guard');
-  // Long enough for a launch to be tried again at a check, which fails again.
-  await new Promise((r) => setTimeout(r, 6000));
+  // The launch is tried again at a check (every five seconds), and fails again.
+  await expect.poll(() => calls(f.state).filter((c) => c.startsWith('guard watch')).length, { timeout: 20000 }).toBeGreaterThanOrEqual(2);
   expect(calls(f.state)).not.toContain('audio cable on'); expect(f.cable()).toBe('off');
-  expect(calls(f.state).filter((c) => c.startsWith('guard watch')).length).toBeGreaterThanOrEqual(2);
+  expect((await h.main<{ routing: { problem: string } }>('__minidj.bus.appState')).routing.problem).toBe('no-guard');
   await h.close();
+});
+
+// Fix round 1: how the guard ended, as the fake guard records it.
+
+const ends = (state: string) => (JSON.parse(readFileSync(state, 'utf8')).guardEnds ?? []) as string[];
+
+test('after a clean quit the guard ended because it was told to stop, not because MiniDJ was gone', async () => {
+  const f = setup(); const h = await launchApp({ env: f.env });
+  await expect.poll(f.cable, { timeout: 10000 }).toBe('on');
+  const exited = h.waitForExit(); await h.main('__minidj.bus.command({ cmd: "quit" })'); await exited;
+  expect(ends(f.state)).toEqual(['stopped']);
+});
+
+test('after the app is killed outright the guard ended because its parent was gone', async () => {
+  const f = setup(); const h = await launchApp({ env: f.env });
+  await expect.poll(f.cable, { timeout: 10000 }).toBe('on');
+  const exited = h.waitForExit(); h.app.process().kill('SIGKILL'); await exited;
+  expect(ends(f.state)).toEqual(['parent']); expect(f.cable()).toBe('off');
 });

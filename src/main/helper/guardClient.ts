@@ -13,6 +13,13 @@ export const GUARD_CHECK_EVERY_BEATS = 10;
 /** How long launching the guard may take. */
 export const GUARD_LAUNCH_LIMIT_MS = 5000;
 
+/**
+ * This many beat writes failing in a row (about a second) mean the beats are not reaching the
+ * guard. One failure alone (a virus scanner or the indexer holding the file for a moment) is only
+ * logged: the guard itself waits three seconds for news.
+ */
+const WRITES_FAILED_FOR_NO_GUARD = 2;
+
 /** At most this many distinct messages are remembered as already logged. */
 const MAX_LOGGED = 50;
 
@@ -63,7 +70,7 @@ export interface GuardOptions {
  * Keeps a guard watching beside the app: launches it, writes the beat file it watches, launches a
  * new one when the old one has gone (only while things are healthy: an unhealthy beat would only
  * make the new one act too), and tells it to stand down at a clean quit. `guarded` says whether a
- * guard is believed to be watching and the beats are reaching it; without that, MiniDJ must not
+ * guard is believed to be watching and the beats are reaching it (not two writes failed in a row); without that, MiniDJ must not
  * hold the cable. A beat is written before anything else and never waits for a launch; launches do
  * not overlap. Nothing here throws: failures are logged once per distinct message.
  */
@@ -72,7 +79,8 @@ export class GuardClient {
   private pid: number | null = null;
   /** A guard is believed to be watching (launched and not found gone, or being launched again). */
   private watching = false;
-  private writeFailed = false;
+  /** Beat writes that have failed in a row. */
+  private failedWrites = 0;
   private launching = false;
   private launchCount = 0;
   private stopped = false;
@@ -90,7 +98,7 @@ export class GuardClient {
   }
 
   get guarded(): boolean {
-    return this.watching && !this.writeFailed;
+    return this.watching && this.failedWrites < WRITES_FAILED_FOR_NO_GUARD;
   }
 
   /** Writes `bad 0` (so a `stop` left by the last quit cannot send the new guard away) and launches the guard. */
@@ -165,9 +173,9 @@ export class GuardClient {
   private write(text: string): void {
     try {
       this.deps.writeBeat(text);
-      this.writeFailed = false;
+      this.failedWrites = 0;
     } catch (e) {
-      this.writeFailed = true;
+      this.failedWrites++;
       this.report(e);
     }
     if (!this.stopped) this.changed();

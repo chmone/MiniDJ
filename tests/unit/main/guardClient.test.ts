@@ -50,6 +50,25 @@ test('a beat that cannot be written does not throw, is "no guard", and recovers 
   expect(changes).toEqual([true, false, true]);
 });
 
+test('a single beat that cannot be written is logged and otherwise ignored; two in a row are "no guard"', async () => {
+  const r = rig(); let failNext = 0; const log: string[] = []; const changes: boolean[] = [];
+  const g = new GuardClient({ ...r.deps, writeBeat: (t) => { if (failNext > 0) { failNext--; throw new Error('sharing violation'); } r.beats.push(t); } }, { pid: 1, beatFile: 'f', healthy: () => true, log: (m) => { log.push(m); }, onGuarded: (v) => { changes.push(v); } });
+  await g.start();
+  // One failure, between good writes, now and again: never "no guard".
+  for (let i = 0; i < 3; i++) { failNext = 1; await g.beat(); expect(g.guarded).toBe(true); await g.beat(); expect(g.guarded).toBe(true); }
+  expect(changes).toEqual([true]); expect(log.filter((l) => l.includes('sharing violation'))).toHaveLength(1);
+  // Two in a row (about a second of failing writes): "no guard", cleared by the next good write.
+  failNext = 2; await g.beat(); expect(g.guarded).toBe(true); await g.beat(); expect(g.guarded).toBe(false);
+  await g.beat(); expect(g.guarded).toBe(true);
+  expect(changes).toEqual([true, false, true]);
+});
+
+test('a beat file that cannot be written from the start is "no guard" by the second beat, though the guard launched', async () => {
+  const r = rig(); const g = new GuardClient({ ...r.deps, writeBeat: () => { throw new Error('denied'); } }, { pid: 1, beatFile: 'f', healthy: () => true, log: () => {} });
+  await g.start(); expect(r.launches).toHaveLength(1); expect(g.guarded).toBe(true);
+  await g.beat(); expect(g.guarded).toBe(false);
+});
+
 test('a failed or throwing launch is "no guard" until a later launch succeeds', async () => {
   const r = rig(); let mode: 'throw' | 'null' | 'ok' = 'throw'; const log: string[] = [];
   const g = new GuardClient({ ...r.deps, launch: async (args) => { r.launches.push(args); if (mode === 'throw') throw new Error('helper broke'); return mode === 'null' ? null : { pid: 9 }; } }, { pid: 1, beatFile: 'f', healthy: () => true, log: (m) => { log.push(m); } });
@@ -113,41 +132,68 @@ function fakeGuard(state: Record<string, unknown> = {}) {
   const helper = resolveHelper({ MINIDJ_HELPER: resolve('tests/support/fake-helper.mjs') }, '/res', '/app', process.platform)!;
   helper.env.MINIDJ_FAKE_HELPER_STATE = file;
   const deps = helperGuardDeps(helper, beatFile);
-  const read = () => JSON.parse(readFileSync(file, 'utf8')) as { cable: string; calls: string[][]; guards?: number[] };
+  const read = () => JSON.parse(readFileSync(file, 'utf8')) as { cable: string; calls: string[][]; guards?: number[]; guardEnds?: string[] };
   const launch = async (parent: number, timeoutMs = 3000) => { const r = await deps.launch(['guard', 'watch', '--parent', String(parent), '--beat-file', beatFile, '--timeout-ms', String(timeoutMs)]); if (r) started.push(r.pid); return r; };
   return { deps, beatFile, read, launch };
 }
 
+/** Whether `pid` is running; one that has ended but not been reaped yet is not (as in launch.ts). */
+function running(pid: number): boolean {
+  if (!processAlive(pid)) return false;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
+  } catch {
+    return true;
+  }
+}
+
+/** Polling limit for anything that depends on a real process: far above what it needs on a quiet machine. */
+const PROCESS_WAIT = { timeout: 15000, interval: 50 };
+
 test('the fake guard starts a watching copy, keeps quiet while fresh ok beats come, and stands down at stop', async () => {
   const f = fakeGuard(); f.deps.writeBeat('bad 0');
-  const r = await f.launch(process.pid, 1000); expect(r).toEqual({ pid: expect.any(Number) });
-  expect(f.deps.isAlive(r!.pid)).toBe(true);
-  for (let i = 1; i <= 10; i++) { f.deps.writeBeat(`ok ${i}`); await new Promise((res) => setTimeout(res, 200)); }
-  expect(f.read().cable).toBe('on'); expect(f.read().guards).toEqual([r!.pid]);
+  // The production timeout, with a beat every 100 ms: only a stall of nearly three seconds could make it act.
+  const r = await f.launch(process.pid, 3000); expect(r).toEqual({ pid: expect.any(Number) });
+  let n = 0; const beating = setInterval(() => f.deps.writeBeat(`ok ${++n}`), 100);
+  try {
+    await vi.waitFor(() => expect(f.read().guards).toEqual([r!.pid]), PROCESS_WAIT);
+    const until = n + 20; await vi.waitFor(() => expect(n).toBeGreaterThanOrEqual(until), PROCESS_WAIT);
+    expect(running(r!.pid)).toBe(true); expect(f.read().cable).toBe('on');
+  } finally {
+    clearInterval(beating);
+  }
   f.deps.writeBeat('stop');
-  await vi.waitFor(() => expect(processAlive(r!.pid)).toBe(false), { timeout: 2000 });
-  expect(f.read().cable).toBe('on'); expect(existsSync(`${f.beatFile}.log`)).toBe(false);
-  expect(f.read().calls.map((c) => c.at(-1))).toEqual(['1000', '--foreground']);
+  await vi.waitFor(() => expect(running(r!.pid)).toBe(false), PROCESS_WAIT);
+  expect(f.read()).toMatchObject({ cable: 'on', guardEnds: ['stopped'] }); expect(existsSync(`${f.beatFile}.log`)).toBe(false);
+  expect(f.read().calls.map((c) => c.at(-1))).toEqual(['3000', '--foreground']);
 });
 
 test('the fake guard switches the cable off at once when its parent is gone, logs it and exits', async () => {
   const f = fakeGuard(); f.deps.writeBeat('bad 0');
-  const parent = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' });
-  const r = await f.launch(parent.pid!);
-  await new Promise((res) => setTimeout(res, 300)); expect(f.read().cable).toBe('on');
+  const parent = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  // A timeout far beyond the test, so that only the parent can make it act.
+  const r = await f.launch(parent.pid!, 600000);
+  await vi.waitFor(() => expect(f.read().guards).toEqual([r!.pid]), PROCESS_WAIT);
+  expect(f.read().cable).toBe('on');
   const killedAt = Date.now(); parent.kill('SIGKILL');
-  await vi.waitFor(() => expect(f.read().cable).toBe('off'), { timeout: 2000 });
-  expect(Date.now() - killedAt).toBeLessThan(1000);
-  await vi.waitFor(() => expect(processAlive(r!.pid)).toBe(false), { timeout: 2000 });
+  await vi.waitFor(() => expect(f.read().cable).toBe('off'), PROCESS_WAIT);
+  // Well inside the five seconds a routed app may be silent.
+  expect(Date.now() - killedAt).toBeLessThan(4000);
+  await vi.waitFor(() => expect(running(r!.pid)).toBe(false), PROCESS_WAIT);
+  expect(f.read().guardEnds).toEqual(['parent']);
   expect(readFileSync(`${f.beatFile}.log`, 'utf8')).toContain('"reason":"parent"');
 });
 
-test('the fake guard acts on stale beats: bad and an unchanged ok are no news', async () => {
+test('the fake guard acts on stale beats: bad is no news, nor is an ok that does not change', async () => {
   const f = fakeGuard(); f.deps.writeBeat('ok 1');
-  const r = await f.launch(process.pid, 600);
-  await new Promise((res) => setTimeout(res, 300)); f.deps.writeBeat('bad 2'); expect(f.read().cable).toBe('on');
-  await vi.waitFor(() => expect(f.read().cable).toBe('off'), { timeout: 2000 });
-  await vi.waitFor(() => expect(processAlive(r!.pid)).toBe(false), { timeout: 2000 });
+  // The timeout counts from the copy's own start, which is after this launch began.
+  const r = await f.launch(process.pid, 4000);
+  expect(f.read().cable).toBe('on');
+  f.deps.writeBeat('bad 2');
+  await vi.waitFor(() => expect(f.read().cable).toBe('off'), PROCESS_WAIT);
+  await vi.waitFor(() => expect(running(r!.pid)).toBe(false), PROCESS_WAIT);
+  expect(f.read().guardEnds).toEqual(['heartbeat']);
   expect(readFileSync(`${f.beatFile}.log`, 'utf8')).toContain('"reason":"heartbeat"');
 });
 

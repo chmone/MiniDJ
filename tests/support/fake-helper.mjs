@@ -3,8 +3,9 @@
 // MINIDJ_FAKE_HELPER_STATE:
 //   { "cable": "on" | "off" | "absent", "sessions": [{ pid, exe, device, deviceId, active }],
 //     "calls": [[...args]], "defaultIsCable": false, "fallback"?: string | null,
-//     "guardFails"?: boolean, "guards"?: [pid] }
-// Every run appends its arguments to `calls`; each watching guard adds its process id to `guards`. Like Windows, it remembers a routed app's route: a
+//     "guardFails"?: boolean, "guards"?: [pid], "guardEnds"?: ['stopped' | 'parent' | 'heartbeat'] }
+// Every run appends its arguments to `calls`; each watching guard adds its process id to `guards`,
+// and how it ended to `guardEnds`. Like Windows, it remembers a routed app's route: a
 // routed session plays on the cable while the cable is on, and on the speakers while it is off.
 // Several runs at once are safe: each reads, changes and writes the file under a lock (see `lock`).
 import { spawn } from 'node:child_process';
@@ -245,7 +246,8 @@ function running(pid) {
  * without holding the lock. Only a changed text starting `ok ` is news; `stop` ends it quietly. It
  * acts once, when the parent is gone or no news came for longer than the timeout (counted from its
  * start): it switches the cable off (through the same locked path), appends a line to
- * `<beat file>.log`, and exits. A state with `"guardFails": true` makes the launch fail.
+ * `<beat file>.log`, and exits. However it ends, it adds why to the state's `guardEnds` ('stopped',
+ * 'parent' or 'heartbeat'). A state with `"guardFails": true` makes the launch fail.
  */
 function guardWatch() {
   const o = guardOptions(args.slice(2));
@@ -280,6 +282,7 @@ function guardWatch() {
       const changed = text !== lastText;
       lastText = text;
       if (text === 'stop') {
+        withState((state) => { (state.guardEnds ??= []).push('stopped'); }, false);
         print({ stopped: true });
         return EXIT_OK;
       }
@@ -290,6 +293,7 @@ function guardWatch() {
       withState((state) => {
         if (state.cable !== 'absent') state.cable = 'off';
         place(state);
+        (state.guardEnds ??= []).push(reason);
       }, false);
       appendFileSync(`${o.beatFile}.log`, `${JSON.stringify({ event: 'cable-off', reason })}\n`);
       print({ event: 'cable-off', reason });

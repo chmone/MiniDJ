@@ -111,7 +111,13 @@ async function guardsEnded(stateFile: string | undefined, timeoutMs = 5000): Pro
   while (guards().length > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
   const left = guards();
   if (left.length === 0) return;
-  for (const pid of left) process.kill(pid, 'SIGKILL');
+  for (const pid of left) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // It ended by itself just now; the error below still says it was late.
+    }
+  }
   throw new Error(`fake guard(s) ${left.join(', ')} still running ${timeoutMs} ms after the app ended`);
 }
 
@@ -169,6 +175,13 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
   Object.assign(env, defaults, { MINIDJ_USER_DATA: userData }, opts.env);
   if (opts.fakeCapture) env.MINIDJ_FAKE_CAPTURE = opts.fakeCapture;
 
+  const stateFile = opts.env?.MINIDJ_FAKE_HELPER_STATE;
+  // After a launch that failed: the app's guards end first (they write beside the beat file in the
+  // data folder), then the folder goes. Neither may hide the launch's own error.
+  const cleanUpAfterFailure = async () => {
+    await guardsEnded(stateFile).catch((e: unknown) => console.warn(`after a failed launch: ${(e as Error).message}`));
+    await removeUserData().catch((e: unknown) => console.warn(`after a failed launch: ${(e as Error).message}`));
+  };
   const installed = opts.executablePath !== undefined;
   // An installed app cannot load Playwright's loader, so it is told to wait for Playwright itself.
   if (installed) env.MINIDJ_TEST_HOLD = '1';
@@ -188,7 +201,7 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
     log(`launch failed: ${(e as Error).message}`);
     // Playwright ends the process it started, which may not end the app itself.
     if (installed && process.platform === 'win32') spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { stdio: 'inherit', timeout: 15000 });
-    await removeUserData();
+    await cleanUpAfterFailure();
     throw e;
   }
   if (installed) {
@@ -200,15 +213,14 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
   }
 
   const windowByPath = (part: string) => findWindow(app, part, 30000, installed ? log : undefined);
-  const stateFile = opts.env?.MINIDJ_FAKE_HELPER_STATE;
   let engine: Page;
   try {
     engine = await windowByPath('/engine/');
     log(`engine window: ${engine.url()}`);
   } catch (e) {
     log(`no engine window: ${(e as Error).message}`);
-    await closeApp(app, installed, log);
-    await removeUserData();
+    await closeApp(app, installed, log).catch(() => {});
+    await cleanUpAfterFailure();
     throw e;
   }
 
