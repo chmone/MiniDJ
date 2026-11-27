@@ -4,9 +4,9 @@ import type { SettingsStore } from './settingsStore';
 import type { HudWindow } from './windows/hudWindow';
 
 declare global {
-  var __minidj: { bus: Bus; settings: SettingsStore; hud?: HudWindow } | undefined;
+  var __minidj: { bus: Bus; settings: SettingsStore; userData: string; hud?: HudWindow } | undefined;
 }
 
-export function installTestBridge(bus: Bus, settings: SettingsStore): void {
-  globalThis.__minidj = { bus, settings };
+export function installTestBridge(bus: Bus, settings: SettingsStore, userData: string): void {
+  globalThis.__minidj = { bus, settings, userData };
 }

@@ -10,6 +10,7 @@
     "test": "vitest run",
     "build": "electron-vite build",
     "test:app": "playwright test",
+    "icon": "node scripts/make-icon.mjs",
     "check": "npm run typecheck && npm test && npm run build && npm run test:app"
   },
   "devDependencies": {

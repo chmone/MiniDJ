@@ -1,5 +1,5 @@
 import { _electron, type ElectronApplication, type Page } from '@playwright/test';
-import type { ChildProcess } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -19,6 +19,8 @@ export type AppHandle = {
   engineState(): Promise<EngineState | null>;
   probe(freqs: number[], seconds: number): Promise<ProbeResult>;
   engineCommand(c: EngineCommand): Promise<void>;
+  /** Resolves with the exit code once the app's process has ended (at once if it already has). */
+  waitForExit(): Promise<number>;
   close(): Promise<void>;
 };
 
@@ -48,8 +50,33 @@ process.once('exit', () => {
   if (open && open.child.exitCode === null && open.child.signalCode === null) open.child.kill();
 });
 
-/** Launches the built app (run `npm run build` first). */
-export async function launchApp(opts: { env?: Record<string, string>; fakeCapture?: string } = {}): Promise<AppHandle> {
+const exitCodeOf = (child: ChildProcess) => new Promise<number>((res) => {
+  if (child.exitCode !== null) res(child.exitCode);
+  else if (child.signalCode !== null) res(-1);
+  else child.once('exit', (code) => res(code ?? -1));
+});
+
+/**
+ * Launches the built app (run `npm run build` first). With `expectExit` the app is expected to end
+ * by itself (a second copy of a running app): it is started as a plain process, left alone by the
+ * "close the leftover app" logic, and the result is its exit code.
+ */
+export async function launchApp(opts: { env?: Record<string, string>; fakeCapture?: string; expectExit: true }): Promise<{ exitCode: number }>;
+export async function launchApp(opts?: { env?: Record<string, string>; fakeCapture?: string; expectExit?: false }): Promise<AppHandle>;
+export async function launchApp(opts: { env?: Record<string, string>; fakeCapture?: string; expectExit?: boolean } = {}): Promise<AppHandle | { exitCode: number }> {
+  if (opts.expectExit) {
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
+    Object.assign(env, { MINIDJ_TEST: '1', MINIDJ_INPUT_MATCH: 'Fake' }, opts.env);
+    if (opts.fakeCapture) env.MINIDJ_FAKE_CAPTURE = opts.fakeCapture;
+    const child = spawn(electronPath, ['.', '--no-sandbox'], { cwd: root, env, stdio: 'ignore' });
+    const timer = setTimeout(() => child.kill(), 60000);
+    try {
+      return { exitCode: await exitCodeOf(child) };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   if (open) await open.handle.close();
 
   const userData = await mkdtemp(join(tmpdir(), 'minidj-'));
@@ -85,12 +112,19 @@ export async function launchApp(opts: { env?: Record<string, string>; fakeCaptur
     engineState: () => app.evaluate(() => (globalThis as MainGlobal).__minidj?.bus.engineState ?? null),
     probe: (freqs, seconds) => app.evaluate((_, [f, s]) => (globalThis as MainGlobal).__minidj!.bus.probe(f, s), [freqs, seconds] as const),
     engineCommand: (c) => app.evaluate((_, c) => (globalThis as MainGlobal).__minidj!.bus.engineCommand(c), c),
+    waitForExit: () => exitCodeOf(app.process()),
     close: async () => {
       if (open?.handle === handle) open = null;
       await app.close().catch(() => {});
       await rm(userData, { recursive: true, force: true });
     },
   };
-  open = { handle, child: app.process() };
+  const child = app.process();
+  open = { handle, child };
+  // An app that ends by itself is no leftover; its data directory goes with it.
+  child.once('exit', () => {
+    if (open?.handle === handle) open = null;
+    void rm(userData, { recursive: true, force: true });
+  });
   return handle;
 }
