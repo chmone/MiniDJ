@@ -8,6 +8,14 @@ on:
       - 'scripts/fetch-vendor.mjs'
       - 'vendor/**'
       - '.github/workflows/windows.yml'
+      # What the installer is built from.
+      - 'src/**'
+      - 'resources/**'
+      - 'installer/**'
+      - 'electron-builder.yml'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'scripts/make-icon.mjs'
 # The proofs run third-party driver tools as administrator; nothing here writes to the repository.
 permissions:
   contents: read
@@ -69,3 +77,48 @@ jobs:
             Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }
           if ($missing) { Write-Host "::error::missing result files: $($missing -join ', ')"; exit 1 }
           Write-Host 'all four result files are present'
+  # Builds the installer. It runs beside the proofs, not after them; later jobs that test the installed
+  # app need this one.
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the dependencies
+        run: npm ci
+        timeout-minutes: 10
+      - name: Build the helper
+        run: cargo build --release
+        working-directory: native/helper
+        timeout-minutes: 12
+      - name: Fetch the VB-CABLE package
+        run: node scripts/fetch-vendor.mjs
+        timeout-minutes: 5
+      - name: Build the app
+        run: npm run build
+        timeout-minutes: 5
+      - name: Build the installer
+        run: npm run dist
+        timeout-minutes: 15
+      # The installer carries Electron, the helper and the cable package: one much smaller than 80 MB
+      # is missing something.
+      - name: Check the installer's size
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          $setup = @(Get-ChildItem -Path dist -Filter 'MiniDJ-Setup-*.exe' -File)
+          if ($setup.Count -ne 1) { Write-Host "::error::expected one dist/MiniDJ-Setup-*.exe, found $($setup.Count)"; exit 1 }
+          $mb = [math]::Round($setup[0].Length / 1MB, 1)
+          if ($setup[0].Length -lt 80MB) { Write-Host "::error::$($setup[0].Name) is $mb MB, less than 80 MB"; exit 1 }
+          Write-Host "$($setup[0].Name) is $mb MB"
+      - name: Upload the installer
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 5
+        with:
+          name: MiniDJ-Setup
+          path: dist/MiniDJ-Setup-*.exe
+          retention-days: 14
+          if-no-files-found: error

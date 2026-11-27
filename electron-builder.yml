@@ -1,0 +1,36 @@
+# Packages MiniDJ for Windows: `npm run dist` writes dist/MiniDJ-Setup-<version>.exe, a per-user installer
+# that puts the app in %LOCALAPPDATA%\Programs\MiniDJ. installer/minidj.nsh adds the cable and the guard.
+appId: com.chmone.minidj
+productName: MiniDJ
+copyright: MiniDJ
+directories:
+  output: dist
+# MiniDJ does not update itself: no update metadata (latest.yml, app-update.yml) is written.
+publish: null
+files:
+  - out/**
+  - package.json
+  # The tray reads join(app.getAppPath(), 'resources/icon.png'), so the icon must be inside the app archive.
+  # (It is not also listed under extraResources: electron-builder leaves out of the archive any file that
+  # extraResources copies.)
+  - resources/icon.png
+extraResources:
+  # The app looks for these at <resources>/bin/minidj-helper.exe and <resources>/vbcable/VBCABLE_Setup_x64.exe.
+  - from: native/helper/target/release/minidj-helper.exe
+    to: bin/minidj-helper.exe
+  # The VB-CABLE package (a VB-Audio product, donationware: www.vb-cable.com), shipped unmodified.
+  - from: vendor/vbcable
+    to: vbcable
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: resources/icon.ico
+nsis:
+  oneClick: true
+  perMachine: false
+  runAfterFinish: true
+  createDesktopShortcut: false
+  include: installer/minidj.nsh
+  artifactName: MiniDJ-Setup-${version}.${ext}
