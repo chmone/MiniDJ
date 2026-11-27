@@ -1,6 +1,6 @@
 # MiniDJ design
 
-Date: 2026-11-27. Status: revised after the owner's feedback, awaiting approval.
+Date: 2026-11-27. Status: third revision, awaiting approval.
 
 ## 1. What it is and why
 
@@ -9,7 +9,7 @@ corner of the screen and keeps working while a game or another app has focus.
 It does three things:
 
 1. It takes the sound of Spotify, or any other app pointed at it, and lets the
-   user EQ, filter and fade it before it reaches the speakers.
+   user EQ, filter, loop and add effects to it before it reaches the speakers.
 2. It has two decks for the user's own audio files, for real two-deck mixing.
 3. It streams the result to friends through a link.
 
@@ -22,7 +22,8 @@ from one installer with nothing to configure.
 The owner mixes Spotify most of the time, "similar to how the current app
 works", and wants friends to be able to install MiniDJ and use it straight
 away. It is a hobby app for the owner and friends, not a commercial product.
-The owner has invited extra capability beyond what the HUD does today.
+The owner wants it to feel like real DJ equipment: controls that move like
+knobs being turned, effects that come and go musically, and loops on Spotify.
 
 ## 2. Goals, non-goals, anti-goals
 
@@ -30,36 +31,43 @@ The owner has invited extra capability beyond what the HUD does today.
 
 1. One installer. It may ask for admin rights once. After it finishes, Spotify
    plays through MiniDJ with nothing else to set up.
-2. Music mode: the current HUD's Spotify controls on the numpad. Three-band
-   EQ, filter, volume, mute, clutch, fades, bass drop, speaker and headphone
-   switching.
-3. DJ mode: two decks that play the user's own files, with the HUD's DJ
+2. Whenever MiniDJ is not running, Spotify sounds exactly as it would if
+   MiniDJ had never been installed.
+3. Music mode: the current HUD's Spotify controls on the numpad. Three-band
+   EQ, filter, volume, mute, clutch, fades, bass drop.
+4. Controls that feel like hardware. Every change glides. Holding a key keeps
+   turning. Nothing cuts hard or clicks.
+5. Loops and effects on Spotify: loop the last beats, echo, reverb, brake,
+   filter sweeps, each switched in and out in time with the music.
+6. DJ mode: two decks that play the user's own files, with the HUD's DJ
    controls. Three-band EQ, filter, volume, play, cue, stop, loops, sync, bass
    swap, resets.
-4. The HUD's numpad behaviour, working over any app: Num Lock off arms the
+7. The HUD's numpad behaviour, working over any app: Num Lock off arms the
    keypad, Num Lock on gives the keyboard back.
-5. The corner HUD: always on top, compact and large views, drag, opacity,
+8. The corner HUD: always on top, compact and large views, drag, opacity,
    monitor and corner choice, tray icon, keybind guide.
-6. Go Live: one button makes a link. Anyone who opens it sees a page with a
-   play button and a volume slider and hears the mix in high quality. Neither
-   side learns the other's IP address.
-7. Recording the mix to a file.
-8. A build pipeline that produces the Windows installer and updates installed
-   copies.
+9. Go Live: one button makes a link. Anyone who opens it sees a page with a
+   play button and a volume slider and hears the mix in high quality. It keeps
+   playing while they game or watch something else. The DJ's IP address is
+   not exposed.
+10. Recording the mix to a file.
+11. A build pipeline that produces the Windows installer and updates installed
+    copies.
 
 **Non-goals**
 
 - Loading Spotify, Apple Music, Tidal or YouTube tracks into the decks. Those
   services only open DJ access to partner apps. Spotify comes in as live sound
-  instead, so it can be shaped and faded but not cued, looped or beat-synced.
+  instead.
+- Moving Spotify's own playback position. MiniDJ cannot rewind Spotify. Loops
+  are made from MiniDJ's own recording of the last moments (section 7).
+- A microphone or game sound in the stream. The owner does not want them.
+- A speakers and headphones switch. That was a personal item in the old HUD.
 - Mac and Linux builds. The code stays portable and the tests run on Linux,
   but only Windows is packaged and supported.
 - More than two decks, video, turntables, hosting VST plug-ins, accounts, a
   public directory of streams.
-- Game sound or a microphone in the stream. Both are later add-ons.
 - A fixed link that never changes. That is a later add-on.
-- Listening on a phone with the screen locked or the browser in the
-  background. The owner described listening "with the page open".
 - Feeding the owner's Music History project, which the HUD does from
   VirtualDJ's library today. That is a later add-on; the library keeps play
   counts and cue points so it can be added without rework.
@@ -67,13 +75,16 @@ The owner has invited extra capability beyond what the HUD does today.
 
 **Anti-goals: these make it a failure even if it works**
 
+- Spotify being silent, at any time, because MiniDJ is closed, crashed,
+  frozen, killed, or uninstalled.
 - Needing a second download or manual configuration before Spotify plays
   through it.
-- Changing the user's default speakers or microphone without being asked.
-- Leaving Spotify silent after MiniDJ is closed or uninstalled.
+- Changing the user's default speakers or microphone.
+- A control that jumps, clicks or cuts off abruptly.
 - Clicks or dropouts in music that has been playing for hours.
 - Touching any key while the keypad is not armed.
 - Music stopping because the HUD window was hidden, closed or redrawn.
+- The stream stopping because the listener's tab is in the background.
 - A listener being able to see the DJ's IP address, or MiniDJ showing or
   keeping a listener's.
 
@@ -85,9 +96,14 @@ The owner has invited extra capability beyond what the HUD does today.
   games, Spotify and networks, is the owner's.
 - **Windows gives no supported way to process one app's sound without a
   virtual audio device.** A device needs a signed driver. See section 4.
-- **Per-app output routing is done through an undocumented Windows
-  interface**, the same one the Volume mixer page in Windows Settings uses.
-  Other tools rely on it, but Microsoft could change it.
+- **Per-app output routing and switching a sound device on or off are done
+  through undocumented Windows interfaces**, the ones Windows' own sound
+  settings use. Other tools rely on them, but Microsoft could change them.
+- **Spotify does not give an app like this precise control of its playback.**
+  Its tempo and beat data are closed to new apps. Play, pause and skip are
+  available through Windows. Jumping to a position needs each user to sign in
+  to a Spotify developer app, and is too slow to land on a beat. MiniDJ
+  therefore works on the sound alone.
 - **Cloudflare offers quick tunnels for testing, with no uptime promise.** The
   address is new each time a tunnel starts. A tunnel carries at most 200
   requests at once and does not pass server-sent events.
@@ -95,8 +111,9 @@ The owner has invited extra capability beyond what the HUD does today.
   The driver package is fetched by GitHub Actions, and the real tunnel is
   tested there.
 - **Checked in the build environment on 2026-11-27:** a browser there encoded
-  stereo Opus at 256 kbps, decoded it again, and both channels came back
-  separate and intact. So the streaming path can be tested before hand-over.
+  stereo Opus at 256 kbps and decoded it again with both channels intact, and
+  a test signal can stand in for the audio cable. So the audio and streaming
+  paths can be tested before hand-over.
 - Decoded deck tracks sit in memory: roughly 60 to 115 MB per five-minute
   track.
 - The repository is public, so installers can be downloaded from GitHub
@@ -108,7 +125,7 @@ The owner has invited extra capability beyond what the HUD does today.
 
 | Approach | For | Against |
 | --- | --- | --- |
-| **Electron, with the audio engine and streaming on browser technology (chosen)** | The engine tested on Linux is the same engine that runs on Windows. The real app can be driven end to end in automated tests. Fastest to extend. | Roughly 120 MB installer and more memory than a native app. Windows-only pieces (keyboard hook, routing) still need separate proof. |
+| **Electron, with the audio engine and streaming on browser technology (chosen)** | The engine tested on Linux is the same engine that runs on Windows. The real app can be driven end to end in automated tests. Fastest to extend. | Roughly 120 MB installer and more memory than a native app. Windows-only pieces (keyboard hook, routing, guard) still need separate proof. |
 | Native app with a Rust audio engine | Small download, lightest next to a game. | About twice the work, and none of its Windows audio code can be exercised before a real PC. |
 | Package the existing Python HUD with its own audio engine | Reuses the HUD code. | Python is a poor fit for glitch-free real-time audio, and packaged Python apps are often flagged by antivirus. |
 | A website only | Nothing to install. | A browser cannot catch the numpad while a game has focus, float over other windows, or receive another app's sound. |
@@ -127,8 +144,36 @@ risk is a first run that does not work.
 | Process everything on the speakers system-wide | No per-app routing. | Game and voice-chat sound would be EQ'd and filtered too. |
 
 VB-CABLE was chosen by Claude. The driverless route is tested on a Windows
-runner during the build (section 11). If it works it can replace the driver in
-a later version.
+runner during the build. If it works it can replace the driver later.
+
+### How Spotify stays audible when MiniDJ is not running
+
+Sending an app to the cable is a saved Windows setting. If nothing reads the
+cable, that app is silent. The owner called that a design flaw.
+
+| Approach | For | Against |
+| --- | --- | --- |
+| **Keep the cable switched off unless MiniDJ is running and healthy (chosen)** | Windows treats a switched-off device like an unplugged one: apps sent to it play on the normal device instead. Putting things right needs one switch, and it works whether or not Spotify is open. Spotify's sound is untouched and direct when MiniDJ is closed. | Something must flip the switch if MiniDJ dies, so a small guard program is needed. There is a brief pause in Spotify when MiniDJ starts or stops. |
+| Undo each app's routing when MiniDJ stops | No device switching. | Windows only lets a running app's routing be changed. If Spotify is closed at that moment, it stays routed and is silent next time. |
+| Let Windows copy the cable to the speakers ("Listen to this device") when MiniDJ is closed | Works with Spotify closed. | Spotify would always pass through the cable, and Windows' own copy is known to crackle and lag on some systems. |
+| Start MiniDJ with Windows and rely on that | Simple. | Fails on a crash, or when the user quits or disables it. |
+
+The first was chosen by Claude. Whether Windows needs admin rights to switch
+the device, and that apps really fall back as expected, are both proven on a
+Windows runner before anything else is built on them. If either fails, the
+second and third approaches are combined instead. The requirement does not
+change: see goal 2.
+
+### How Spotify is looped
+
+| Approach | For | Against |
+| --- | --- | --- |
+| **Loop MiniDJ's own recording of the last moments (chosen)** | Needs nothing from Spotify. Works for any app. Instant, and exact to the sample. | Spotify keeps playing underneath, so MiniDJ must choose what happens when the loop ends (section 5). |
+| Pause Spotify for the length of the loop | Nothing is skipped. | Depends on how fast and how cleanly Spotify pauses and resumes, which MiniDJ cannot control. |
+| Jump Spotify back through its web service | A real rewind. | Each user would need a Spotify developer login, and the jump takes long enough to miss the beat. |
+
+The first was chosen by Claude. The second is tried on a real PC afterwards as
+an optional refinement.
 
 ### How the link carries audio
 
@@ -151,11 +196,12 @@ the same server works behind any tunnel or on the local network.
    a link to vb-cable.com. Windows asks for admin rights once and shows its
    own driver prompt. If the cable is already installed, this step is skipped.
 3. If installing the cable changed the default speakers or microphone, the
-   installer puts them back.
+   installer puts them back. The cable is left switched off.
 4. MiniDJ starts. The HUD appears at the bottom right of the primary monitor
    in Music mode, with the keybind guide beside it.
-5. When Spotify is running, MiniDJ points Spotify's output at the cable. The
-   music keeps playing, now through MiniDJ, and the HUD's meter moves.
+5. MiniDJ switches the cable on and, when Spotify is running, points
+   Spotify's output at it. After a brief pause the music continues, now
+   through MiniDJ, and the HUD's meter moves.
 6. Turning Num Lock off arms the keypad.
 
 If the user declines the admin prompt, MiniDJ still installs. Music mode then
@@ -181,7 +227,6 @@ and numbers come from the current HUD's Music mode (`overlay.py`).
 | `+` | Clutch |
 | `-` | Bass reset |
 | `/` and `*` | Unassigned |
-| `F5` / `F6` | Switch to speakers / headphones |
 
 Every key can be reassigned to any Music action. The other actions, unassigned
 by default as in the HUD, are: fade up or down 2 dB, clutch fade, bass drop
@@ -196,11 +241,6 @@ and boost, bass cut and boost, and normalize.
 - **Volume.** −60 to +12 dB.
 - **Clutch.** Fades to −30 dB in 0.3 seconds. Pressing again returns to the
   earlier level in 0.4 seconds.
-- **Speakers and headphones.** Two output devices chosen in settings. The
-  switch changes which of them Windows plays everything on, so games and
-  voice chat move with the music, as the HUD's switch does today. MiniDJ's own
-  output follows. A setting limits the switch to MiniDJ's sound alone, and
-  that is also the fallback if Windows refuses the change.
 - **Which apps.** Spotify by default. Settings lists the apps currently making
   sound, and any of them can be sent through MiniDJ. Everything else, games
   and voice chat included, stays on its normal path with no added delay.
@@ -208,14 +248,83 @@ and boost, bass cut and boost, and normalize.
   key as that key, whatever Num Lock says, and lets Ctrl+Home and F13 to F24
   be assigned. This is how the owner's keyboard macros drive the current HUD.
 
+### How controls feel
+
+This applies to every control in both modes.
+
+- **Everything glides.** A step on the EQ, filter or volume moves there over
+  about a tenth of a second, the way a hand turns a knob. Nothing jumps.
+- **Tap for a step, hold to keep turning.** Holding a key past a short delay
+  moves the control smoothly and continuously until the key is released,
+  gathering a little speed. This is how a filter sweep or a slow bass cut is
+  played. The old HUD moved one step per press.
+- **Switches fade.** Mute and unmute fade over a few hundredths of a second.
+  Turning the filter on sweeps in from fully open; turning it off sweeps back
+  out. Resets glide home.
+- **Effects have tails.** When an echo or reverb is let go, what is already
+  ringing fades out naturally over the dry music instead of stopping dead.
+- **Nothing clicks.** No change of any control, loop or effect may put a
+  discontinuity in the sound.
+
+The glide times and hold speeds are settings, with defaults chosen by ear.
+
+### Loops and effects on Spotify
+
+MiniDJ always holds the last minute and a half of Spotify's sound in memory
+and follows its beat, showing the tempo on the HUD. That makes these possible.
+They are on the keypad with Enter held, so Enter works like a shift key.
+
+| Key, with Enter held | Action |
+| --- | --- |
+| `4` | Loop on or off, at the current length |
+| `5` / `6` | Halve / double the loop length |
+| `1` / `2` / `3` | Hold for a loop roll of 1 beat / half a beat / a quarter beat |
+| `7` | Hold for a low-pass sweep down; release to open back up |
+| `9` | Hold for a high-pass sweep up; release to come back down |
+| `8` | Hold for echo |
+| `0` | Hold for reverb |
+| `.` | Brake: slow the music to a stop like a turntable; again to bring it back |
+| `+` | Hold to kill the bass; release to bring it back |
+| `-` | Catch up to live (see below) |
+| `/` and `*` | Unassigned |
+
+Tapping Enter alone still toggles the filter. The toggle happens when Enter is
+released, and only if no other keypad key was pressed while it was down and it
+was held for under half a second.
+
+- **Loop.** Pressing loop repeats the beats that just played. The loop starts
+  and ends on the beat even if the key was a little late, because it is cut
+  from what was already recorded. Lengths run from 1/8 of a beat to 8 beats,
+  default 4.
+- **When a loop ends**, there are two behaviours, chosen in settings:
+  - **Rejoin (default).** The music carries on from where Spotify is now, as
+    if the song had kept running underneath. This always lands on the beat.
+    It is what DJ equipment calls a loop roll or slip loop.
+  - **Continue.** The music carries on from the end of the loop, so nothing
+    is skipped. MiniDJ is then playing a few seconds behind Spotify. The HUD
+    shows how far behind. MiniDJ catches up by itself at the next gap between
+    songs, or at once when the catch-up key is pressed. It can fall at most
+    one minute behind before it rejoins by itself.
+- **Loop roll keys** are the hold-and-release version: held for a stutter or a
+  build-up, and they always rejoin.
+- **Echo and reverb** follow the tempo and ring out when released.
+- **Brake** slows to a stop over about one beat. Bringing it back rejoins
+  Spotify on the beat.
+- **Sweeps** move like a knob while held and return smoothly when released.
+- A setting makes any hold effect stay on after a quick double press, until
+  pressed again.
+- If MiniDJ is not confident of the beat, loops and effects use fixed lengths
+  of time instead, and the HUD shows no tempo.
+
 Music mode, large view:
 
 ```
 ┌──────────────────────────────────────────────┐
 │ ● MINIDJ · MUSIC        KEYPAD ARMED      ↙  │
 ├──────────────────────────────────────────────┤
-│ SPOTIFY                              +0.0 dB │
+│ SPOTIFY                  124 BPM     +0.0 dB │
 │ PLAYING     ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▁▁▁▁▁▁             │
+│ LOOP 4      ECHO                             │
 ├──────────────────────────────────────────────┤
 │ HIGH   ━━━━━━━━━╋━━━━━━━━━             +0.0  │
 │ MID    ━━━━━━━━━╋━━━━━━━━━             +0.0  │
@@ -223,13 +332,13 @@ Music mode, large view:
 ├──────────────────────────────────────────────┤
 │ FILT   ━━━━━━━━━╋━━━━━━━━━           CENTER  │
 ├──────────────────────────────────────────────┤
-│ SPEAKERS      ● LIVE 3      ○ REC            │
+│ ● LIVE 3      ○ REC                          │
 └──────────────────────────────────────────────┘
 ```
 
 The compact view shows only the EQ and filter rows, as the HUD does today.
-When no sound is arriving from Spotify, the HUD says so and offers to fix the
-routing.
+Bars move smoothly with the glides. When no sound is arriving from Spotify,
+the HUD says so and offers to fix the routing.
 
 ### DJ mode
 
@@ -253,32 +362,30 @@ the decks.
 | `Enter` | Turn the selected deck's filter on or off |
 
 Bare keys take the coarse EQ step (15% of travel). Holding Alt takes the fine
-step (8%). Filter steps are 5% and volume steps are 15%.
+step (8%). Filter steps are 5% and volume steps are 15%. Holding a key keeps
+turning, as in Music mode.
 
-**Hold keypad Enter, then press a key.** New. Enter works like a shift key for
-the keypad, so play, loops and loading also live there and can be done with
-one hand.
+**Hold keypad Enter, then press a key.** Play, loops and loading.
 
-| Key | Action |
+| Key, with Enter held | Action |
 | --- | --- |
-| `Enter+1` / `2` / `3` | Play or pause / cue / stop |
-| `Enter+4` / `5` / `6` | Loop on or off / halve loop / double loop |
-| `Enter+7` | Bass swap |
-| `Enter+8` | Reset both decks |
-| `Enter+9` | Set the selected deck's EQ to minimum |
-| `Enter+0` | Sync the selected deck to the other one |
-| `Enter+-` / `Enter++` | Move the highlight up / down in the track list |
-| `Enter+/` / `Enter+*` | Load the highlighted track into Deck 1 / Deck 2 |
-| `Enter+.` | Load the next queued track into the selected deck |
+| `1` / `2` / `3` | Play or pause / cue / stop |
+| `4` / `5` / `6` | Loop on or off / halve loop / double loop |
+| `7` | Bass swap |
+| `8` | Reset both decks |
+| `9` | Set the selected deck's EQ to minimum |
+| `0` | Sync the selected deck to the other one |
+| `-` / `+` | Move the highlight up / down in the track list |
+| `/` / `*` | Load the highlighted track into Deck 1 / Deck 2 |
+| `.` | Load the next queued track into the selected deck |
 
-In DJ mode, tapping Enter alone still toggles the filter. The toggle happens
-when Enter is released, and only if no other keypad key was pressed while it
-was down and it was held for under half a second. Moving the highlight shows
-the track list for a few seconds if it is hidden.
+Loop is on Enter+4 in both modes. Moving the highlight shows the track list
+for a few seconds if it is hidden. The effects from Music mode can be assigned
+to deck keys; they are not on the default deck layout.
 
-Ctrl and Alt were not used for this layer because games have players holding
-them, which would turn an EQ nudge into a stop or a reset. A setting offers
-Ctrl with a keypad key as an alternative.
+Ctrl and Alt were not used for the Enter layer because games have players
+holding them, which would turn an EQ nudge into a stop or a reset. A setting
+offers Ctrl with a keypad key as an alternative.
 
 **Top row with Alt, only while a MiniDJ window has focus.** The HUD's existing
 shortcuts: `Alt+1` to `Alt+6` for play, cue, stop, loop, halve, double;
@@ -339,15 +446,16 @@ and sizes are in `overlay.py`.
 - Hiding the HUD does not stop the music or the stream.
 - Values on screen are the real values, because MiniDJ owns the mixer.
 - The keybind guide is a separate small window next to the HUD that can be
-  dismissed and reopened. It shows the current mode's keys.
+  dismissed and reopened. It shows the current mode's keys, including the
+  Enter layer.
 
 ### Coming from the Corner HUD
 
 On first run, if the Corner HUD's settings file exists, MiniDJ copies the key
 assignments, macro-key settings, view, opacity, corner and monitor from it.
-MiniDJ and the Corner HUD both grab the keypad, so they should not have their
-keypads armed at the same time. MiniDJ says so once if it finds the HUD
-running.
+The speakers and headphones keys are not carried over. MiniDJ and the Corner
+HUD both grab the keypad, so they should not have their keypads armed at the
+same time. MiniDJ says so once if it finds the HUD running.
 
 Voicemeeter can stay installed. MiniDJ does not use it. If a Voicemeeter
 input is still the Windows default playback device, MiniDJ's sound goes
@@ -378,9 +486,9 @@ real speakers the Windows default.
   clipboard. This takes a few seconds. The HUD shows a LIVE mark and the
   listener count.
 - The link is a new `trycloudflare.com` address each time.
-- The stream carries the mix: the Spotify channel and the decks after their
-  controls, then a limiter. Windows' volume and the choice of speakers or
-  headphones do not affect it.
+- The stream carries the mix exactly as the DJ hears it: the Spotify channel
+  and the decks after their controls, loops and effects, then a limiter.
+  Windows' volume does not affect it.
 - Default quality is Opus at 256 kbps stereo, 48 kHz. Settings offer 128, 192,
   256, 320 and 510.
 - The listener cap defaults to 25 and can be changed. The Go Live panel shows
@@ -397,12 +505,15 @@ real speakers the Windows default.
 
 ### Closing and removing
 
-- MiniDJ starts with Windows by default and sits in the tray, because apps
-  routed to the cable are silent unless MiniDJ is running. The setting can be
-  turned off.
-- Quitting MiniDJ returns the routed apps to their normal output.
-- Uninstalling returns every routed app to normal, and removes the cable only
-  if MiniDJ installed it and the user agrees.
+- Whenever MiniDJ is not running, apps that were sent through it play on the
+  normal device, directly, as if MiniDJ were not installed. This holds
+  however MiniDJ stopped: quit, crash, freeze, Task Manager, power cut.
+- The same happens within a few seconds if MiniDJ is running but its audio
+  has stopped for any reason. MiniDJ says so on the HUD and takes the apps
+  back when it recovers.
+- Starting with Windows is a setting, off by default, as with the HUD today.
+- Uninstalling removes the cable if MiniDJ installed it and the user agrees.
+  Either way Spotify plays normally afterwards.
 
 ## 6. What the listener sees and does
 
@@ -419,14 +530,18 @@ real speakers the Windows default.
 - Opening the link shows the page at once. Nothing plays until they press
   play, which browsers require anyway.
 - Play starts the audio after about a second. The volume slider is theirs and
-  is remembered in that browser.
+  is remembered in that browser, so they can balance the stream against a
+  game or a video.
+- **It keeps playing in the background.** On a computer the listener can
+  switch tabs, watch something else or play a game, and the stream carries
+  on. The page plays through the browser's ordinary media player so the
+  browser treats it like any music tab.
+- On a phone the same media player gives the stream the best chance of
+  carrying on with the screen off. That is expected on Android and unproven
+  on iPhone, and is on the owner's checklist rather than promised.
 - If the connection drops, the page reconnects by itself. If the stream has
-  ended, it says so.
-- If the room is full, the page says so.
-- It works in current Chrome, Edge, Firefox and Safari, on desktop and phone.
-  Listening needs the page to stay open and in front. On a phone the page
-  keeps the screen awake while it plays. Playback with the screen locked is
-  not promised.
+  ended, it says so. If the room is full, it says so.
+- It works in current Chrome, Edge, Firefox and Safari.
 - The page loads nothing from anywhere except the DJ's link.
 
 ## 7. How it is built
@@ -443,11 +558,13 @@ real speakers the Windows default.
   hidden.
 - **HUD window, library window, settings window, keybind guide.** They draw
   state and send actions. They hold no audio state of their own.
+- **Guard.** A very small separate program, described below.
 
 The engine is the single source of truth. It publishes state to the windows
 about 30 times a second and on every discrete change. Every control is a
 named action. Keys, mouse clicks, the tray and tests all send the same
-actions, through the main process, to the engine.
+actions, through the main process, to the engine. Key presses and releases
+both reach the engine, because holds and hold effects depend on the release.
 
 ### Audio engine
 
@@ -456,11 +573,15 @@ actions, through the main process, to the engine.
 - The signal-processing code is plain TypeScript with no browser
   dependencies, so it is unit-tested directly and rendered offline in tests.
 - Three channels feed the mixer: Spotify, Deck 1 and Deck 2. Each has its own
-  EQ, filter and volume.
+  EQ, filter, effects and volume.
+- **Every control value passes through a glide** before it reaches the sound.
+  A step sets a target; the glide moves there smoothly. A hold moves the
+  target continuously. This one mechanism gives the knob feel everywhere, and
+  is where "nothing clicks" is enforced and tested.
 - Buses: **program** (all channels after their controls, then a limiter),
-  **local out** (program, to the chosen speakers or headphones) and
-  **broadcast** (program, to the stream encoder and the recorder). A **cue**
-  bus for headphone pre-listening is reserved but not built.
+  **local out** (program, to the speakers) and **broadcast** (program, to the
+  stream encoder and the recorder). A **cue** bus for headphone pre-listening
+  is reserved but not built.
 - Output follows the Windows default device unless the user picks another.
   The cable is never offered as an output.
 
@@ -481,13 +602,63 @@ actions, through the main process, to the engine.
 - The main process finds the apps to route by looking at which programs have
   open sound sessions, and sets their output to the cable through the same
   per-app setting Windows' Volume mixer page uses. It watches for the apps
-  starting later. On quit it sets them back.
-- If an app is not running when MiniDJ quits, its saved routing is cleared as
-  well, so it is not silent next time. How is left to the builder; the
-  requirement is in the anti-goals.
+  starting later.
+- If Spotify has been told inside its own settings to use one particular
+  device, Windows' per-app setting cannot move it. MiniDJ notices that no
+  sound is arriving and tells the user what to change.
 - At install, and whenever it starts, MiniDJ checks that the cable has not
   become the default playback or recording device, and that the cable's own
   volume is at full.
+
+### Staying out of the way when MiniDJ is not running
+
+The rule: **the cable is switched on only while MiniDJ is running and its
+audio is flowing.** At every other time it is switched off, and Windows plays
+the routed apps on the normal device.
+
+- MiniDJ switches the cable on when it starts and off when it quits.
+- **The guard** is a tiny program MiniDJ starts alongside itself. MiniDJ
+  sends it a heartbeat that includes whether the engine is passing audio. If
+  the heartbeat stops or MiniDJ's process disappears, the guard switches the
+  cable off and exits. This covers crashes, freezes and Task Manager.
+- **At sign-in**, the guard runs once, sees whether MiniDJ is running, and
+  switches the cable off if it is not. This covers a power cut while MiniDJ
+  was open. It is registered by the installer and does not depend on the
+  "start with Windows" setting.
+- A Start menu shortcut, "Restore normal sound", does the same by hand.
+- The guard does the Windows sound-settings work for MiniDJ as well: routing
+  an app, switching the cable, and restoring default devices after install.
+  Keeping this in a separate small program means a fault in that code cannot
+  take the app down. Its language is the builder's choice.
+- If switching a device needs admin rights, the installer registers the
+  guard so that it can do this without prompting. That is settled by the
+  Windows runner proof.
+
+### The tape: loops, brake and beat following
+
+- The Spotify channel records its incoming sound, before EQ and effects,
+  into a rolling ninety-second buffer called the tape. EQ, filter and effects
+  come after the tape, so they still act on a loop.
+- **Beat following.** A tracker listens to the incoming sound and estimates
+  the tempo and where the beats fall, with a confidence. It runs off the
+  audio thread. The HUD shows the tempo only when confidence is high.
+- **Loop.** On the key, the engine picks the beat boundary nearest to now,
+  takes the stretch ending there, and repeats it, with a few milliseconds of
+  crossfade at the join. The live input keeps recording into the tape.
+- **Rejoin** crossfades from the loop to the live input at the end of a loop
+  cycle. Because the loop is a whole number of beats, the live music is on
+  the same beat.
+- **Continue** keeps reading the tape from the end of the loop, so playback
+  now trails the live input by the time spent looping. The engine watches for
+  a quiet gap in the live input and jumps to live there, or on the catch-up
+  key, or when it would exceed one minute behind.
+- **Brake** reads the tape at a falling speed until it stops. Coming back
+  crossfades to live on the next beat.
+- **Loop roll** is a loop that always rejoins on release.
+- Echo and reverb take their timing from the tracker. Without a confident
+  tempo, loop and echo lengths fall back to fixed times.
+- On the decks, the same loop and effect actions use each track's own beat
+  grid instead of the tracker.
 
 ### Deck and mixer behaviour (DJ mode)
 
@@ -495,8 +666,7 @@ Values carried from the HUD's DJ mode (`dj_setup.py`, `dj_state.py`):
 
 - **EQ.** Three bands. Each has 0 to 100% travel, 50% is neutral, and the HUD
   shows it as 0 to 200% with 100% neutral. 0% removes the band completely,
-  100% is +6 dB. The curve between is the builder's, and must be free of
-  clicks.
+  100% is +6 dB. The curve between is the builder's.
 - **Filter.** One control with 50% as off. Below 50% is a low-pass that closes
   as it moves left; above 50% is a high-pass that opens to the right. A step
   that reaches or crosses 50% lands exactly on 50%.
@@ -525,9 +695,10 @@ Values carried from the HUD's DJ mode (`dj_setup.py`, `dj_state.py`):
 - **End of track.** The deck stops. If auto-load is on, the next queued track
   loads, paused.
 
-Tempo and beat analysis assumes a steady tempo. Tracks with a drifting tempo
-get an approximate grid and sync on them will slip; that is accepted. Analysis
-runs off the audio thread and never delays playback.
+All of these glide like every other control. Tempo and beat analysis of files
+assumes a steady tempo. Tracks with a drifting tempo get an approximate grid
+and sync on them will slip; that is accepted. Analysis runs off the audio
+thread and never delays playback.
 
 ### Keyboard
 
@@ -535,8 +706,8 @@ runs off the audio thread and never delays playback.
   keypad keys by scan code, so it can tell the keypad's arrows from the real
   arrow keys when Num Lock is off. The identification and press-pairing rules
   come from `keyboard_controls.py` and its tests in the HUD repository.
-- The rules (which key, which mode and layer, swallow or pass, pairing of
-  press and release) are plain TypeScript, tested on any platform.
+- The rules (which key, which mode and layer, swallow or pass, tap or hold,
+  pairing of press and release) are plain TypeScript, tested on any platform.
 - The hook must add no noticeable delay to typing or gaming. Whether it is
   done through a foreign-function library on a worker thread or a small
   compiled add-on is the builder's choice, proven first on a Windows runner.
@@ -558,6 +729,11 @@ runs off the audio thread and never delays playback.
   same kind of elastic buffer as the Spotify input, holding about a second.
   That absorbs network hiccups and the difference between the DJ's clock and
   the listener's.
+- **Background playback.** The page hands its sound to the browser's media
+  player rather than playing it only as page audio, and nothing in the
+  receive-decode-play chain depends on timers or drawing, which browsers slow
+  down in background tabs. A test holds the page in a background tab and
+  checks that audio keeps arriving and playing.
 - A listener who falls too far behind skips forward to live. A listener whose
   connection cannot keep up has packets dropped for them alone.
 - The DJ name and listener count travel on the same connection.
@@ -578,13 +754,15 @@ analysis cache, and logs. No accounts, no telemetry.
 ## 8. Packaging and updates
 
 - A per-user installer built by GitHub Actions on a Windows runner. The app
-  itself never runs as administrator. Only the cable's own installer is run
-  with admin rights.
+  itself never runs as administrator. Only the cable's own installer, and
+  registering the guard if that proves necessary, use admin rights.
 - The VB-CABLE package is included unmodified. The installer, the settings
   window and the README name it as a VB-Audio product, link to vb-cable.com,
   and say it is donationware.
 - GitHub Actions downloads the VB-CABLE package and `cloudflared` at build
   time and refuses to continue if their checksums differ from the pinned ones.
+- The installer registers the guard's sign-in check and the "Restore normal
+  sound" shortcut.
 - The app checks GitHub Releases for a newer version and updates itself.
 - Test builds are delivered as workflow artifacts. A public release is
   created only when the owner says so.
@@ -592,22 +770,34 @@ analysis cache, and logs. No accounts, no telemetry.
 
 ## 9. Testing and what "done" means
 
-- **Unit tests** for the signal processing (frequency response of both EQs and
-  both filters, limiter ceiling, fades, the elastic buffer under mismatched
-  clocks, deck playback, loops, cue, sync), for analysis (tempo and key on
-  generated tracks with known answers), for the keyboard rules (ported from
-  the HUD's tests), and for the web server.
+- **Unit tests** for the signal processing: frequency response of both EQs
+  and both filters, limiter ceiling, fades, the elastic buffer under
+  mismatched clocks, deck playback, cue and sync. For the glide: every
+  control is stepped, held and switched while a steady tone plays, and the
+  output is checked for jumps. For the tape: loops are checked to be seamless
+  and beat-exact, rejoin and continue to behave as described, catch-up to
+  land in silence. For effects: tails decay rather than stop. For beat
+  following and file analysis: generated rhythms with known tempos, including
+  swung and syncopated ones. For the keyboard rules: the HUD's tests, plus
+  tap, hold and the Enter layer. For the web server.
 - **Browser tests** that render the real engine with a test signal standing
   in for the cable and check its output, and that connect a listener page to
   the server and verify the audio that arrives: present, stereo, at the
-  configured bitrate, over both the WebSocket and the fallback.
+  configured bitrate, over both the WebSocket and the fallback, and still
+  playing after the page has been in a background tab.
 - **App tests** that start the real app, send actions, and check the HUD and
   the engine state, including going live and a listener receiving sound.
-- **Windows runner tests**: the keyboard hook with synthetic key presses;
-  installing the cable; a helper program playing a tone that is routed to the
-  cable and arrives in MiniDJ; default devices unchanged afterwards; a real
-  quick tunnel with a listener connecting through it; the installer build;
-  and a launch of the packaged app.
+- **Windows runner tests**:
+  - The keyboard hook with synthetic key presses.
+  - Installing the cable, with default devices unchanged afterwards.
+  - A helper program playing a tone is routed to the cable and its sound
+    arrives in MiniDJ.
+  - Fail-open: with that helper routed, MiniDJ is quit, then killed, then
+    frozen, and each time the helper's tone is found on the normal device
+    within five seconds. The same with the helper started only after MiniDJ
+    has gone.
+  - A real quick tunnel with a listener connecting through it.
+  - The installer build and a launch of the packaged app.
 
 A build is done when all of these pass on Linux and on the Windows runner and
 an installer artifact exists. It is then handed to the owner with a short
@@ -615,26 +805,35 @@ checklist of what could not be proven without a real PC:
 
 1. After install, Spotify plays through MiniDJ without any manual step, and
    the default speakers and microphone are unchanged.
-2. Spotify stays clean, with no clicks, over a long session and while a game
+2. End MiniDJ from Task Manager while Spotify plays: Spotify carries on
+   through the speakers within a few seconds. Restart the PC without starting
+   MiniDJ: Spotify plays normally.
+3. Spotify stays clean, with no clicks, over a long session and while a game
    is running.
-3. Keypad keys act while a game has focus, and do not reach the game. With
+4. Loops on real Spotify tracks land on the beat, and the effects feel right.
+5. Keypad keys act while a game has focus, and do not reach the game. With
    Num Lock on the keyboard is fully normal.
-4. The HUD stays above a borderless-windowed game and never takes focus.
-5. A friend on another network opens the link and hears the stream.
-6. After quitting MiniDJ, Spotify plays normally again.
+6. The HUD stays above a borderless-windowed game and never takes focus.
+7. A friend on another network opens the link, hears the stream, and it keeps
+   playing while they game or watch a video. A friend on a phone reports
+   whether it survives the screen turning off.
 
 ## 10. Risks
 
 | Risk | Handling |
 | --- | --- |
+| Switching the cable off does not make Windows fall back as expected, or needs admin rights | Proven on a Windows runner before anything depends on it. The fallbacks are in section 4. |
+| The guard itself fails | The sign-in check and the "Restore normal sound" shortcut. Uninstalling always restores sound. |
 | Windows changes the per-app routing interface | MiniDJ falls back to opening the Volume mixer page with instructions. |
 | The cable becomes the default device, or steals the default microphone | Checked and put back at install and at every start. |
-| Spotify is silent because MiniDJ is not running | Starts with Windows; routing is undone on quit and on uninstall. |
-| The user already uses VB-CABLE for something else | Settings can pick a different input. The installer leaves an existing cable alone. |
+| The user already uses VB-CABLE for something else | MiniDJ asks before managing an existing cable. Settings can pick a different input. |
+| Beat following is wrong on some music | Loops fall back to fixed times when confidence is low. The loop length can be nudged. The owner's checklist covers real tracks. |
+| "Continue" loops confuse because Spotify's own display runs ahead of the sound | Rejoin is the default. The HUD shows the delay. Catch-up is one key. |
 | VB-CABLE's licence terms differ from what was found | The licence page is re-read before the first release. If bundling is not allowed, the installer downloads the package from VB-Audio instead. |
 | Cloudflare limits, changes or withdraws quick tunnels | The local-network link always works. The server is tunnel-agnostic, so another tunnel or the owner's own domain can be slotted in. |
+| Background playback differs between browsers and phones | Tested in a background tab on desktop. Phones are on the owner's checklist. |
 | Windows shows "unrecognized app" for an unsigned installer | Documented in the download notes. |
-| Antivirus distrusts a keyboard hook in an unsigned app | The hook only acts on keys with assignments and the code is public. |
+| Antivirus distrusts a keyboard hook or a guard program in an unsigned app | Both do only what is described here and the code is public. |
 | The hook, always-on-top and focus behaviour differ on real hardware | Windows runner tests, then the owner's checklist. |
 | Games run as administrator do not pass keys to a normal app | Documented. Same as the current HUD. |
 | Exclusive-fullscreen games hide any overlay | Documented. Keys and audio still work. |
@@ -642,25 +841,28 @@ checklist of what could not be proven without a real PC:
 
 ## 11. Build order
 
-**Build 1: the Spotify side.** Handed over first, because it is what the
-owner uses most and it carries the Windows-specific risk.
+**Build 1: the Spotify side.**
 
-1. Engine: the Spotify channel, mixer, limiter, elastic buffer, with tests.
-2. App shell, HUD in Music mode, actions, keys while focused.
+1. Engine: the Spotify channel, glides, mixer, limiter, elastic buffer, with
+   tests.
+2. App shell, HUD in Music mode, actions, keys while focused, tap and hold.
 3. Windows proofs on a runner, each small and separate: the keyboard hook;
-   installing the cable; reading it; routing an app to it. Also the test of
-   whether an app can be captured while muted, which decides if a later
-   version can drop the driver.
-4. Global keypad, the keybind guide, importing Corner HUD settings.
-5. Streaming: web server, encoder, listener page, tunnel, local-network link.
-6. Recording, settings, tray, key editor, start with Windows.
-7. Installer with the cable and the tunnel helper, updates, Windows runner
-   tests. Build 1 handed over.
+   installing the cable; reading it; routing an app to it; switching the
+   cable off and seeing the app fall back, with and without admin rights.
+   Also the test of whether an app can be captured while muted, which decides
+   if a later version can drop the driver.
+4. The guard, routing, global keypad, the keybind guide, and an installer
+   with the cable. **A preview build goes to the owner here** for checklist
+   items 1, 2, 3, 5 and 6, while the rest of Build 1 continues.
+5. The tape, beat following, loops and effects.
+6. Streaming: web server, encoder, listener page, tunnel, local-network link.
+7. Recording, settings, tray, key editor, importing Corner HUD settings.
+8. Updates and the full Windows runner tests. Build 1 handed over.
 
 **Build 2: the decks.**
 
-8. Deck engine, demo tracks, DJ mode on the HUD and keypad.
-9. Library, analysis, queue, sync and loops. Build 2 handed over.
+9. Deck engine, demo tracks, DJ mode on the HUD and keypad.
+10. Library, analysis, queue, sync and loops. Build 2 handed over.
 
 ## 12. After that
 
@@ -668,19 +870,17 @@ Proposed order. Each gets its own short design when its turn comes.
 
 1. **Now playing**: read the current Spotify track and show it on the HUD, to
    listeners, and in a track list saved beside each recording.
-2. **Key lock** for the decks: change tempo without changing pitch.
-3. **Effects on keys**: echo, reverb, beat repeat, brake, and sample pads.
-4. **Microphone** in the stream, with automatic music ducking while talking.
+2. **Loops that pause Spotify**, so a continued loop does not run behind.
+3. **More effects**: flanger, phaser, gate, noise riser, sample pads.
+4. **Key lock** for the decks: change tempo without changing pitch.
 5. **A second live channel**, so two apps can be mixed against each other.
-6. **Game sound in the stream**, at its own level.
-7. **A fixed link** on the owner's own domain.
-8. **Auto-mix**: hands-free beat-matched transitions through the deck queue.
-9. **Headphone cue** on a second output device.
-10. **MIDI controllers.**
-11. **Import a VirtualDJ library** with its tempo and cue data.
-12. **Music History sync** from MiniDJ's own library.
-13. **Background listening on phones.**
-14. **Drop the driver**, if the muted-capture test in Build 1 succeeds.
+6. **A fixed link** on the owner's own domain.
+7. **Auto-mix**: hands-free beat-matched transitions through the deck queue.
+8. **Headphone cue** on a second output device.
+9. **MIDI controllers.**
+10. **Import a VirtualDJ library** with its tempo and cue data.
+11. **Music History sync** from MiniDJ's own library.
+12. **Drop the driver**, if the muted-capture test in Build 1 succeeds.
 
 ## 13. Decisions and who made them
 
@@ -688,43 +888,56 @@ Proposed order. Each gets its own short design when its turn comes.
 
 - Spotify is the main source, mixed the way the current HUD's Music mode does.
 - Asking for admin rights at install is acceptable.
+- Spotify must never be silent because MiniDJ is not running.
 - The stream is reached through a Cloudflare-style link, and IP addresses
   must not be exposed.
+- Listening must keep working in the background.
+- No microphone or game sound in the stream. No speakers and headphones
+  switch.
+- Spotify loops are wanted if a way can be found.
+- Changes and effects should go on and off like a real DJ deck, like knobs
+  being turned, with nothing cutting out hard.
 - It is a non-commercial app for the owner and friends.
 
 **Claude decided.** Each can be changed.
 
 - Windows only. Electron.
-- VB-CABLE as the bundled driver (section 4).
-- Build the Spotify side first and hand it over before the decks.
+- VB-CABLE as the bundled driver.
+- The cable is switched off whenever MiniDJ is not running and healthy, with
+  a small guard program to enforce it.
+- Loops are cut from MiniDJ's own recording of the last minute and a half,
+  follow a beat MiniDJ detects by listening, and rejoin Spotify by default.
+- The effect set for Build 1: loop, loop roll, echo, reverb, brake, the two
+  filter sweeps and a bass kill.
+- Loops and effects sit on "hold keypad Enter, then a key" in Music mode, and
+  play, loops and loading sit there in DJ mode. Tapping Enter still toggles
+  the filter.
+- Tap for a step, hold to keep turning.
+- Build the Spotify side first, with an early preview build for the owner to
+  check the Windows-specific parts.
 - Music mode and DJ mode as two keypad modes, as in the current HUD, with the
   Spotify channel still audible in DJ mode.
 - Only chosen apps are routed through MiniDJ; games and voice chat are not.
-- The speakers and headphones switch moves everything Windows plays, as it
-  does today, by changing the Windows default device when the user presses it.
 - Listener addresses that Cloudflare forwards are discarded, never shown or
   saved. That is taken as meeting the owner's wish that IPs are not exposed.
-- Listening needs the page open and in front; the page keeps a phone awake.
-- Music History sync is left for later.
-- MiniDJ starts with Windows by default.
-- In DJ mode, play, loops, sync and loading are on "hold keypad Enter, then a
-  key"; the Alt top-row shortcuts work only while MiniDJ has focus unless a
-  setting changes that.
-- MiniDJ's keypad has its own on/off switch.
+- Starting with Windows is off by default.
+- The Alt top-row shortcuts work only while MiniDJ has focus unless a setting
+  changes that. MiniDJ's keypad has its own on/off switch.
 - Opus at 256 kbps by default, a 25-listener default cap, about one second of
   listener buffering.
-- The stream carries music only, with no microphone or game sound yet.
-- Tempo changes also change pitch until key lock is added.
+- Tempo changes on the decks also change pitch until key lock is added.
 - Tracks over 20 minutes are refused. Recording is WAV only.
 - Built-in generated demo tracks for the decks.
+- Music History sync is left for later.
 - No telemetry and no accounts.
 - The app icon is the HUD's four-bar tray glyph.
 
 ## 14. Left to the builder
 
-Folder layout, the user-interface library, exact EQ and filter curves, the
-analysis algorithms, file formats for settings and the library cache, the
-packet format between the server and the listener page, which Opus decoder the
-listener page uses, the no-numpad key preset, the installer's wording, how
-the hook and the routing reach Windows, and how saved routing is cleared for
-an app that is not running.
+Folder layout, the user-interface library, exact EQ and filter curves, glide
+times and hold speeds, the effect algorithms, the beat-following and analysis
+algorithms, file formats for settings and the library cache, the packet format
+between the server and the listener page, which Opus decoder the listener page
+uses, the no-numpad key preset, the installer's wording, the guard's language
+and how it reaches Windows, how the hook reaches Windows, and the fallback if
+the cable cannot be switched as planned.
