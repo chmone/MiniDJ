@@ -2,6 +2,8 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { mayPreventClose, QUERY_SESSION_END_WINDOW_MS, QuitState, type QuitSignal } from '../../../src/main/quitState';
 
+// Fake timers fake the system time and `performance.now()`, the clock the quit state reads unless it is
+// given another. Advancing them moves both; `vi.setSystemTime` moves the system time alone.
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
@@ -45,6 +47,52 @@ test('a second shutdown request restarts the window', () => {
   q.note('query-session-end'); vi.advanceTimersByTime(8000); q.note('query-session-end');
   vi.advanceTimersByTime(9900); expect(q.mayPreventClose()).toBe(false);
   vi.advanceTimersByTime(200); expect(q.mayPreventClose()).toBe(true);
+});
+
+/**
+ * A quit state timed by a clock that only the test moves, whatever fake timers fake. The clock starts
+ * far from zero and from the system time, so a reading taken from any other clock would show.
+ */
+function handTimed(): { q: QuitState; tick: (ms: number) => void } {
+  let now = 600000;
+  return { q: new QuitState(() => now), tick: (ms) => { now += ms; } };
+}
+
+test('exactly ten seconds after a shutdown request is still inside the window', () => {
+  expect(mayPreventClose([{ signal: 'query-session-end', at: 0 }], QUERY_SESSION_END_WINDOW_MS)).toBe(false);
+  const { q, tick } = handTimed();
+  q.note('query-session-end'); tick(10000); expect(q.mayPreventClose()).toBe(false); expect(q.quitting).toBe(true);
+  tick(1); expect(q.mayPreventClose()).toBe(true); expect(q.quitting).toBe(false);
+});
+
+test('a final signal after a shutdown request has worn off still makes quitting permanent', () => {
+  expect(mayPreventClose([{ signal: 'query-session-end', at: 0 }, { signal: 'session-end', at: 60000 }], 60000)).toBe(false);
+  for (const signal of ['session-end', 'before-quit', 'will-quit'] as const) {
+    const { q, tick } = handTimed();
+    q.note('query-session-end'); tick(10001); expect(q.quitting).toBe(false);
+    q.note(signal); expect(q.quitting).toBe(true); expect(q.mayPreventClose()).toBe(false);
+    tick(60000); expect(q.quitting).toBe(true); expect(q.mayPreventClose()).toBe(false);
+  }
+});
+
+test('a jump ahead of the system time does not end the shutdown window early', () => {
+  const { q, tick } = handTimed();
+  q.note('query-session-end'); vi.setSystemTime(Date.now() + 3600000); tick(1000);
+  expect(q.mayPreventClose()).toBe(false);
+  tick(9001); expect(q.mayPreventClose()).toBe(true);
+});
+
+test('a jump back of the system time does not hold the shutdown window open', () => {
+  const { q, tick } = handTimed();
+  q.note('query-session-end'); vi.setSystemTime(Date.now() - 3600000); tick(9999);
+  expect(q.mayPreventClose()).toBe(false);
+  tick(2); expect(q.mayPreventClose()).toBe(true);
+});
+
+test('left to its own clock, the quit state does not follow the system time either', () => {
+  const q = new QuitState();
+  q.note('query-session-end'); vi.setSystemTime(Date.now() + 3600000);
+  expect(q.mayPreventClose()).toBe(false);
 });
 
 test('a watched window\'s session-end and query-session-end mark the app as quitting, without being prevented', () => {

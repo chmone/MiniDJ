@@ -20,7 +20,8 @@ export interface SeenSignal { signal: QuitSignal; at: number }
 /**
  * Whether a window's close may be prevented (and turned into a hide) at time `now` (ms), given the
  * quit signals seen so far. Any signal but a shutdown request ends that for good; a shutdown
- * request does only for QUERY_SESSION_END_WINDOW_MS after the latest one.
+ * request does only for QUERY_SESSION_END_WINDOW_MS after the latest one. `now` and every `at` must
+ * be readings of the same clock.
  */
 export function mayPreventClose(seen: readonly SeenSignal[], now: number): boolean {
   let lastRequest = -Infinity;
@@ -34,14 +35,25 @@ export function mayPreventClose(seen: readonly SeenSignal[], now: number): boole
 interface Emitter { on(event: string, listener: (...args: unknown[]) => void): unknown }
 
 /**
+ * Milliseconds on a clock that only moves forward. The system time (`Date.now()`) will not do: it
+ * jumps when it is set or synchronised. A jump ahead would end a shutdown request's window early, and
+ * a close would then be turned into a hide while the system shuts down; a jump back would hold the
+ * window open.
+ */
+const monotonicNow = (): number => performance.now();
+
+/**
  * The signals seen so far, with when they came. It runs no timer: a shutdown request wears off by
  * comparing times when a window asks, so there is nothing to clear and nothing keeps the process alive.
  */
 export class QuitState {
   private readonly signals: SeenSignal[] = [];
 
+  /** `now` is the clock every time is read from. The app uses the default; tests pass their own. */
+  constructor(private readonly now: () => number = monotonicNow) {}
+
   note(signal: QuitSignal): void {
-    const at = Date.now();
+    const at = this.now();
     const known = this.signals.find((s) => s.signal === signal);
     if (known) known.at = at;
     else this.signals.push({ signal, at });
@@ -56,7 +68,7 @@ export class QuitState {
   }
 
   mayPreventClose(): boolean {
-    return mayPreventClose(this.signals, Date.now());
+    return mayPreventClose(this.signals, this.now());
   }
 
   /** Listens to the app's `before-quit` and `will-quit`. */
