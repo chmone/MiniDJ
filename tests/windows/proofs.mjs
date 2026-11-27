@@ -1324,6 +1324,9 @@ async function runProof(def, limitMs) {
     detail = `error: ${outcome.e.stack ?? outcome.e}`;
   } else {
     ({ pass, detail } = outcome.r);
+    // Proofs that route a tone first show the routing readings, so the log has the starting state.
+    const routed = ctx.data.routedOnCable;
+    if (routed?.last) detail = `routed first: ${levels(routed.last)} after ${routed.ms} ms; ${detail}`;
   }
   await cleanUp(ctx);
   ctx.data.ms = now() - started;
