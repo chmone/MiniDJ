@@ -65,6 +65,16 @@ if (!gotLock) app.exit(0);
 let showHud = (): void => {};
 app.on('second-instance', () => showHud());
 
+/**
+ * Resolves once a test driver may watch the app start. With MINIDJ_TEST_HOLD=1 (test mode only) the
+ * app creates nothing until Playwright, having attached, calls `__playwright_run()`: what Playwright's
+ * own loader does for a development build, which an installed app cannot load. Otherwise at once.
+ * Defined as the app loads, so that it is there before Playwright calls it.
+ */
+const attached: Promise<void> = testMode && process.env.MINIDJ_TEST_HOLD === '1'
+  ? new Promise((resolve) => { (globalThis as Record<string, unknown>).__playwright_run = () => resolve(); })
+  : Promise.resolve();
+
 function start(): void {
   app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
   app.commandLine.appendSwitch('disable-renderer-backgrounding');
@@ -87,7 +97,7 @@ function start(): void {
   // No window of the app may leave its own page or open another window.
   app.on('web-contents-created', (_e, wc) => guardWebContents(wc));
 
-  void app.whenReady().then(async () => {
+  void app.whenReady().then(() => attached).then(async () => {
     const settings = new SettingsStore(app.getPath('userData'));
     let current = settings.load();
     const bus = new Bus(settings);

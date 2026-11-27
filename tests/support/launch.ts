@@ -170,8 +170,15 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
   if (opts.fakeCapture) env.MINIDJ_FAKE_CAPTURE = opts.fakeCapture;
 
   const installed = opts.executablePath !== undefined;
+  // An installed app cannot load Playwright's loader, so it is told to wait for Playwright itself.
+  if (installed) env.MINIDJ_TEST_HOLD = '1';
   const t0 = Date.now();
   const log = (text: string) => { if (installed) console.log(`[launch +${((Date.now() - t0) / 1000).toFixed(1)}s] ${text}`); };
+  // On Windows the app's helper processes can hold files in its data directory for a moment after
+  // it has ended: an installed app's directory is removed with retries, and a failure only logged.
+  const removeUserData = () => installed
+    ? rm(userData, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }).catch((e: unknown) => log(`could not remove ${userData}: ${(e as Error).message}`))
+    : rm(userData, { recursive: true, force: true });
   log(`starting ${command}`);
   let app: ElectronApplication;
   try {
@@ -179,7 +186,9 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
     app = await _electron.launch({ executablePath: command, args, cwd, env, ...(installed ? { timeout: 60000 } : {}) });
   } catch (e) {
     log(`launch failed: ${(e as Error).message}`);
-    await rm(userData, { recursive: true, force: true });
+    // Playwright ends the process it started, which may not end the app itself.
+    if (installed && process.platform === 'win32') spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { stdio: 'inherit', timeout: 15000 });
+    await removeUserData();
     throw e;
   }
   if (installed) {
@@ -199,7 +208,7 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
   } catch (e) {
     log(`no engine window: ${(e as Error).message}`);
     await closeApp(app, installed, log);
-    await rm(userData, { recursive: true, force: true });
+    await removeUserData();
     throw e;
   }
 
@@ -221,7 +230,7 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
       if (open?.handle === handle) open = null;
       await closeApp(app, installed, log);
       await guardsEnded(stateFile);
-      await rm(userData, { recursive: true, force: true });
+      await removeUserData();
     },
   };
   const child = app.process();
@@ -231,7 +240,7 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
   // reported by waitForExit() or close().
   child.once('exit', () => {
     if (open?.handle === handle) open = null;
-    void guardsEnded(stateFile).catch(() => {}).then(() => rm(userData, { recursive: true, force: true }));
+    void guardsEnded(stateFile).catch(() => {}).then(() => removeUserData());
   });
   return handle;
 }
