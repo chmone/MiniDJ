@@ -3,6 +3,8 @@
 mod cable;
 mod defaults;
 mod endpoints;
+mod guard;
+mod hook;
 mod policy;
 mod route;
 mod sessions;
@@ -61,6 +63,12 @@ pub fn run(cmd: &Command) -> Result<Value> {
         Command::DefaultsRestore { file } => defaults::restore(file),
         Command::DefaultsAvoidCable { matcher } => defaults::avoid_cable(matcher),
         Command::DefaultSet { matcher } => defaults::default_set(matcher),
+        Command::GuardWatch { foreground: false, .. } => guard::launch(),
+        Command::GuardWatch { parent, beat_file, timeout_ms, matcher, foreground: true } => {
+            guard::watch(*parent, beat_file, *timeout_ms, matcher)
+        }
+        Command::GuardCheck { app_exe, matcher } => guard::check(app_exe, matcher),
+        Command::Keys => hook::run().map(|never| match never {}),
         _ => Err(HelperError::Other("not implemented".into())),
     }
 }
