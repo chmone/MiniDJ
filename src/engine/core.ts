@@ -145,7 +145,7 @@ export class EngineCore {
   private makeState(): FromCore {
     const attached = this.reader !== null;
     const stats = this.reader?.stats();
-    const levelDb = this.levelFrames > 0 && this.sumSquares > 0
+    const levelDb = attached && this.levelFrames > 0 && this.sumSquares > 0
       ? Math.max(LEVEL_FLOOR_DB, 10 * Math.log10(this.sumSquares / (2 * this.levelFrames)))
       : LEVEL_FLOOR_DB;
     this.sumSquares = 0;
