@@ -74,7 +74,7 @@ impl SendKey {
             SendKey::KpAdd => plain(0x6B, 0x4E),
             SendKey::KpDiv => KeyCodes { vk: 0x6F, scan: 0x35, extended: true },
             SendKey::KpEnter => KeyCodes { vk: 0x0D, scan: 0x1C, extended: true },
-            SendKey::NumLock => plain(0x90, 0x45),
+            SendKey::NumLock => KeyCodes { vk: 0x90, scan: 0x45, extended: true },
             SendKey::Letter(_) => plain(0x41, 0x1E),
         }
     }
@@ -338,7 +338,7 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
     assert_eq!(SendKey::Kp(8).codes(true), KeyCodes { vk: 0x68, scan: 0x48, extended: false });
     assert_eq!(SendKey::Kp(8).codes(false), KeyCodes { vk: 0x26, scan: 0x48, extended: false });
     assert_eq!(SendKey::KpDot.codes(false), KeyCodes { vk: 0x2E, scan: 0x53, extended: false });
-    assert_eq!(SendKey::NumLock.codes(true), KeyCodes { vk: 0x90, scan: 0x45, extended: false });
+    assert_eq!(SendKey::NumLock.codes(true), KeyCodes { vk: 0x90, scan: 0x45, extended: true });
     assert_eq!(SendKey::Letter('a').codes(false), KeyCodes { vk: 0x41, scan: 0x1E, extended: false });
     assert_eq!(identify(0x41, 0x1E, 0), None);
   }

@@ -59,6 +59,10 @@ pub fn run(seconds: f32) -> Result<Value> {
     };
     let writer = std::thread::spawn(move || {
         let mut stdout = std::io::stdout();
+        // The hook is installed: say so before any key line, so a script can wait for it.
+        if writeln!(stdout, r#"{{"ready":true}}"#).and_then(|_| stdout.flush()).is_err() {
+            return;
+        }
         for line in lines {
             if writeln!(stdout, "{line}").and_then(|_| stdout.flush()).is_err() {
                 return;
