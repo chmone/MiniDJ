@@ -151,6 +151,8 @@ export class MusicChannel {
         break;
       case 'music_normalize':
         this.setLow(0);
+        this.bassDropIndex = 0;
+        this.bassCutIndex = 0;
         this.midStep.cancel();
         this.highStep.cancel();
         this.volumeStep.cancel();

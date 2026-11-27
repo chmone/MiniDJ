@@ -28,6 +28,17 @@ test('no action puts a discontinuity in the sound', () => {
     expect(maxDelta(l, 4800)).toBeLessThan(steady * peak * 1.08);
   }
 });
+test('the remaining actions put no discontinuity in the sound either', () => {
+  const steady = 2 * Math.sin(Math.PI * 1000 / SR);              // largest sample-to-sample change of a unit sine at 1 kHz
+  const actions: MusicActionId[] = ['music_clutch_fade', 'music_fade_down', 'music_fade_up', 'bass_cut_boost', 'bass_reset', 'filter_down', 'filter_down', 'filter_up', 'clutch', 'music_mute', 'music_mute', 'clutch', 'music_clutch_fade'];
+  for (let phase = 0; phase < 16; phase++) {
+    const ch = make(); const n = SR * 4; const l = sine(1000, 0.1, n, SR, (phase / 16) * 2 * Math.PI), r = l.slice(); let a = 0;
+    for (let i = 0; i < n; i += 128) { if (i % 9600 === 4864 && a < actions.length) ch.handle({ id: actions[a++]!, phase: 'down' }); ch.process(l.subarray(i, i + 128), r.subarray(i, i + 128), 128); }
+    let peak = 0; for (const v of l) peak = Math.max(peak, Math.abs(v));
+    expect(maxDelta(l, 4800)).toBeLessThan(steady * peak * 1.08);
+  }
+});
+test('normalize restarts the bass alternations', () => { const ch = make(); tap(ch, 'music_bass_drop'); tap(ch, 'music_normalize'); tap(ch, 'music_bass_drop'); expect(ch.state().eqLowDb).toBe(-12); tap(ch, 'bass_cut_boost'); tap(ch, 'music_normalize'); tap(ch, 'bass_cut_boost'); expect(ch.state().eqLowDb).toBe(-12); });
 test('mashing keys keeps every value finite and in range', () => {
   const ch = make(); let seed = 7; const rnd = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32; const ids = ['low_down','low_up','mid_down','mid_up','high_down','high_up','filter_down','filter_up','filter_toggle','music_down','music_up','music_mute','clutch','music_bass_drop'] as const;
   for (let i = 0; i < 400; i++) { ch.handle({ id: ids[Math.floor(rnd() * ids.length)]!, phase: rnd() < 0.6 ? 'down' : 'up' }); const l = sine(200, 2, 256), r = l.slice(); ch.process(l, r, 256); for (const v of l) expect(Number.isFinite(v)).toBe(true); }

@@ -1,4 +1,4 @@
-import { dialFilter } from '../shared/music';
+import { dialCutoffHz } from '../shared/music';
 import { Svf } from './svf';
 
 const Q = 0.8;
@@ -22,15 +22,16 @@ export class MusicFilter {
     this.position = position;
     if (position === 0) {
       this.wet = 0;
-      for (const s of this.svf) s.reset();
+      for (let i = 0; i < this.svf.length; i++) this.svf[i]!.reset();
       return;
     }
-    if (changedSide) for (const s of this.svf) s.reset();
-    const { mode, hz } = dialFilter(position);
-    this.settleOnNextBlock = changedSide && mode === 'lp';
-    for (const s of this.svf) {
-      if (mode === 'lp') s.setLowpass(hz, Q, this.sampleRate);
-      else s.setHighpass(hz, Q, this.sampleRate);
+    if (changedSide) for (let i = 0; i < this.svf.length; i++) this.svf[i]!.reset();
+    const hz = dialCutoffHz(position);
+    const lowPass = position < 0;
+    this.settleOnNextBlock = changedSide && lowPass;
+    for (let i = 0; i < this.svf.length; i++) {
+      if (lowPass) this.svf[i]!.setLowpass(hz, Q, this.sampleRate);
+      else this.svf[i]!.setHighpass(hz, Q, this.sampleRate);
     }
     this.wet = Math.min(1, Math.abs(position) / BLEND_RANGE);
   }

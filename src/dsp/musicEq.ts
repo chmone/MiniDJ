@@ -41,8 +41,10 @@ export class MusicEq {
   }
 
   private configure(low: boolean, mid: boolean, high: boolean): void {
-    for (const f of this.low) if (low) f.setLowShelf(LOW_HZ, this.lowDb, this.sampleRate);
-    for (const f of this.mid) if (mid) f.setBell(MID_HZ, MID_Q, this.midDb, this.sampleRate);
-    for (const f of this.high) if (high) f.setHighShelf(HIGH_HZ, this.highDb, this.sampleRate);
+    for (let i = 0; i < 2; i++) {
+      if (low) this.low[i]!.setLowShelf(LOW_HZ, this.lowDb, this.sampleRate);
+      if (mid) this.mid[i]!.setBell(MID_HZ, MID_Q, this.midDb, this.sampleRate);
+      if (high) this.high[i]!.setHighShelf(HIGH_HZ, this.highDb, this.sampleRate);
+    }
   }
 }

@@ -23,17 +23,23 @@ export interface DialFilter {
   hz: number;
 }
 
-/** Cutoff for a (possibly fractional) dial position; interpolates linearly in log-frequency. */
-export function dialFilter(position: number): DialFilter {
-  if (position === 0) return { mode: 'off', hz: 0 };
-  const mode = position < 0 ? 'lp' : 'hp';
-  const table = mode === 'lp' ? LP_FREQS : HP_FREQS;
-  const open = mode === 'lp' ? LP_OPEN_HZ : HP_OPEN_HZ;
+/** Cutoff in Hz for a (possibly fractional) dial position, interpolated linearly in log-frequency; 0 for position 0. Does not allocate. */
+export function dialCutoffHz(position: number): number {
+  if (position === 0) return 0;
+  const low = position < 0;
+  const table = low ? LP_FREQS : HP_FREQS;
+  const open = low ? LP_OPEN_HZ : HP_OPEN_HZ;
   const p = Math.min(Math.abs(position), FILTER_POS_LIMIT);
   const lower = Math.floor(p);
   const frac = p - lower;
-  if (frac === 0) return { mode, hz: table[lower - 1]! };
+  if (frac === 0) return table[lower - 1]!;
   const from = lower === 0 ? open : table[lower - 1]!;
   const to = table[lower]!;
-  return { mode, hz: Math.exp(Math.log(from) + (Math.log(to) - Math.log(from)) * frac) };
+  return Math.exp(Math.log(from) + (Math.log(to) - Math.log(from)) * frac);
+}
+
+/** Mode and cutoff for a (possibly fractional) dial position. */
+export function dialFilter(position: number): DialFilter {
+  if (position === 0) return { mode: 'off', hz: 0 };
+  return { mode: position < 0 ? 'lp' : 'hp', hz: dialCutoffHz(position) };
 }
