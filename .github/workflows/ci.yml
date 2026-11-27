@@ -16,9 +16,26 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: xvfb-run -a npm run test:app
+      - run: cargo test
+        working-directory: native/helper
+      - run: rustup target add x86_64-pc-windows-msvc
+      - run: cargo check --target x86_64-pc-windows-msvc
+        working-directory: native/helper
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: test-results
           path: test-results
           if-no-files-found: ignore
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test
+        working-directory: native/helper
+      - run: cargo build --release
+        working-directory: native/helper
+      - uses: actions/upload-artifact@v4
+        with:
+          name: minidj-helper
+          path: native/helper/target/release/minidj-helper.exe
