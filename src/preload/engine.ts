@@ -1,9 +1,9 @@
 // Preload for the hidden engine window: the bridge between the main process and the engine host.
 import { contextBridge, ipcRenderer } from 'electron';
 import type { ProbeResult } from '../dsp/probe';
-import { DEFAULT_FEEL, type ActionEvent, type Feel } from '../shared/actions';
+import type { ActionEvent, Feel } from '../shared/actions';
 import type { EngineState } from '../shared/state';
-import { ENGINE_CONFIG_ARG, type EngineConfig } from '../engine/protocol';
+import { ENGINE_CONFIG_ARG, parseEngineConfig, type EngineConfig } from '../engine/protocol';
 
 export type EngineCommand =
   | { cmd: 'feel'; feel: Feel }
@@ -25,13 +25,7 @@ export type ExposedEngineBridge = EngineBridge & { config: EngineConfig };
 
 function readConfig(): EngineConfig {
   const arg = process.argv.find((a) => a.startsWith(ENGINE_CONFIG_ARG));
-  const fallback: EngineConfig = { inputMatch: '', feel: DEFAULT_FEEL };
-  if (!arg) return fallback;
-  try {
-    return { ...fallback, ...(JSON.parse(arg.slice(ENGINE_CONFIG_ARG.length)) as Partial<EngineConfig>) };
-  } catch {
-    return fallback;
-  }
+  return parseEngineConfig(arg?.slice(ENGINE_CONFIG_ARG.length));
 }
 
 const bridge: ExposedEngineBridge = {

@@ -23,3 +23,12 @@ test('the input can vanish and return', async () => {
   await h.engineCommand({ cmd: 'test:restoreInput' }); await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 5000 }).toBe('ok'); expect((await h.probe([1000], 0.5)).toneDb[0][0]).toBeGreaterThan(-22);
   await h.close();
 });
+test('an engine whose window stops responding is not reported as flowing', async () => {
+  const h = await launchApp({ fakeCapture: wav }); await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 10000 }).toBe('ok');
+  // Block the engine window's main thread for about five seconds, without waiting for it.
+  await h.engine.evaluate(() => { setTimeout(() => { const end = Date.now() + 5000; while (Date.now() < end); }, 0); });
+  await expect.poll(async () => (await h.engineState())!.audioFlowing, { timeout: 5000 }).toBe(false);
+  await expect.poll(async () => (await h.engineState())!.audioFlowing, { timeout: 10000 }).toBe(true);
+  await expect.poll(async () => (await h.engineState())!.input.status, { timeout: 5000 }).toBe('ok');
+  await h.close();
+});

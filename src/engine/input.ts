@@ -105,6 +105,21 @@ export class InputCapture {
     return this.current ? { ring: this.current.ring, inputRate: this.current.inputRate } : null;
   }
 
+  /**
+   * Call when the open input's ring has been handed to a fresh core: frames count as flowing again
+   * once it reports its reader running. Only the fresh core's states arrive from then on, and the
+   * ring is usually full already, so its first state may show the reader running at once.
+   */
+  reattached(): void {
+    this.resetFlow(true);
+  }
+
+  private resetFlow(sawIdle: boolean): void {
+    this.sawIdle = sawIdle;
+    this.flowing = false;
+    this.quietSince = null;
+  }
+
   /** Feeds the core's latest input state. */
   update(core: CoreInputState, now: number): void {
     if (!this.current) return;
@@ -137,6 +152,8 @@ export class InputCapture {
           this.again = false;
           await this.step();
         } while (this.again);
+      } catch (e) {
+        console.error('input: checking the devices failed', e);
       } finally {
         this.busy = false;
       }
@@ -188,28 +205,39 @@ export class InputCapture {
       this.report(`could not open "${label}"`, new Error('no audio track with a sample rate'));
       return;
     }
+    let toldCore = false;
+    let worker: Worker | null = null;
+    let input: OpenInput;
+    try {
+      const ring = createRing(inputRate);
+      this.o.toCore({ t: 'input', ring, inputRate });
+      toldCore = true;
+      const processor = new MediaStreamTrackProcessor({ track });
+      const w = this.o.createWorker();
+      worker = w;
+      const opened: OpenInput = { deviceId, label, track, worker: w, ring, inputRate };
+      input = opened;
+      const lost = (why: string) => {
+        if (this.current !== opened) return;
+        console.warn(`input: "${label}" ${why}`);
+        this.close();
+      };
+      track.addEventListener('ended', () => lost('ended'));
+      w.onmessage = (e: MessageEvent<WorkerReport>) => lost(e.data.t === 'error' ? `failed: ${e.data.message}` : 'stopped');
+      w.onerror = (e) => lost(`failed: ${e.message}`);
+      const start: WorkerStart = { readable: processor.readable, ring };
+      w.postMessage(start, [processor.readable]);
+    } catch (e) {
+      // Undo whatever was set up, in the same order as close().
+      if (toldCore) this.o.toCore({ t: 'input', ring: null, inputRate: 0 });
+      worker?.terminate();
+      for (const t of stream.getTracks()) t.stop();
+      this.report(`could not start "${label}"`, e);
+      return;
+    }
     this.lastError = '';
-
-    const ring = createRing(inputRate);
-    this.o.toCore({ t: 'input', ring, inputRate });
-    const processor = new MediaStreamTrackProcessor({ track });
-    const worker = this.o.createWorker();
-    const input: OpenInput = { deviceId, label, track, worker, ring, inputRate };
     this.current = input;
-    this.sawIdle = false;
-    this.flowing = false;
-    this.quietSince = null;
-
-    const lost = (why: string) => {
-      if (this.current !== input) return;
-      console.warn(`input: "${label}" ${why}`);
-      this.close();
-    };
-    track.addEventListener('ended', () => lost('ended'));
-    worker.onmessage = (e: MessageEvent<WorkerReport>) => lost(e.data.t === 'error' ? `failed: ${e.data.message}` : 'stopped');
-    worker.onerror = (e) => lost(`failed: ${e.message}`);
-    const start: WorkerStart = { readable: processor.readable, ring };
-    worker.postMessage(start, [processor.readable]);
+    this.resetFlow(false);
     this.o.onChange();
   }
 
@@ -220,8 +248,7 @@ export class InputCapture {
     this.current = null;
     cur.worker.terminate();
     cur.track.stop();
-    this.flowing = false;
-    this.quietSince = null;
+    this.resetFlow(false);
     this.o.onChange();
   }
 

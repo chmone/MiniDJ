@@ -34,6 +34,6 @@ void app.whenReady().then(async () => {
     (globalThis as Record<string, unknown>).BrowserWindow = BrowserWindow;
     (await import('./testBridge')).installTestBridge(bus);
   }
-  const engine = createEngineWindow({ inputMatch, feel: DEFAULT_FEEL });
+  const engine = createEngineWindow({ inputMatch, feel: DEFAULT_FEEL, testMode });
   bus.attachEngine(engine.webContents);
 });

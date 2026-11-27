@@ -19,7 +19,7 @@ const REBUILD_DELAY_MS = 250;
  * Runs the engine in this window: an audio context at 48 kHz whose worklet hosts the engine core,
  * fed by the input capture. Forwards actions and commands from the bridge and reports state to it.
  */
-export async function startEngine(bridge: EngineBridge, opts: { inputMatch: string; feel: Feel }): Promise<void> {
+export async function startEngine(bridge: EngineBridge, opts: { inputMatch: string; feel: Feel; testMode?: boolean }): Promise<void> {
   const ctx = new AudioContext({ sampleRate: ENGINE_SAMPLE_RATE, latencyHint: 'playback' });
   await ctx.audioWorklet.addModule(workletUrl);
 
@@ -82,7 +82,10 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
     n.connect(ctx.destination);
     node = n;
     const input = capture.attachment();
-    if (input) toCore({ t: 'input', ...input });
+    if (input) {
+      toCore({ t: 'input', ...input });
+      capture.reattached();
+    }
   };
 
   const resume = () => {
@@ -101,8 +104,8 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
       case 'releaseAll': toCore({ t: 'releaseAll' }); return;
       case 'probe': toCore({ t: 'probe', id: c.id, freqs: c.freqs, frames: c.frames }); return;
       case 'resume': resume(); return;
-      case 'test:dropInput': capture.drop(); return;
-      case 'test:restoreInput': capture.restore(); return;
+      case 'test:dropInput': if (opts.testMode) capture.drop(); return;
+      case 'test:restoreInput': if (opts.testMode) capture.restore(); return;
     }
   });
 
