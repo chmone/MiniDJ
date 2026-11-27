@@ -473,6 +473,8 @@ function withinText(w, what, limitS) {
 
 /** "Full level": the -12 dBFS tone, allowing for some loss on the way. */
 const FULL_DB = -20;
+/** A level is a number only when the recording worked; `null > FULL_DB` would be true in JavaScript. */
+const fullLevel = (v) => typeof v === 'number' && v > FULL_DB;
 
 /**
  * Fail-open means the tone comes back and stays back. After the first detection (`w`), a further
@@ -486,11 +488,11 @@ async function staysBack(ctx, t0, w, where, hz) {
   const confirm = await listen(ctx, where, hz);
   const confirmMs = confirm.endMs - t0;
   const half = (LISTEN_SECONDS * 1000) / 2;
-  const later = w.attempts.filter((a) => typeof a.startedMs === 'number' && a.startedMs + half >= w.ms && a[where] > FULL_DB);
+  const later = w.attempts.filter((a) => typeof a.startedMs === 'number' && a.startedMs + half >= w.ms && fullLevel(a[where]));
   const ends = later.map((a) => a.ms);
-  if (confirm.db !== null && confirm.db > FULL_DB) ends.push(confirmMs);
+  if (fullLevel(confirm.db)) ends.push(confirmMs);
   const firstFullMs = ends.length ? Math.min(...ends) : null;
-  const ok = confirm.db !== null && confirm.db > FULL_DB;
+  const ok = fullLevel(confirm.db);
   ctx.data.staysBack = { confirmDb: confirm.db, confirmMs, firstFullMs, fullDb: FULL_DB };
   const text = ok
     ? `; stays back: ${db(confirm.db)} in a later recording ending at ${confirmMs} ms; first full-level recording ended at ${firstFullMs} ms`
@@ -511,7 +513,7 @@ async function routeToCable(ctx, tone, limitS = 5) {
   // Routed means it has left Scream too, or a fail-open proof could pass without anything moving back.
   const w = await within(ctx, t0, limitS, onlyOn(ctx, 'cable', tone.hz));
   ctx.data.routedOnCable = { ms: w.ms, last: w.last };
-  if (!w.ok) throw new Precondition(`after routing, the tone was not heard on the cable only within ${limitS} s (${levels(w.last)})`);
+  if (!w.ok) throw new Precondition(`after routing, the tone was not on the cable alone within ${limitS} s (${levels(w.last)})`);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -813,7 +815,7 @@ const PROOFS = [
       const pass = r.code === 0 && after.ok && onCable;
       const detail =
         `before: Scream ${db(before.last.scream)}; route set exit ${r.code}; ` +
-        `${withinText(after, 'heard on the cable only', 3)} (${levels(after.last)}); ` +
+        `${withinText(after, 'on the cable alone', 3)} (${levels(after.last)}); ` +
         `sessions of T: ${sessions.map((x) => `${x.device}${x.active ? ' (active)' : ''}`).join('; ') || 'none'}`;
       return { pass, detail };
     },
@@ -912,7 +914,7 @@ const PROOFS = [
       const where = bSessions.map((x) => x.device).join('; ') || 'none listed';
       const detail =
         `B started with the cable off: ${withinText(w, 'heard on Scream', 3)} (${levels(w.last)})${back.text}; B's session: ${where}; ` +
-        `a late-started app follows its remembered route when the cable returns: ${follows.ok ? `yes (on the cable only after ${follows.ms} ms)` : `no (${levels(follows.last)})`}; ` +
+        `a late-started app follows its remembered route when the cable returns: ${follows.ok ? `yes (on the cable alone after ${follows.ms} ms)` : `no (${levels(follows.last)})`}; ` +
         `route clear exit ${clear.code}, a fresh tone ${clean.ok ? 'plays on Scream only' : `is not on Scream only (${levels(clean.last)}): a route was left behind`}`;
       // Required: B audible on Scream. The clean-up check counts too: a route left behind breaks later proofs.
       return { pass: w.ok && back.ok && clean.ok, detail };
