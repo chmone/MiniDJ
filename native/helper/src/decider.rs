@@ -79,7 +79,8 @@ impl Decider {
         if let Some(p) = self.down.get(&key) {
             return Decision { swallow: p.swallow, emit: None };
         }
-        let under_enter = self.enter_swallowed && key != KeyId::KpEnter;
+        let armed = self.config.switch_on && !self.num_lock_on;
+        let under_enter = self.enter_swallowed && key != KeyId::KpEnter && armed;
         let mods = if under_enter { mods | MOD_ENTER } else { mods };
         let pressed = if under_enter || self.applies(key, mods) {
             Pressed { swallow: true, emitted_mods: Some(mods) }
@@ -141,6 +142,18 @@ pub fn key_line(out: &KeyOut) -> String {
     assert_eq!(d.key(KeyId::KpEnter, true, 0), Decision { swallow: true, emit: out(KeyId::KpEnter, 0, true) });
     assert_eq!(d.key(k9, true, 0), Decision { swallow: true, emit: out(k9, MOD_ENTER, true) }); assert_eq!(d.key(k9, false, 0), Decision { swallow: true, emit: out(k9, MOD_ENTER, false) });
     assert_eq!(d.key(KeyId::KpEnter, false, 0), Decision { swallow: true, emit: out(KeyId::KpEnter, 0, false) }); assert!(!d.key(k9, true, 0).swallow);
+  }
+  #[test] fn enter_layer_ends_when_the_switch_turns_off() {
+    let mut d = Decider::new(false); d.set_config(cfg(&[("kp:enter", 0, true)])); let k9 = KeyId::Kp(9);
+    assert_eq!(d.key(KeyId::KpEnter, true, 0), Decision { swallow: true, emit: out(KeyId::KpEnter, 0, true) });
+    let mut off = cfg(&[("kp:enter", 0, true)]); off.switch_on = false; d.set_config(off);
+    assert_eq!(d.key(k9, true, 0), Decision { swallow: false, emit: None }); assert_eq!(d.key(k9, false, 0), Decision { swallow: false, emit: None });
+    assert_eq!(d.key(KeyId::KpEnter, false, 0), Decision { swallow: true, emit: out(KeyId::KpEnter, 0, false) });
+  }
+  #[test] fn enter_layer_ends_when_num_lock_comes_on() {
+    let mut d = Decider::new(false); d.set_config(cfg(&[("kp:enter", 0, true)])); let k9 = KeyId::Kp(9);
+    d.key(KeyId::KpEnter, true, 0); d.set_num_lock(true);
+    assert_eq!(d.key(k9, true, 0), Decision { swallow: false, emit: None });
   }
   #[test] fn config_and_lines_use_the_wire_format() { let c = parse_config(r#"{"switchOn":true,"entries":[{"k":"kp:8","m":1,"nl":false}]}"#).unwrap(); assert!(c.switch_on); assert_eq!(c.entries[0].mods, 1); assert!(parse_config("{").is_err()); assert!(parse_config(r#"{"switchOn":true,"entries":[{"k":"zz","m":0,"nl":true}]}"#).is_err()); assert_eq!(key_line(&KeyOut { key: K8, mods: 0, down: true }), r#"{"k":"kp:8","m":0,"d":true}"#); }
 }
