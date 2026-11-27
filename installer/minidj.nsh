@@ -18,7 +18,8 @@
 ; "Managing" the cable means switching it off and on, the sign-in check, and sending apps into it.
 ;
 ; The rule: MiniDJ may use the cable only when this installer said so. No yes on record, or anything
-; going wrong, means hands off. This installer is the only place that installs the cable, puts the
+; going wrong, means hands off; the uninstaller, too, touches the cable only when MiniDJ manages it.
+; This installer is the only place that installs the cable, puts the
 ; default devices back and asks for consent. Two empty marker files in $INSTDIR\resources\vbcable tell
 ; the app, and are made again (or deleted) on every install:
 ;   managed-by-minidj       the app may manage the cable; only when this install decided "managed"
@@ -95,26 +96,32 @@
 ; ---------------------------------------------------------------------------------------------------
 
 ; Step b, exit code 3: there is no cable. Installs it and sets $miniDJCable to "managed", or to "none"
-; if it is still missing afterwards (the user refused the Windows prompt, or the setup failed).
+; if it is still missing afterwards (the user refused the Windows prompt, or the setup failed); "none"
+; also clears CableInstalledByMiniDJ and ManageCable from the record.
 !macro MiniDJ_InstallCable
   ${IfNot} ${Silent}
     MessageBox MB_OK|MB_ICONINFORMATION|MB_TOPMOST|MB_SETFOREGROUND "MiniDJ uses the VB-CABLE audio driver by VB-Audio to bring Spotify in. VB-CABLE is donationware: www.vb-cable.com. Windows will now ask for permission to install it." /SD IDOK
   ${EndIf}
   !insertmacro MiniDJ_RunCableSetup "-i -h"
 
-  ; The cable's devices take a moment to appear: ask once a second, for up to 30 seconds.
-  StrCpy $miniDJTries 0
-  ${Do}
+  ${If} $miniDJShellResult == "ok"
+    ; The setup ran. The cable's devices take a moment to appear: ask once a second, for up to 30 seconds.
+    StrCpy $miniDJTries 0
+    ${Do}
+      !insertmacro MiniDJ_Helper $miniDJExit "audio cable status"
+      ${If} $miniDJExit == 0
+        ${ExitDo}
+      ${EndIf}
+      IntOp $miniDJTries $miniDJTries + 1
+      ${If} $miniDJTries >= 30
+        ${ExitDo}
+      ${EndIf}
+      Sleep 1000
+    ${Loop}
+  ${Else}
+    ; The setup did not start (the user refused the Windows prompt, or it could not be run): ask once.
     !insertmacro MiniDJ_Helper $miniDJExit "audio cable status"
-    ${If} $miniDJExit == 0
-      ${ExitDo}
-    ${EndIf}
-    IntOp $miniDJTries $miniDJTries + 1
-    ${If} $miniDJTries >= 30
-      ${ExitDo}
-    ${EndIf}
-    Sleep 1000
-  ${Loop}
+  ${EndIf}
 
   ${If} $miniDJExit == 0
     WriteRegDWORD HKCU "${MINIDJ_RECORD_KEY}" "CableInstalledByMiniDJ" 1
@@ -123,7 +130,12 @@
     StrCpy $miniDJManage 1
     StrCpy $miniDJCable "managed"
   ${Else}
-    ; Record nothing. Running Setup again is what installs the cable.
+    ; There is no cable: clear any earlier record that says MiniDJ installed or manages one, so that a
+    ; cable the user installs later is asked about. Running Setup again is what installs the cable.
+    DeleteRegValue HKCU "${MINIDJ_RECORD_KEY}" "CableInstalledByMiniDJ"
+    DeleteRegValue HKCU "${MINIDJ_RECORD_KEY}" "ManageCable"
+    StrCpy $miniDJInstalledBy ""
+    StrCpy $miniDJManage ""
     ${IfNot} ${Silent}
       MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST|MB_SETFOREGROUND "VB-CABLE was not installed. MiniDJ will still start, but Spotify will not play through it. To install the cable, run MiniDJ Setup again." /SD IDOK
     ${EndIf}
@@ -243,48 +255,78 @@
 ; ---------------------------------------------------------------------------------------------------
 
 !macro customUnInstall
-  Var /GLOBAL miniDJUnExit
+  Var /GLOBAL miniDJUnExit        ; exit code of "audio cable off", or "skipped" when it was not run
   Var /GLOBAL miniDJUnInstalledBy
   Var /GLOBAL miniDJUnManage
   Var /GLOBAL miniDJUnParams
   Var /GLOBAL miniDJUnOption
+  Var /GLOBAL miniDJUnSilent      ; 1 when started with /S
+  Var /GLOBAL miniDJUnUpgrade     ; 1 when run by a newer installer's upgrade
   Var /GLOBAL miniDJShellResult
   Var /GLOBAL miniDJShellValue
 
   ReadRegDWORD $miniDJUnInstalledBy HKCU "${MINIDJ_RECORD_KEY}" "CableInstalledByMiniDJ"
   ReadRegDWORD $miniDJUnManage HKCU "${MINIDJ_RECORD_KEY}" "ManageCable"
 
-  ; Switch the cable off if it is managed, or if there is no record; leave it alone if the user said so.
-  ${If} $miniDJUnInstalledBy != 1
-  ${AndIf} $miniDJUnManage == 0
-    DetailPrint "MiniDJ: the cable is left alone"
-  ${Else}
-    !insertmacro MiniDJ_Helper $miniDJUnExit "audio cable off"
-  ${EndIf}
-
-  !insertmacro MiniDJ_RemoveGuard
-
-  ; The one-click uninstaller always runs in silent mode once the user has confirmed, so ${Silent} cannot
-  ; tell; a silent uninstall is one started with /S, which is also how an upgrade runs the old uninstaller.
+  ; How was this uninstaller started? The one-click uninstaller always runs in silent mode once the user
+  ; has confirmed, so ${Silent} cannot tell: a silent uninstall is one started with /S. An upgrade runs
+  ; the old uninstaller with "/S /KEEP_APP_DATA ..." (uninstallOldVersion in electron-builder's
+  ; installUtil.nsh), always with /KEEP_APP_DATA, whereas --updated is left out when app data is deleted.
   ${GetParameters} $miniDJUnParams
+  StrCpy $miniDJUnSilent 0
   ClearErrors
   ${GetOptions} $miniDJUnParams "/S" $miniDJUnOption
-  ${If} ${Errors}
-    ; Not silent. The cable has already been switched off above if it was managed.
+  ${IfNot} ${Errors}
+    StrCpy $miniDJUnSilent 1
+  ${EndIf}
+  StrCpy $miniDJUnUpgrade 0
+  ClearErrors
+  ${GetOptions} $miniDJUnParams "/KEEP_APP_DATA" $miniDJUnOption
+  ${IfNot} ${Errors}
+    StrCpy $miniDJUnUpgrade 1
+  ${EndIf}
+
+  ; 1. Switch the cable off only when MiniDJ manages it: its own cable, a yes on record, or the marker
+  ;    the last install left (the app's files are still in place here). Otherwise run no cable command.
+  StrCpy $miniDJUnExit "skipped"
+  ${If} $miniDJUnInstalledBy == 1
+  ${OrIf} $miniDJUnManage == 1
+  ${OrIf} ${FileExists} "${MINIDJ_CABLE_DIR}\managed-by-minidj"
+    !insertmacro MiniDJ_Helper $miniDJUnExit "audio cable off"
+  ${Else}
+    DetailPrint "MiniDJ: the cable is not MiniDJ's to manage; it is left as it is"
+  ${EndIf}
+
+  ; 2. Remove the sign-in check and the shortcut, except in an upgrade: if replacing the old files fails,
+  ;    the old version is put back and still needs them. The new install's step d writes or removes them.
+  ${If} $miniDJUnUpgrade == 1
+    DetailPrint "MiniDJ: upgrade keeps the sign-in check and the shortcut for the new install to decide"
+  ${Else}
+    !insertmacro MiniDJ_RemoveGuard
+  ${EndIf}
+
+  ; 3. An ordinary uninstall tells the user what happened, offers to remove MiniDJ's own driver, and
+  ;    forgets the record. A silent one (an upgrade included) keeps the driver and the record.
+  ${If} $miniDJUnSilent == 0
+    ; The switch-off was tried and did not work (3 would mean there is no cable to switch).
+    ${If} $miniDJUnExit != "skipped"
+    ${AndIf} $miniDJUnExit != 0
+    ${AndIf} $miniDJUnExit != 3
+      MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST|MB_SETFOREGROUND "MiniDJ could not switch VB-CABLE off.$\r$\n$\r$\nIf Spotify has no sound after this, open Windows sound settings and switch off CABLE Input, or set Spotify's output to Default in the volume mixer."
+    ${EndIf}
     ${If} $miniDJUnInstalledBy == 1
       ; MiniDJ's own cable: offer to remove the driver, default No (removing it is harder to undo).
       ${If} ${Cmd} `MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION|MB_TOPMOST|MB_SETFOREGROUND "Remove the VB-CABLE audio driver as well?$\r$\n$\r$\nMiniDJ installed it. If you keep it, it stays switched off." IDYES`
         !insertmacro MiniDJ_RunCableSetup "-u -h"
       ${EndIf}
     ${ElseIf} $miniDJUnManage == 1
-      ; A cable that was there before MiniDJ, which the user let MiniDJ manage: it stays installed, and
-      ; is now switched off. Say how to get it back.
+    ${AndIf} $miniDJUnExit == 0
+      ; A cable that was there before MiniDJ, which the user let MiniDJ manage, and which is now switched
+      ; off: it stays installed. Say how to get it back.
       MessageBox MB_OK|MB_ICONINFORMATION|MB_TOPMOST|MB_SETFOREGROUND "VB-CABLE was on this PC before MiniDJ, so it stays installed. It is switched off now, so that Spotify keeps playing through your speakers.$\r$\n$\r$\nTo use VB-CABLE again, switch on CABLE Input and CABLE Output in Windows sound settings, and set Spotify's output back to Default in the volume mixer."
     ${EndIf}
-    ; Then forget the record.
     DeleteRegKey HKCU "${MINIDJ_RECORD_KEY}"
   ${Else}
-    ; Silent (or an upgrade): the driver and the record stay.
     DetailPrint "MiniDJ: silent uninstall keeps the driver and the record"
   ${EndIf}
 !macroend
