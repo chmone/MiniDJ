@@ -7,6 +7,7 @@ use super::stream::{self, BUFFER_HNS};
 use super::{HelperError, Result};
 use crate::dsp::{SampleFormat, Sine, TONE_DBFS};
 use serde_json::Value;
+use std::cell::Cell;
 use std::io::Write;
 use std::time::{Duration, Instant};
 use wasapi::{AudioClient, AudioRenderClient, DeviceEnumerator, Direction, StreamMode};
@@ -24,6 +25,8 @@ struct Player {
     layout: SampleFormat,
     channels: usize,
     rate: u32,
+    /// Whether this stream's session has been unmuted and set to full volume yet.
+    session_reset: Cell<bool>,
 }
 
 impl Player {
@@ -45,15 +48,11 @@ impl Player {
             layout,
             channels: usize::from(format.get_nchannels()),
             rate: format.get_samplespersec(),
+            session_reset: Cell::new(false),
         };
         player.feed(sine, buf)?;
         player.client.start_stream().map_err(text("IAudioClient::Start"))?;
-        // Windows remembers a session's mute and volume per program: never play muted or turned down.
-        // The started stream's session is listed by this process's id; this runs before the pid is printed.
-        if let Err(e) = sessions::unmute_full(std::process::id()) {
-            player.close();
-            return Err(format!("session volume: {}", e.message()));
-        }
+        player.reset_session();
         Ok(player)
     }
 
@@ -63,6 +62,15 @@ impl Player {
         buf.clear();
         sine.fill(buf, frames as usize, self.layout, self.channels, self.rate);
         self.render.write_to_device(buf, None).map_err(|e| format!("IAudioRenderClient::GetBuffer: {e}"))
+    }
+
+    /// Windows remembers a session's mute and volume per program, so a tone could start muted or turned
+    /// down. Best effort: unmutes this process's sessions and sets them to full volume, until that has
+    /// worked once for this stream. A session not listed yet, or a failed call, is tried again later.
+    fn reset_session(&self) {
+        if !self.session_reset.get() {
+            self.session_reset.set(sessions::unmute_full(std::process::id()).is_ok());
+        }
     }
 
     fn close(self) { let _ = self.client.stop_stream(); }
@@ -110,6 +118,7 @@ pub fn run(hz: f32, seconds: f32) -> Result<Value> {
         let mut healthy = current.feed(&mut sine, &mut buf).is_ok();
         if healthy && now.duration_since(checked) >= CHECK {
             checked = now;
+            current.reset_session();
             healthy = default_id(&en).as_deref() == Some(current.id.as_str());
         }
         if !healthy {
