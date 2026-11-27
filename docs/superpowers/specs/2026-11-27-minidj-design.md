@@ -1,177 +1,241 @@
 # MiniDJ design
 
-Date: 2026-11-27. Status: awaiting approval.
+Date: 2026-11-27. Status: revised after the owner's feedback, awaiting approval.
 
 ## 1. What it is and why
 
-MiniDJ is a small Windows app that turns the numpad into a two-deck DJ rig. It
-floats in a corner of the screen, keeps working while a game or another app has
-focus, and can broadcast the mix to other people through a link.
+MiniDJ is a small Windows app that puts a mixer on the numpad. It floats in a
+corner of the screen and keeps working while a game or another app has focus.
+It does three things:
 
-It is the product version of the Voicemeeter Corner HUD in
-`chmone/Voicemeeter-VirtualDJ-HUD`. That HUD is a remote control: VirtualDJ
-plays the tracks, Voicemeeter and ELKA shape the sound, and a Python install
-runs the overlay. Setting it up means installing and configuring five other
-programs. MiniDJ has to do the same job with one download and no setup, so it
-makes the sound itself.
+1. It takes the sound of Spotify, or any other app pointed at it, and lets the
+   user EQ, filter and fade it before it reaches the speakers.
+2. It has two decks for the user's own audio files, for real two-deck mixing.
+3. It streams the result to friends through a link.
 
-The owner wants other people to be able to download it and use it straight
-away, and has invited extra capability beyond what the HUD does today.
+It replaces the Voicemeeter Corner HUD in `chmone/Voicemeeter-VirtualDJ-HUD`.
+That HUD is a remote control: Voicemeeter and ELKA shape Spotify's sound,
+VirtualDJ plays decks, and a Python install runs the overlay. Setting it up
+means installing and configuring five other programs. MiniDJ does the same job
+from one installer with nothing to configure.
+
+The owner mixes Spotify most of the time, "similar to how the current app
+works", and wants friends to be able to install MiniDJ and use it straight
+away. It is a hobby app for the owner and friends, not a commercial product.
+The owner has invited extra capability beyond what the HUD does today.
 
 ## 2. Goals, non-goals, anti-goals
 
-**Goals for the first build**
+**Goals**
 
-1. One installer, no admin rights, no other software. Sound within seconds of
-   first launch, with nothing to configure.
-2. Two decks that play the user's own audio files, with the HUD's mixing
-   controls: three-band EQ, filter, volume, play, cue, stop, loops, sync, bass
+1. One installer. It may ask for admin rights once. After it finishes, Spotify
+   plays through MiniDJ with nothing else to set up.
+2. Music mode: the current HUD's Spotify controls on the numpad. Three-band
+   EQ, filter, volume, mute, clutch, fades, bass drop, speaker and headphone
+   switching.
+3. DJ mode: two decks that play the user's own files, with the HUD's DJ
+   controls. Three-band EQ, filter, volume, play, cue, stop, loops, sync, bass
    swap, resets.
-3. The HUD's numpad layout, working globally: Num Lock off arms the keypad,
-   Num Lock on gives the keyboard back.
-4. The corner HUD: always on top, compact and large views, drag, opacity,
+4. The HUD's numpad behaviour, working over any app: Num Lock off arms the
+   keypad, Num Lock on gives the keyboard back.
+5. The corner HUD: always on top, compact and large views, drag, opacity,
    monitor and corner choice, tray icon, keybind guide.
-5. A track library: add folders, automatic BPM, key and loudness analysis,
-   search, a queue, loading tracks from the numpad.
-6. Go live: one button makes a link. Anyone who opens it sees a page with a
-   play button and a volume slider and hears the mix in high quality.
-7. Recording a set to a file.
+6. Go Live: one button makes a link. Anyone who opens it sees a page with a
+   play button and a volume slider and hears the mix in high quality. Neither
+   side learns the other's IP address.
+7. Recording the mix to a file.
 8. A build pipeline that produces the Windows installer and updates installed
    copies.
 
-**Non-goals for the first build**
+**Non-goals**
 
-- Loading Spotify, Apple Music, Tidal or YouTube tracks into decks. Those
-  services only open DJ access to partner apps.
-- Changing how another app sounds on the user's own speakers (what Voicemeeter
-  does for Spotify today). That needs a virtual audio device, which means a
-  driver install and admin rights.
+- Loading Spotify, Apple Music, Tidal or YouTube tracks into the decks. Those
+  services only open DJ access to partner apps. Spotify comes in as live sound
+  instead, so it can be shaped and faded but not cued, looped or beat-synced.
 - Mac and Linux builds. The code stays portable and the tests run on Linux,
   but only Windows is packaged and supported.
-- More than two decks, video, turntable or MIDI controller support, accounts,
-  a public directory of streams.
-- A code-signed installer. Windows will show its "unrecognized app" prompt
-  until a certificate is bought.
+- More than two decks, video, turntables, hosting VST plug-ins, accounts, a
+  public directory of streams.
+- Game sound or a microphone in the stream. Both are later add-ons.
+- A fixed link that never changes. That is a later add-on.
+- Listening on a phone with the screen locked or the browser in the
+  background. The owner described listening "with the page open".
+- Feeding the owner's Music History project, which the HUD does from
+  VirtualDJ's library today. That is a later add-on; the library keeps play
+  counts and cue points so it can be added without rework.
+- A code-signed installer. Windows will show its "unrecognized app" prompt.
 
 **Anti-goals: these make it a failure even if it works**
 
-- Needing any other app, driver or account before it plays.
-- Asking setup questions before the first sound.
-- Touching any key while Num Lock is on. The keyboard must be completely
-  normal when the keypad is not armed.
-- The stream getting quieter when the DJ turns their own speakers down.
+- Needing a second download or manual configuration before Spotify plays
+  through it.
+- Changing the user's default speakers or microphone without being asked.
+- Leaving Spotify silent after MiniDJ is closed or uninstalled.
+- Clicks or dropouts in music that has been playing for hours.
+- Touching any key while the keypad is not armed.
 - Music stopping because the HUD window was hidden, closed or redrawn.
+- A listener being able to see the DJ's IP address, or MiniDJ showing or
+  keeping a listener's.
 
 ## 3. Constraints
 
 - **No Windows machine in the build environment.** Development and automated
   tests run on Linux. Windows builds and Windows-only tests run in GitHub
-  Actions. The first run on a real PC, with real keys, games and networks, is
-  the owner's.
-- **A link needs something on the internet.** Listeners open a web page, and
-  their browser has to find the DJ's PC. That takes a hosted page and one
-  small hosted service. Deploying them uses the owner's hosting account and
-  needs their go-ahead.
-- **Streaming can be tested in the build environment.** A probe on 2026-11-27
-  sent stereo Opus at 256 kbps between two browser peers there and measured
-  both channels arriving separately.
-- **Direct streaming exposes IP addresses** between the DJ and each listener,
-  as any peer-to-peer connection does.
-- **Decoded tracks sit in memory.** A five-minute track is roughly 60 to
-  115 MB while loaded.
+  Actions on a Windows runner. The first run on a real PC, with real keys,
+  games, Spotify and networks, is the owner's.
+- **Windows gives no supported way to process one app's sound without a
+  virtual audio device.** A device needs a signed driver. See section 4.
+- **Per-app output routing is done through an undocumented Windows
+  interface**, the same one the Volume mixer page in Windows Settings uses.
+  Other tools rely on it, but Microsoft could change it.
+- **Cloudflare offers quick tunnels for testing, with no uptime promise.** The
+  address is new each time a tunnel starts. A tunnel carries at most 200
+  requests at once and does not pass server-sent events.
+- **The build environment cannot reach vb-audio.com or Cloudflare's network.**
+  The driver package is fetched by GitHub Actions, and the real tunnel is
+  tested there.
+- **Checked in the build environment on 2026-11-27:** a browser there encoded
+  stereo Opus at 256 kbps, decoded it again, and both channels came back
+  separate and intact. So the streaming path can be tested before hand-over.
+- Decoded deck tracks sit in memory: roughly 60 to 115 MB per five-minute
+  track.
 - The repository is public, so installers can be downloaded from GitHub
   Releases without an account.
 
 ## 4. Approaches considered
 
-**How the app is built**
+### How the app is built
 
 | Approach | For | Against |
 | --- | --- | --- |
-| **Electron, with the audio engine and streaming on browser technology (chosen)** | The engine tested on Linux is the same engine that runs on Windows. Streaming to browsers uses the technology browsers already speak. The real app can be driven end to end in automated tests. Fastest to extend. | Roughly 100 MB installer and more memory than a native app. The global keyboard hook still needs a small Windows-specific piece. |
-| Native app with a Rust audio engine (Tauri) | Roughly 10 MB installer, lightest next to a game. | About twice the work. Its Windows audio and streaming paths cannot be exercised before reaching a real PC, so the first run is riskier. |
+| **Electron, with the audio engine and streaming on browser technology (chosen)** | The engine tested on Linux is the same engine that runs on Windows. The real app can be driven end to end in automated tests. Fastest to extend. | Roughly 120 MB installer and more memory than a native app. Windows-only pieces (keyboard hook, routing) still need separate proof. |
+| Native app with a Rust audio engine | Small download, lightest next to a game. | About twice the work, and none of its Windows audio code can be exercised before a real PC. |
 | Package the existing Python HUD with its own audio engine | Reuses the HUD code. | Python is a poor fit for glitch-free real-time audio, and packaged Python apps are often flagged by antivirus. |
-| A website only | Nothing to install. | A browser cannot catch the numpad while a game has focus and cannot float over other windows, which is the whole idea. |
+| A website only | Nothing to install. | A browser cannot catch the numpad while a game has focus, float over other windows, or receive another app's sound. |
 
-Electron was chosen by Claude because the owner left the how open, and because
-the main risk in this project is a first run that does not work.
+Electron was chosen by Claude because the owner left the how open and the main
+risk is a first run that does not work.
 
-**How the link carries audio**
+### How Spotify's sound gets in
 
 | Approach | For | Against |
 | --- | --- | --- |
-| **Direct from the DJ's PC to each listener (chosen)** | No server carries audio, so nothing to pay for. About a second of delay. | Each listener uses the DJ's upload, which limits a stream to roughly 25 listeners on home internet. A minority of listeners on strict networks cannot connect. Shows IP addresses to each other. |
-| Through a relay the owner runs | Hundreds of listeners, works on every network, hides IP addresses. | Bandwidth cost grows with every listener of every MiniDJ user. |
+| **Bundle VB-CABLE and route Spotify to it (chosen)** | A signed, widely used virtual cable from the makers of Voicemeeter. About 1 MB. Its licence permits shipping the unmodified package inside another app's installer, including silently, provided users can see it is a VB-Audio product and where to donate. MiniDJ reads the cable as an ordinary recording device, so no custom audio-capture code is needed. | A third-party driver. Windows shows its own "install this device software?" prompt naming VB-Audio. The devices are called "CABLE Input" and "CABLE Output". The licence page could not be opened from the build environment and must be re-read before release. |
+| Write and sign our own driver | Fully ours, any name. | Needs an extended-validation certificate and a Microsoft hardware account, which cost several hundred dollars a year. |
+| Bundle the open-source Virtual Audio Driver | MIT licensed. | Its page says it is a beta that needs Windows test-signing mode, which anti-cheat systems generally reject. |
+| Capture Spotify directly and mute its own output, with no driver | No driver and no admin prompt. | Unproven. Windows may silence the capture when the app is muted, and this cannot be checked without a Windows machine. |
+| Process everything on the speakers system-wide | No per-app routing. | Game and voice-chat sound would be EQ'd and filtered too. |
 
-Direct was chosen by Claude. The design keeps a place for a relay (section 12).
+VB-CABLE was chosen by Claude. The driverless route is tested on a Windows
+runner during the build (section 11). If it works it can replace the driver in
+a later version.
 
-## 5. What the DJ sees and does
+### How the link carries audio
 
-### First run
+| Approach | For | Against |
+| --- | --- | --- |
+| **A web server inside MiniDJ, reached through a Cloudflare quick tunnel (chosen)** | This is the model the owner uses today. No account and no hosting. Listeners talk to Cloudflare and never reach the DJ's PC, so they cannot see the DJ's IP address. Each person who installs MiniDJ gets their own tunnel, so the owner runs nothing for friends. | A new address every time. No uptime promise. Adds a 55 MB helper program to the install. Cloudflare passes each listener's address to the DJ's PC inside the request, so MiniDJ has to discard it. |
+| A relay the owner hosts | A fixed address. Hides IP addresses. | The owner runs and pays for one service that carries every user's audio. |
+| Direct connections between the DJ's PC and each listener | Lowest delay, nothing in the middle. | Each side can see the other's IP address, which the owner ruled out. |
 
-1. The user runs `MiniDJ-Setup.exe`. It installs for the current user without
-   an admin prompt and starts the app.
-2. The HUD appears at the bottom right of the primary monitor in the large
-   view. Two built-in demo tracks are already loaded, one per deck, and the
-   keybind guide is open beside it.
-3. Sound goes to the Windows default output device. Clicking play on a deck, or
-   turning Num Lock off and pressing the play key, starts music.
-4. In the background the app scans the user's Music folder and analyses what it
-   finds. Tracks appear in the library as they finish.
-5. A stream link already exists and is shown in the Go Live panel.
+The quick tunnel was chosen by the owner, and Claude found nothing better for
+an app at this scale. The audio does not depend on Cloudflare specifically:
+the same server works behind any tunnel or on the local network.
 
-The demo tracks are generated by the app itself (short loops at known tempos),
-so there is no licensing question and the app is never silent on first run.
+## 5. What the user sees and does
 
-### The HUD
+### Install and first run
 
-The look carries over from the current HUD: dark navy panel, blue for Deck 1,
-orange for Deck 2, green for active states, Segoe UI, rounded corners. Colours
-and sizes are in `overlay.py` in the HUD repository.
+1. The user runs `MiniDJ-Setup.exe`. The app installs for the current user.
+2. The installer says it will add the VB-CABLE audio driver by VB-Audio, with
+   a link to vb-cable.com. Windows asks for admin rights once and shows its
+   own driver prompt. If the cable is already installed, this step is skipped.
+3. If installing the cable changed the default speakers or microphone, the
+   installer puts them back.
+4. MiniDJ starts. The HUD appears at the bottom right of the primary monitor
+   in Music mode, with the keybind guide beside it.
+5. When Spotify is running, MiniDJ points Spotify's output at the cable. The
+   music keeps playing, now through MiniDJ, and the HUD's meter moves.
+6. Turning Num Lock off arms the keypad.
 
-Compact view:
+If the user declines the admin prompt, MiniDJ still installs. Music mode then
+shows a button that installs the cable, and explains why it is needed.
+
+If MiniDJ cannot point Spotify at the cable by itself, it opens the Windows
+Volume mixer page and shows which box to change.
+
+### Music mode
+
+Music mode controls one channel: the sound arriving from Spotify. Behaviour
+and numbers come from the current HUD's Music mode (`overlay.py`).
+
+| Key, Num Lock off | Action |
+| --- | --- |
+| `8` / `9` | High EQ down / up 1.92 dB |
+| `5` / `6` | Mid EQ down / up 1.92 dB |
+| `2` / `3` | Low EQ down / up 1.92 dB |
+| `0` / `.` | Filter darker / brighter |
+| `Enter` | Turn the filter on or off |
+| `1` / `4` | Volume down / up 2 dB |
+| `7` | Mute |
+| `+` | Clutch |
+| `-` | Bass reset |
+| `/` and `*` | Unassigned |
+| `F5` / `F6` | Switch to speakers / headphones |
+
+Every key can be reassigned to any Music action. The other actions, unassigned
+by default as in the HUD, are: fade up or down 2 dB, clutch fade, bass drop
+and boost, bass cut and boost, and normalize.
+
+- **EQ.** Each band runs from −12 to +12 dB.
+- **Filter.** One dial with 25 positions. The centre is off. Left of centre is
+  a low-pass that closes from 16 kHz to 250 Hz in twelve steps. Right of
+  centre is a high-pass that opens from 35 Hz to 2.6 kHz in twelve steps. The
+  cutoff tables are in `overlay.py`. Turning the filter off keeps the
+  position, shown dimmed.
+- **Volume.** −60 to +12 dB.
+- **Clutch.** Fades to −30 dB in 0.3 seconds. Pressing again returns to the
+  earlier level in 0.4 seconds.
+- **Speakers and headphones.** Two output devices chosen in settings. The
+  switch changes which of them Windows plays everything on, so games and
+  voice chat move with the music, as the HUD's switch does today. MiniDJ's own
+  output follows. A setting limits the switch to MiniDJ's sound alone, and
+  that is also the fallback if Windows refuses the change.
+- **Which apps.** Spotify by default. Settings lists the apps currently making
+  sound, and any of them can be sent through MiniDJ. Everything else, games
+  and voice chat included, stays on its normal path with no added delay.
+- **Macro keys.** A setting, off by default, also accepts Ctrl with a keypad
+  key as that key, whatever Num Lock says, and lets Ctrl+Home and F13 to F24
+  be assigned. This is how the owner's keyboard macros drive the current HUD.
+
+Music mode, large view:
 
 ```
-┌───────────────────────────────────────────────┐
-│ MINIDJ   ● LIVE 3        KEYPAD ARMED      ↗  │
-├───────────────────────┬───────────────────────┤
-│▌DECK 1         124.0  │ DECK 2         126.0  │
-│ Track title - Artist  │ Track title - Artist  │
-│ ▁▃▅▇▅▃▁▃▅▇▅▃   -2:31  │ ▁▃▅▇▅▃▁▃▅▇▅▃   -4:02  │
-│ HIGH ━━━━━╋━━━━ 100%  │ HIGH ━━━━━╋━━━━ 100%  │
-│ MID  ━━━━━╋━━━━ 100%  │ MID  ━━━━━╋━━━━ 100%  │
-│ LOW  ━━━╋━━━━━━  70%  │ LOW  ━━━━━╋━━━━ 100%  │
-│ FILT ━━━━━╋━━━━  OFF  │ FILT ━━╋━━━━━ LP 35%  │
-│ VOL  ━━━━━━━━━━ 100%  │ VOL  ━━━━━━━     70%  │
-├───────────────────────┴───────────────────────┤
-│ / *  SELECT DECK   ·   NUM ENTER  FILTER      │
-└───────────────────────────────────────────────┘
+┌──────────────────────────────────────────────┐
+│ ● MINIDJ · MUSIC        KEYPAD ARMED      ↙  │
+├──────────────────────────────────────────────┤
+│ SPOTIFY                              +0.0 dB │
+│ PLAYING     ▇▇▇▇▇▇▇▇▇▇▇▇▇▇▁▁▁▁▁▁             │
+├──────────────────────────────────────────────┤
+│ HIGH   ━━━━━━━━━╋━━━━━━━━━             +0.0  │
+│ MID    ━━━━━━━━━╋━━━━━━━━━             +0.0  │
+│ LOW    ━━━━━━╋━━━━━━━━━━━━             -3.8  │
+├──────────────────────────────────────────────┤
+│ FILT   ━━━━━━━━━╋━━━━━━━━━           CENTER  │
+├──────────────────────────────────────────────┤
+│ SPEAKERS      ● LIVE 3      ○ REC            │
+└──────────────────────────────────────────────┘
 ```
 
-Large view adds, per deck, a scrolling waveform with beat marks, loop and sync
-indicators and clickable transport buttons. Below the decks it adds a master
-level meter, the track list (queue and library), the Go Live and Record
-buttons, and the key hints.
+The compact view shows only the EQ and filter rows, as the HUD does today.
+When no sound is arriving from Spotify, the HUD says so and offers to fix the
+routing.
 
-Behaviour carried over from the HUD:
+### DJ mode
 
-- The window has no frame, stays on top and never takes focus from the game.
-  Dragging moves it. The diagonal button in the top right switches compact and
-  large. Its position, view, monitor, corner and opacity are remembered.
-- Right-click opens settings. The tray icon shows or hides the HUD and offers
-  Go Live, copy link, settings and quit.
-- Hiding the HUD does not stop the music or the stream. Quit does.
-- The selected deck is highlighted. Values on screen are the real values, not
-  estimates, because MiniDJ owns the mixer.
-- The footer says when Num Lock is on and the keypad is therefore not armed.
-- The keybind guide is a separate small window next to the HUD that can be
-  dismissed and reopened.
-
-### Controls
-
-Every control is a named action. Keys, mouse clicks, the tray and tests all
-send the same actions. All bindings can be changed in settings. Step sizes are
-settings too.
+DJ mode controls two decks that play audio files. The Spotify channel keeps
+playing at its own settings underneath, so a set can move between Spotify and
+the decks.
 
 **Keypad, Num Lock off.** Same layout as the HUD's DJ mode.
 
@@ -207,83 +271,138 @@ one hand.
 | `Enter+/` / `Enter+*` | Load the highlighted track into Deck 1 / Deck 2 |
 | `Enter+.` | Load the next queued track into the selected deck |
 
-Tapping Enter alone still toggles the filter. The toggle happens when Enter is
-released, and only if no other keypad key was pressed while it was down and it
-was held for under half a second. Moving the highlight shows the track list
-for a few seconds if it is hidden.
+In DJ mode, tapping Enter alone still toggles the filter. The toggle happens
+when Enter is released, and only if no other keypad key was pressed while it
+was down and it was held for under half a second. Moving the highlight shows
+the track list for a few seconds if it is hidden.
 
-Ctrl and Alt were not used for this layer for two reasons. Games have players
-holding Ctrl or Alt, which would turn an EQ nudge into a stop or a reset. And
-the owner's macro keys already send Ctrl + keypad chords to the current HUD. A
-setting offers Ctrl + keypad as an alternative.
+Ctrl and Alt were not used for this layer because games have players holding
+them, which would turn an EQ nudge into a stop or a reset. A setting offers
+Ctrl with a keypad key as an alternative.
 
 **Top row with Alt, only while a MiniDJ window has focus.** The HUD's existing
 shortcuts: `Alt+1` to `Alt+6` for play, cue, stop, loop, halve, double;
-`Alt+Q` sync; `Alt+W` EQ minimum; `Alt+7` bass swap; `Alt+8` reset both. They
-are not captured globally by default, because games and other apps use Alt
-with number keys. A setting makes them global.
+`Alt+Q` sync; `Alt+W` EQ minimum; `Alt+7` bass swap; `Alt+8` reset both. A
+setting makes them work over other apps.
 
-**Other rules**
+DJ mode, compact view:
 
+```
+┌───────────────────────────────────────────────┐
+│ MINIDJ · DJ   ● LIVE 3    KEYPAD ARMED     ↗  │
+├───────────────────────┬───────────────────────┤
+│▌DECK 1         124.0  │ DECK 2         126.0  │
+│ Track title - Artist  │ Track title - Artist  │
+│ ▁▃▅▇▅▃▁▃▅▇▅▃   -2:31  │ ▁▃▅▇▅▃▁▃▅▇▅▃   -4:02  │
+│ HIGH ━━━━━╋━━━━ 100%  │ HIGH ━━━━━╋━━━━ 100%  │
+│ MID  ━━━━━╋━━━━ 100%  │ MID  ━━━━━╋━━━━ 100%  │
+│ LOW  ━━━╋━━━━━━  70%  │ LOW  ━━━━━╋━━━━ 100%  │
+│ FILT ━━━━━╋━━━━  OFF  │ FILT ━━╋━━━━━ LP 35%  │
+│ VOL  ━━━━━━━━━━ 100%  │ VOL  ━━━━━━━     70%  │
+├───────────────────────┴───────────────────────┤
+│ / *  SELECT DECK   ·   NUM ENTER  FILTER      │
+└───────────────────────────────────────────────┘
+```
+
+The large view adds, per deck, a scrolling waveform with beat marks, loop and
+sync indicators and clickable transport buttons. Below the decks it adds the
+track list, a small Spotify strip, and the key hints.
+
+### Rules for keys in both modes
+
+- The mode is switched from the HUD, the tray, or a key the user assigns. The
+  keypad follows the mode.
 - MiniDJ's keypad has its own on/off switch, on the HUD and in the tray, on by
-  default. The keypad is armed only when that switch is on and Num Lock is off.
-  Otherwise MiniDJ captures nothing.
-- While armed, MiniDJ swallows only the key combinations it has bindings for,
-  so they do not also reach the game. Everything else passes through
-  untouched, including Ctrl, Shift or Windows held with a keypad key.
+  default. The keypad is armed only when that switch is on and Num Lock is
+  off. Otherwise MiniDJ captures nothing, apart from the macro keys if that
+  setting is on.
+- While armed, MiniDJ swallows only the key combinations it has assignments
+  for, so they do not also reach the game. Everything else passes through
+  untouched.
 - A key press and its release always go to the same place, and a held key
   never starts repeating into another app.
-- F13 to F24 can be bound, for macro keyboards.
-- A second preset for keyboards without a numpad uses a toggle hotkey to arm
-  and Ctrl+Alt letter chords. Its exact layout is left to the builder.
+- Every assignment and every step size can be changed in settings.
+- A preset for keyboards without a numpad uses a toggle hotkey to arm and
+  Ctrl+Alt letter chords. Its exact layout is left to the builder.
 
-**Running next to the current Corner HUD.** The owner may keep the HUD for
-Spotify. Both apps arm on Num Lock off, so MiniDJ must be first in line for
-keys while its keypad is on, and out of the way when it is off. Windows calls
-the most recently installed keyboard hook first, so MiniDJ re-installs its
-hook each time its keypad is switched on. With the keypad on, MiniDJ's keys
-win and the HUD's Ctrl + keypad chords still reach the HUD. With it off, the
-HUD behaves as if MiniDJ were not running. MiniDJ shows a one-time note when
-it finds the Corner HUD running.
+### The HUD window
 
-### Library and loading
+The look carries over from the current HUD: dark navy panel, blue for Deck 1,
+orange for Deck 2, green for active states, Segoe UI, rounded corners. Colours
+and sizes are in `overlay.py`.
+
+- The window has no frame, stays on top and never takes focus from the game.
+  Dragging moves it. The diagonal button in the top right switches compact and
+  large. Its position, view, monitor, corner and opacity are remembered.
+- Right-click opens settings. The tray icon shows or hides the HUD and offers
+  the mode switch, Go Live, copy link, settings and quit.
+- Hiding the HUD does not stop the music or the stream.
+- Values on screen are the real values, because MiniDJ owns the mixer.
+- The keybind guide is a separate small window next to the HUD that can be
+  dismissed and reopened. It shows the current mode's keys.
+
+### Coming from the Corner HUD
+
+On first run, if the Corner HUD's settings file exists, MiniDJ copies the key
+assignments, macro-key settings, view, opacity, corner and monitor from it.
+MiniDJ and the Corner HUD both grab the keypad, so they should not have their
+keypads armed at the same time. MiniDJ says so once if it finds the HUD
+running.
+
+Voicemeeter can stay installed. MiniDJ does not use it. If a Voicemeeter
+input is still the Windows default playback device, MiniDJ's sound goes
+through Voicemeeter like any other app's. Spotify is moved from its old
+Voicemeeter input to the cable. To retire Voicemeeter, the owner makes the
+real speakers the Windows default.
+
+### Library and loading (DJ mode)
 
 - Add music by dropping files or folders on the HUD, or with "Add folder" in
-  the library window. Dropping a file on a deck's half of the HUD loads it into
-  that deck.
+  the library window. Dropping a file on a deck's half of the HUD loads it
+  into that deck.
 - Formats: MP3, AAC and M4A, FLAC, WAV, Ogg Vorbis and Opus. Copy-protected
   files are not supported.
 - Each track is analysed once in the background: tempo and beat positions,
   musical key, loudness, and a waveform. Results are cached.
-- The library window is a normal window with a search box and sortable columns
-  (title, artist, BPM, key, length). Double-click loads into the selected deck.
-- The queue is the "up next" list. Tracks can be queued from the library, and
-  a setting loads the next queued track into a deck when its track ends.
-- Tracks longer than 20 minutes are refused with a clear message in the first
-  build. (Claude's call, to bound memory.)
+- The library window is a normal window with a search box and sortable
+  columns. Double-click loads into the selected deck.
+- The queue is the "up next" list. A setting loads the next queued track into
+  a deck when its track ends.
+- Two built-in demo tracks, generated by the app itself, are loaded the first
+  time DJ mode is opened, so the decks are never empty.
+- Tracks longer than 20 minutes are refused with a clear message.
 
 ### Going live
 
-- **Go Live** connects to the MiniDJ live service, shows the link and copies it
-  to the clipboard. The HUD shows a LIVE mark and the listener count.
-- The link is the address of the listener page plus a room code. It is the
-  same every time for a given install, so it can be shared once. Settings can
-  replace it with a new one.
-- The stream carries the mix after the limiter, at its own level. The DJ's
-  local volume does not affect it.
+- **Go Live** starts the tunnel, shows the link and copies it to the
+  clipboard. This takes a few seconds. The HUD shows a LIVE mark and the
+  listener count.
+- The link is a new `trycloudflare.com` address each time.
+- The stream carries the mix: the Spotify channel and the decks after their
+  controls, then a limiter. Windows' volume and the choice of speakers or
+  headphones do not affect it.
 - Default quality is Opus at 256 kbps stereo, 48 kHz. Settings offer 128, 192,
   256, 320 and 510.
 - The listener cap defaults to 25 and can be changed. The Go Live panel shows
   the upload a full room would use.
-- An optional DJ name and the current track title are shown to listeners.
-- If the live service cannot be reached, Go Live offers a local-network link
-  that works for anyone on the same network.
-- **Stop** ends the stream. Listeners see that the stream has ended.
+- A setting also shares the page on the local network.
+- If the tunnel cannot start, MiniDJ says why and offers the local-network
+  link.
+- **Stop** ends the stream and closes the tunnel.
 
 ### Recording
 
 **Record** writes the same mix the stream carries to a WAV file in
-`Music\MiniDJ\Recordings`, with a text file listing which track started when.
+`Music\MiniDJ\Recordings`.
+
+### Closing and removing
+
+- MiniDJ starts with Windows by default and sits in the tray, because apps
+  routed to the cable are silent unless MiniDJ is running. The setting can be
+  turned off.
+- Quitting MiniDJ returns the routed apps to their normal output.
+- Uninstalling returns every routed app to normal, and removes the cable only
+  if MiniDJ installed it and the user agrees.
 
 ## 6. What the listener sees and does
 
@@ -294,69 +413,96 @@ it finds the Corner HUD running.
             (  ▶  PLAY  )
 
       Volume  ───────●─────
-      Now playing: Title - Artist
       ▁▃▅▇▅▃▁▃▅  level
 ```
 
 - Opening the link shows the page at once. Nothing plays until they press
   play, which browsers require anyway.
-- Play connects to the DJ and starts audio. The volume slider is theirs and is
-  remembered in that browser.
-- If the DJ is not live yet, the page says so and starts on its own when they
-  go live, as long as the listener has pressed play and kept the page open.
-- If the connection drops, the page reconnects by itself.
-- If the room is full or the listener's network blocks the connection, the page
-  says which.
+- Play starts the audio after about a second. The volume slider is theirs and
+  is remembered in that browser.
+- If the connection drops, the page reconnects by itself. If the stream has
+  ended, it says so.
+- If the room is full, the page says so.
 - It works in current Chrome, Edge, Firefox and Safari, on desktop and phone.
-  Listening needs the page to stay open.
+  Listening needs the page to stay open and in front. On a phone the page
+  keeps the screen awake while it plays. Playback with the screen locked is
+  not promised.
+- The page loads nothing from anywhere except the DJ's link.
 
 ## 7. How it is built
 
 ### Processes
 
 - **Main process.** App lifecycle, windows, tray, settings, the library, file
-  access, the keyboard hook, recording to disk, updates.
-- **Engine window.** A hidden window that is never shown. It owns audio output,
-  both decks, the mixer, track decoding and the stream connections. Because it
-  is separate from the HUD, hiding, closing or redrawing the HUD cannot
-  interrupt audio. It must not be throttled when hidden.
+  access, the keyboard hook, app routing, the web server, the tunnel helper,
+  recording to disk, updates.
+- **Engine window.** A hidden window that is never shown. It owns audio input
+  and output, the Spotify channel, both decks, the mixer, track decoding and
+  the stream encoder. Because it is separate from the HUD, hiding, closing or
+  redrawing the HUD cannot interrupt audio. It must not be throttled when
+  hidden.
 - **HUD window, library window, settings window, keybind guide.** They draw
   state and send actions. They hold no audio state of their own.
 
-The engine is the single source of truth. It publishes state (positions,
-values, levels) to the windows about 30 times a second and on every discrete
-change. Actions flow from any source through the main process to the engine.
+The engine is the single source of truth. It publishes state to the windows
+about 30 times a second and on every discrete change. Every control is a
+named action. Keys, mouse clicks, the tray and tests all send the same
+actions, through the main process, to the engine.
 
 ### Audio engine
 
 - One audio graph at 48 kHz. A custom processor on the audio thread does the
-  deck playback and mixing, so everything is sample-accurate and independent of
-  the user interface.
-- The signal-processing code (deck, EQ, filter, fader, limiter, meters, sync
-  maths, demo-track generator) is plain TypeScript with no browser
+  mixing and deck playback, independent of the user interface.
+- The signal-processing code is plain TypeScript with no browser
   dependencies, so it is unit-tested directly and rendered offline in tests.
-- Three buses leave the engine: **program** (both decks after their faders,
-  then a limiter), **local out** (program times the DJ's monitor volume, to the
-  speakers) and **broadcast** (program at its own level, to the stream and the
-  recorder). A **cue** bus for headphone pre-listening is reserved but not
-  built in the first version.
-- Each deck's level is trimmed automatically from its loudness analysis so
-  tracks match. The limiter stops two loud tracks from clipping.
+- Three channels feed the mixer: Spotify, Deck 1 and Deck 2. Each has its own
+  EQ, filter and volume.
+- Buses: **program** (all channels after their controls, then a limiter),
+  **local out** (program, to the chosen speakers or headphones) and
+  **broadcast** (program, to the stream encoder and the recorder). A **cue**
+  bus for headphone pre-listening is reserved but not built.
 - Output follows the Windows default device unless the user picks another.
+  The cable is never offered as an output.
 
-### Deck and mixer behaviour
+### Bringing Spotify in
+
+- The engine reads the cable's recording side, "CABLE Output", as an ordinary
+  input device with all voice processing switched off. Settings let the user
+  pick a different input, so other virtual cables and mixers work too.
+- **The cable and the speakers run on different clocks.** Left alone, the
+  input slowly runs ahead of or behind the output, and a buffer between them
+  overflows or empties every few minutes, which is heard as a click. The
+  engine prevents this with an elastic buffer: it watches how full the buffer
+  is and plays the input a few hundred parts per million faster or slower to
+  keep it steady. The change is far too small to hear. This is a hard
+  requirement, tested with deliberately mismatched clocks.
+- The added delay on Spotify is around a tenth of a second, which does not
+  matter for music.
+- The main process finds the apps to route by looking at which programs have
+  open sound sessions, and sets their output to the cable through the same
+  per-app setting Windows' Volume mixer page uses. It watches for the apps
+  starting later. On quit it sets them back.
+- If an app is not running when MiniDJ quits, its saved routing is cleared as
+  well, so it is not silent next time. How is left to the builder; the
+  requirement is in the anti-goals.
+- At install, and whenever it starts, MiniDJ checks that the cable has not
+  become the default playback or recording device, and that the cable's own
+  volume is at full.
+
+### Deck and mixer behaviour (DJ mode)
 
 Values carried from the HUD's DJ mode (`dj_setup.py`, `dj_state.py`):
 
 - **EQ.** Three bands. Each has 0 to 100% travel, 50% is neutral, and the HUD
-  shows it as 0 to 200% with 100% neutral. 0% removes the band completely, 100%
-  is +6 dB. The curve between is the builder's, and must be free of clicks.
+  shows it as 0 to 200% with 100% neutral. 0% removes the band completely,
+  100% is +6 dB. The curve between is the builder's, and must be free of
+  clicks.
 - **Filter.** One control with 50% as off. Below 50% is a low-pass that closes
   as it moves left; above 50% is a high-pass that opens to the right. A step
   that reaches or crosses 50% lands exactly on 50%.
 - **Filter on/off.** Both filters start off. While off, the filter keys still
-  move a remembered position, shown in grey. Turning the filter on applies that
-  position.
+  move a remembered position, shown in grey. Turning the filter on applies
+  that position.
 - **Volume.** 0 to 100%. The toggle key sets 0, or 100 if it is already 0.
 - **Reset EQ** sets the three bands to neutral. **Centre** sets the bands to
   neutral and the filter to 50%, and leaves volume and filter on/off alone.
@@ -373,16 +519,15 @@ Values carried from the HUD's DJ mode (`dj_setup.py`, `dj_state.py`):
 - **Sync.** Matches the selected deck's tempo to the other deck and lines up
   the beats. If the tempos differ by more than 16%, it tries half or double
   time; if still out of range it does nothing and says so. Tempo changes also
-  change pitch in the first build, like a turntable.
+  change pitch, like a turntable.
+- **Levels.** Each deck is trimmed automatically from its loudness analysis so
+  tracks match.
 - **End of track.** The deck stops. If auto-load is on, the next queued track
   loads, paused.
 
-### Analysis
-
-Tempo and beat positions assume a steady tempo, which fits electronic and most
-recorded pop music. Tracks with a drifting tempo get an approximate grid and
-sync on them will slip; that is accepted for the first build. Analysis runs off
-the audio thread at low priority and never delays playback.
+Tempo and beat analysis assumes a steady tempo. Tracks with a drifting tempo
+get an approximate grid and sync on them will slip; that is accepted. Analysis
+runs off the audio thread and never delays playback.
 
 ### Keyboard
 
@@ -390,74 +535,40 @@ the audio thread at low priority and never delays playback.
   keypad keys by scan code, so it can tell the keypad's arrows from the real
   arrow keys when Num Lock is off. The identification and press-pairing rules
   come from `keyboard_controls.py` and its tests in the HUD repository.
-- The rules (which key, which layer, swallow or pass, pairing of press and
-  release) are plain TypeScript, tested on any platform.
-- The hook must add no noticeable delay to typing or gaming. Whether it is done
-  through a foreign-function library on a worker thread or a small compiled
-  add-on is the builder's choice, proven first with a spike on a Windows runner.
-- On other platforms, for development and tests, keys work when a MiniDJ window
-  has focus, and tests inject actions directly.
+- The rules (which key, which mode and layer, swallow or pass, pairing of
+  press and release) are plain TypeScript, tested on any platform.
+- The hook must add no noticeable delay to typing or gaming. Whether it is
+  done through a foreign-function library on a worker thread or a small
+  compiled add-on is the builder's choice, proven first on a Windows runner.
+- On other platforms, for development and tests, keys work when a MiniDJ
+  window has focus, and tests inject actions directly.
 
 ### Streaming
 
-- The engine window makes one WebRTC connection per listener and sends the
-  broadcast bus as stereo Opus in music mode, with error correction on and
-  silence suppression off.
-- The listener page asks its browser to buffer about a second, trading delay
-  for smooth playback.
-- Track title and DJ name travel to listeners inside the same connection, so
-  the live service never sees them.
-- Public STUN servers are used to find a route. A relay (TURN) is not used in
-  the first build; the service can hand out relay settings later.
-
-### The live service
-
-Two parts, both in this repository.
-
-**The listener page** is a static site. Its address is what every shared link
-points at, so it must outlive any change of hosting behind it. It carries a
-small configuration file naming the introduction service and the STUN servers.
-The page and the app both read that file, so the service can move without
-breaking a link.
-
-**The introduction service** is one small Node program. It introduces
-listeners to the DJ over WebSocket. No audio passes through it and it stores
-nothing.
-
-- A room code is derived from a secret kept in the app's settings, so only that
-  install can host that room and the service needs no database or accounts.
-- It relays connection messages between a host and its listeners, tells the
-  host when listeners come and go, and tells listeners when the host leaves and
-  returns.
-- It limits message size, message rate and listeners per room.
-- The same program, serving the same page, runs inside the app for the
-  local-network fallback and in automated tests, so the public deployment is
-  the tested code.
-
-**Hosting.** The owner already runs a site and services on Render, so both
-parts go there, deployed from this repository:
-
-- The listener page as a Render static site. Static sites are free and do not
-  sleep, so the page always opens at once.
-- The introduction service as a free Render web service. A free service sleeps
-  after 15 minutes without traffic and takes about a minute to wake. The app
-  connects when it starts and stays connected, which wakes the service before
-  the user reaches Go Live and keeps it awake while any copy of the app is
-  open. A workspace gets 750 free hours a month; the owner's workspace has no
-  other free web services (checked 2026-11-27), so one always-on service fits.
-  Moving it to a paid instance later needs no code change.
-- The service may restart at any time. The app reconnects and re-registers its
-  room; listeners already connected keep hearing audio, because audio does not
-  pass through the service.
-
-Creating these two services uses the owner's Render account and needs their
-go-ahead. It happens before the first build is handed over, so that build can
-make internet links. Without the go-ahead, the first build ships with
-local-network links only and the internet link follows later.
-
-The link's address will be the static site's `onrender.com` name. A domain the
-owner controls can be attached later; the `onrender.com` address keeps working
-beside it, so links shared before then survive.
+- The engine encodes the broadcast bus once, as Opus, in 20 millisecond
+  packets. Every listener receives the same packets, so more listeners cost
+  upload but almost no processor time.
+- The main process runs a small web server bound to the local machine. It
+  serves the listener page and sends the packets to each listener over a
+  WebSocket.
+- If a listener's browser or network cannot hold a WebSocket open, the page
+  falls back to fetching the same packets in short ordinary requests. This
+  also keeps the stream working behind tunnels that buffer long responses.
+- The listener page decodes the packets itself and plays them through the
+  same kind of elastic buffer as the Spotify input, holding about a second.
+  That absorbs network hiccups and the difference between the DJ's clock and
+  the listener's.
+- A listener who falls too far behind skips forward to live. A listener whose
+  connection cannot keep up has packets dropped for them alone.
+- The DJ name and listener count travel on the same connection.
+- **The tunnel.** MiniDJ ships Cloudflare's `cloudflared` program, pinned to a
+  known version and checksum. Go Live starts it pointing at the local server,
+  reads the public address it reports, and stops it when the stream ends or
+  MiniDJ quits. A leftover helper from a crash is cleaned up at next start.
+- The server serves nothing except the listener page and the audio.
+- Cloudflare adds each listener's address to the requests it forwards. MiniDJ
+  never reads those headers into anything it shows, logs or saves. A test
+  checks that no listener address appears in the app's state or logs.
 
 ### Storage
 
@@ -466,105 +577,146 @@ analysis cache, and logs. No accounts, no telemetry.
 
 ## 8. Packaging and updates
 
-- A per-user installer built by GitHub Actions on a Windows runner. No admin
-  rights.
+- A per-user installer built by GitHub Actions on a Windows runner. The app
+  itself never runs as administrator. Only the cable's own installer is run
+  with admin rights.
+- The VB-CABLE package is included unmodified. The installer, the settings
+  window and the README name it as a VB-Audio product, link to vb-cable.com,
+  and say it is donationware.
+- GitHub Actions downloads the VB-CABLE package and `cloudflared` at build
+  time and refuses to continue if their checksums differ from the pinned ones.
 - The app checks GitHub Releases for a newer version and updates itself.
-- Test builds are delivered as workflow artifacts. A public release is created
-  only when the owner says so.
-- One instance at a time. "Start with Windows" is a setting, off by default.
+- Test builds are delivered as workflow artifacts. A public release is
+  created only when the owner says so.
+- One instance at a time.
 
 ## 9. Testing and what "done" means
 
-- **Unit tests** for the signal processing (frequency response of EQ and
-  filter, full cut at zero, limiter ceiling, playback rate, loops, cue, sync),
-  for analysis (tempo and key on generated tracks with known answers), for the
-  keyboard rules (ported from the HUD's tests), and for the live service.
-- **Browser tests** that render the real engine and check its output, and that
-  connect a listener page to a host through the live service and verify the
-  audio that arrives: present, stereo, at the configured bitrate.
+- **Unit tests** for the signal processing (frequency response of both EQs and
+  both filters, limiter ceiling, fades, the elastic buffer under mismatched
+  clocks, deck playback, loops, cue, sync), for analysis (tempo and key on
+  generated tracks with known answers), for the keyboard rules (ported from
+  the HUD's tests), and for the web server.
+- **Browser tests** that render the real engine with a test signal standing
+  in for the cable and check its output, and that connect a listener page to
+  the server and verify the audio that arrives: present, stereo, at the
+  configured bitrate, over both the WebSocket and the fallback.
 - **App tests** that start the real app, send actions, and check the HUD and
   the engine state, including going live and a listener receiving sound.
-- **Windows runner tests**: the keyboard hook with synthetic key presses, the
-  installer build, and a launch of the packaged app.
+- **Windows runner tests**: the keyboard hook with synthetic key presses;
+  installing the cable; a helper program playing a tone that is routed to the
+  cable and arrives in MiniDJ; default devices unchanged afterwards; a real
+  quick tunnel with a listener connecting through it; the installer build;
+  and a launch of the packaged app.
 
-The first build is done when all of these pass on Linux and on the Windows
-runner and an installer artifact exists. It is then handed to the owner with a
-short checklist of what could not be proven without a real PC:
+A build is done when all of these pass on Linux and on the Windows runner and
+an installer artifact exists. It is then handed to the owner with a short
+checklist of what could not be proven without a real PC:
 
-1. Keypad keys act while a game has focus, and do not reach the game.
-2. Num Lock on returns a fully normal keyboard.
-3. The HUD stays above a borderless-windowed game and never takes focus.
-4. Audio is clean while a game is running.
-5. A phone on mobile data can open the link and hear the stream. (Only if the
-   Render services were created; otherwise this waits.)
-6. With the Corner HUD also running, each app's keys work when expected.
+1. After install, Spotify plays through MiniDJ without any manual step, and
+   the default speakers and microphone are unchanged.
+2. Spotify stays clean, with no clicks, over a long session and while a game
+   is running.
+3. Keypad keys act while a game has focus, and do not reach the game. With
+   Num Lock on the keyboard is fully normal.
+4. The HUD stays above a borderless-windowed game and never takes focus.
+5. A friend on another network opens the link and hears the stream.
+6. After quitting MiniDJ, Spotify plays normally again.
 
 ## 10. Risks
 
 | Risk | Handling |
 | --- | --- |
-| Windows shows "unrecognized app" for an unsigned installer | Documented in the download notes. Signing is a later step. |
-| Antivirus distrusts a keyboard hook in an unsigned app | The hook only reads keys it has bindings for and the code is public. Signing helps. |
-| Some listeners cannot connect without a relay | The page explains it. The relay add-on fixes it. |
+| Windows changes the per-app routing interface | MiniDJ falls back to opening the Volume mixer page with instructions. |
+| The cable becomes the default device, or steals the default microphone | Checked and put back at install and at every start. |
+| Spotify is silent because MiniDJ is not running | Starts with Windows; routing is undone on quit and on uninstall. |
+| The user already uses VB-CABLE for something else | Settings can pick a different input. The installer leaves an existing cable alone. |
+| VB-CABLE's licence terms differ from what was found | The licence page is re-read before the first release. If bundling is not allowed, the installer downloads the package from VB-Audio instead. |
+| Cloudflare limits, changes or withdraws quick tunnels | The local-network link always works. The server is tunnel-agnostic, so another tunnel or the owner's own domain can be slotted in. |
+| Windows shows "unrecognized app" for an unsigned installer | Documented in the download notes. |
+| Antivirus distrusts a keyboard hook in an unsigned app | The hook only acts on keys with assignments and the code is public. |
 | The hook, always-on-top and focus behaviour differ on real hardware | Windows runner tests, then the owner's checklist. |
 | Games run as administrator do not pass keys to a normal app | Documented. Same as the current HUD. |
 | Exclusive-fullscreen games hide any overlay | Documented. Keys and audio still work. |
-| Streaming copyrighted music publicly can need a licence | Links are unlisted and there is no public directory. The DJ is responsible for what they broadcast. |
+| Sending Spotify or other copyrighted music to other people is not covered by a personal subscription | The link is unlisted and there is no directory. What is broadcast is the DJ's responsibility. |
 
 ## 11. Build order
 
-1. Engine: decks, mixer, limiter, demo tracks, with tests.
-2. App shell and HUD, actions, keys while focused.
-3. Keyboard hook spike on a Windows runner, then global keypad and the guide.
-4. Library, analysis, queue, sync and loops.
-5. Streaming: introduction service, host side, listener page, local-network
-   link.
-6. Deploy the listener page and the introduction service to Render, with the
-   owner's go-ahead, and build their addresses into the app.
-7. Recording, settings, tray, key editor.
-8. Installer, updates, Windows runner tests. First build handed over.
+**Build 1: the Spotify side.** Handed over first, because it is what the
+owner uses most and it carries the Windows-specific risk.
 
-## 12. After the first build
+1. Engine: the Spotify channel, mixer, limiter, elastic buffer, with tests.
+2. App shell, HUD in Music mode, actions, keys while focused.
+3. Windows proofs on a runner, each small and separate: the keyboard hook;
+   installing the cable; reading it; routing an app to it. Also the test of
+   whether an app can be captured while muted, which decides if a later
+   version can drop the driver.
+4. Global keypad, the keybind guide, importing Corner HUD settings.
+5. Streaming: web server, encoder, listener page, tunnel, local-network link.
+6. Recording, settings, tray, key editor, start with Windows.
+7. Installer with the cable and the tunnel helper, updates, Windows runner
+   tests. Build 1 handed over.
+
+**Build 2: the decks.**
+
+8. Deck engine, demo tracks, DJ mode on the HUD and keypad.
+9. Library, analysis, queue, sync and loops. Build 2 handed over.
+
+## 12. After that
 
 Proposed order. Each gets its own short design when its turn comes.
 
-1. **Key lock**: change tempo without changing pitch.
-2. **Effects on keys**: echo, reverb, beat repeat, brake, and sample pads.
-3. **Microphone** with automatic music ducking while talking.
-4. **PC audio into the stream**: send Spotify, a browser or a game to
-   listeners with EQ and filter applied. The DJ still hears the original app
-   directly.
-5. **Auto-mix**: hands-free beat-matched transitions through the queue.
-6. **Headphone cue** on a second output device.
-7. **Relay**: listeners on strict networks, bigger audiences, hidden IP
-   addresses.
-8. **MIDI controllers.**
-9. **Listener page extras**: track history, reactions.
-10. **Import a VirtualDJ library** with its tempo and cue data.
-11. **Signed installer.**
-12. **Mac build.**
+1. **Now playing**: read the current Spotify track and show it on the HUD, to
+   listeners, and in a track list saved beside each recording.
+2. **Key lock** for the decks: change tempo without changing pitch.
+3. **Effects on keys**: echo, reverb, beat repeat, brake, and sample pads.
+4. **Microphone** in the stream, with automatic music ducking while talking.
+5. **A second live channel**, so two apps can be mixed against each other.
+6. **Game sound in the stream**, at its own level.
+7. **A fixed link** on the owner's own domain.
+8. **Auto-mix**: hands-free beat-matched transitions through the deck queue.
+9. **Headphone cue** on a second output device.
+10. **MIDI controllers.**
+11. **Import a VirtualDJ library** with its tempo and cue data.
+12. **Music History sync** from MiniDJ's own library.
+13. **Background listening on phones.**
+14. **Drop the driver**, if the muted-capture test in Build 1 succeeds.
 
-## 13. Calls Claude made
+## 13. Decisions and who made them
 
-These were not decided by the owner. Each can be changed.
+**The owner decided**
 
-- Windows only for the first build.
-- Electron, and direct listener connections (section 4).
-- Play, loops, sync and loading on "hold keypad Enter, then a key"; the Alt
-  top-row shortcuts work only while MiniDJ has focus unless a setting makes
-  them global.
-- MiniDJ's keypad has its own on/off switch so it can run next to the current
-  Corner HUD.
-- Built-in generated demo tracks, and scanning the Music folder on first run.
+- Spotify is the main source, mixed the way the current HUD's Music mode does.
+- Asking for admin rights at install is acceptable.
+- The stream is reached through a Cloudflare-style link, and IP addresses
+  must not be exposed.
+- It is a non-commercial app for the owner and friends.
+
+**Claude decided.** Each can be changed.
+
+- Windows only. Electron.
+- VB-CABLE as the bundled driver (section 4).
+- Build the Spotify side first and hand it over before the decks.
+- Music mode and DJ mode as two keypad modes, as in the current HUD, with the
+  Spotify channel still audible in DJ mode.
+- Only chosen apps are routed through MiniDJ; games and voice chat are not.
+- The speakers and headphones switch moves everything Windows plays, as it
+  does today, by changing the Windows default device when the user presses it.
+- Listener addresses that Cloudflare forwards are discarded, never shown or
+  saved. That is taken as meeting the owner's wish that IPs are not exposed.
+- Listening needs the page open and in front; the page keeps a phone awake.
+- Music History sync is left for later.
+- MiniDJ starts with Windows by default.
+- In DJ mode, play, loops, sync and loading are on "hold keypad Enter, then a
+  key"; the Alt top-row shortcuts work only while MiniDJ has focus unless a
+  setting changes that.
+- MiniDJ's keypad has its own on/off switch.
 - Opus at 256 kbps by default, a 25-listener default cap, about one second of
   listener buffering.
-- A permanent link per install.
+- The stream carries music only, with no microphone or game sound yet.
 - Tempo changes also change pitch until key lock is added.
-- Tracks over 20 minutes are refused in the first build.
-- Recording is WAV only in the first build.
-- The listener page and introduction service go on Render, where the owner
-  already hosts, on its free tiers to start. Links use the `onrender.com`
-  address until the owner attaches a domain.
+- Tracks over 20 minutes are refused. Recording is WAV only.
+- Built-in generated demo tracks for the decks.
 - No telemetry and no accounts.
 - The app icon is the HUD's four-bar tray glyph.
 
@@ -572,5 +724,7 @@ These were not decided by the owner. Each can be changed.
 
 Folder layout, the user-interface library, exact EQ and filter curves, the
 analysis algorithms, file formats for settings and the library cache, the
-message format between the app and the live service, the no-numpad key preset,
-the installer's wording, and how the hook reaches Windows.
+packet format between the server and the listener page, which Opus decoder the
+listener page uses, the no-numpad key preset, the installer's wording, how
+the hook and the routing reach Windows, and how saved routing is cleared for
+an app that is not running.
