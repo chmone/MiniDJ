@@ -1,6 +1,7 @@
 # MiniDJ design
 
-Date: 2026-11-27. Status: third revision, awaiting approval.
+Date: 2026-11-27. Status: approved by the owner on 2026-11-27, with the tap
+and hold behaviour in "How controls feel" as the owner specified it.
 
 ## 1. What it is and why
 
@@ -35,8 +36,9 @@ knobs being turned, effects that come and go musically, and loops on Spotify.
    MiniDJ had never been installed.
 3. Music mode: the current HUD's Spotify controls on the numpad. Three-band
    EQ, filter, volume, mute, clutch, fades, bass drop.
-4. Controls that feel like hardware. Every change glides. Holding a key keeps
-   turning. Nothing cuts hard or clicks.
+4. Controls that feel like hardware. A tap moves a control one step at once,
+   quick but eased, like a DJ flicking a knob. Holding a key turns it slowly.
+   Nothing cuts hard or clicks.
 5. Loops and effects on Spotify: loop the last beats, echo, reverb, brake,
    filter sweeps, each switched in and out in time with the music.
 6. DJ mode: two decks that play the user's own files, with the HUD's DJ
@@ -252,21 +254,24 @@ and boost, bass cut and boost, and normalize.
 
 This applies to every control in both modes.
 
-- **Everything glides.** A step on the EQ, filter or volume moves there over
-  about a tenth of a second, the way a hand turns a knob. Nothing jumps.
-- **Tap for a step, hold to keep turning.** Holding a key past a short delay
-  moves the control smoothly and continuously until the key is released,
-  gathering a little speed. This is how a filter sweep or a slow bass cut is
-  played. The old HUD moved one step per press.
+- **Tap for an immediate change.** A tap moves the EQ, filter or volume one
+  step straight away. The move is quick but eased, taking a few hundredths of
+  a second, as though the DJ flicked the knob. It is never an instant jump.
+- **Hold to turn slowly.** Holding a key past a short delay turns the control
+  slowly and steadily for as long as the key is down, and it stays where it
+  is when the key is released. It does not speed up. By default it takes
+  about six seconds to travel from the centre to either end. This is how a
+  slow filter sweep or a gradual bass cut is played.
 - **Switches fade.** Mute and unmute fade over a few hundredths of a second.
   Turning the filter on sweeps in from fully open; turning it off sweeps back
-  out. Resets glide home.
+  out. Resets move home the way a tap does.
 - **Effects have tails.** When an echo or reverb is let go, what is already
   ringing fades out naturally over the dry music instead of stopping dead.
 - **Nothing clicks.** No change of any control, loop or effect may put a
   discontinuity in the sound.
 
-The glide times and hold speeds are settings, with defaults chosen by ear.
+The tap speed, the hold delay and the hold speed are settings, with defaults
+chosen by ear.
 
 ### Loops and effects on Spotify
 
@@ -362,8 +367,8 @@ the decks.
 | `Enter` | Turn the selected deck's filter on or off |
 
 Bare keys take the coarse EQ step (15% of travel). Holding Alt takes the fine
-step (8%). Filter steps are 5% and volume steps are 15%. Holding a key keeps
-turning, as in Music mode.
+step (8%). Filter steps are 5% and volume steps are 15%. Tapping and holding
+work as in Music mode.
 
 **Hold keypad Enter, then press a key.** Play, loops and loading.
 
@@ -575,9 +580,9 @@ both reach the engine, because holds and hold effects depend on the release.
 - Three channels feed the mixer: Spotify, Deck 1 and Deck 2. Each has its own
   EQ, filter, effects and volume.
 - **Every control value passes through a glide** before it reaches the sound.
-  A step sets a target; the glide moves there smoothly. A hold moves the
-  target continuously. This one mechanism gives the knob feel everywhere, and
-  is where "nothing clicks" is enforced and tested.
+  A tap sets a new target and the glide gets there quickly, with easing. A
+  hold moves the target slowly and steadily. This one mechanism gives the
+  knob feel everywhere, and is where "nothing clicks" is enforced and tested.
 - Buses: **program** (all channels after their controls, then a limiter),
   **local out** (program, to the speakers) and **broadcast** (program, to the
   stream encoder and the recorder). A **cue** bus for headphone pre-listening
@@ -897,6 +902,7 @@ Proposed order. Each gets its own short design when its turn comes.
 - Spotify loops are wanted if a way can be found.
 - Changes and effects should go on and off like a real DJ deck, like knobs
   being turned, with nothing cutting out hard.
+- A tap changes a control at once, quick but eased. Holding turns it slowly.
 - It is a non-commercial app for the owner and friends.
 
 **Claude decided.** Each can be changed.
@@ -912,7 +918,7 @@ Proposed order. Each gets its own short design when its turn comes.
 - Loops and effects sit on "hold keypad Enter, then a key" in Music mode, and
   play, loops and loading sit there in DJ mode. Tapping Enter still toggles
   the filter.
-- Tap for a step, hold to keep turning.
+- Holding takes about six seconds from the centre to either end by default.
 - Build the Spotify side first, with an early preview build for the owner to
   check the Windows-specific parts.
 - Music mode and DJ mode as two keypad modes, as in the current HUD, with the
