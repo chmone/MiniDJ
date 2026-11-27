@@ -1,5 +1,5 @@
 import { _electron, type ElectronApplication, type Page } from '@playwright/test';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -31,15 +31,41 @@ const electronPath = createRequire(import.meta.url)('electron') as string;
 type MainGlobal = { __minidj?: { bus: Bus } };
 
 /** Resolves with the first window whose URL contains `part`, waiting for it to appear. */
-async function findWindow(app: ElectronApplication, part: string, timeoutMs = 30000): Promise<Page> {
+async function findWindow(app: ElectronApplication, part: string, timeoutMs = 30000, log?: (text: string) => void): Promise<Page> {
   const deadline = Date.now() + timeoutMs;
+  let nextLog = Date.now() + 5000;
   while (Date.now() < deadline) {
     for (const page of app.windows()) {
       if (page.url().includes(part)) return page;
     }
+    if (log && Date.now() >= nextLog) {
+      log(`still no window with "${part}"; windows: ${app.windows().map((w) => w.url()).join(', ') || 'none'}`);
+      nextLog += 5000;
+    }
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error(`No window with a URL containing "${part}" appeared within ${timeoutMs} ms`);
+  throw new Error(`No window with a URL containing "${part}" appeared within ${timeoutMs} ms (windows: ${app.windows().map((w) => w.url()).join(', ') || 'none'})`);
+}
+
+/**
+ * Closes the app. An installed one gets 15 s to quit by itself; then it and everything it started
+ * are ended, so that a hung close cannot hold up the test run.
+ */
+async function closeApp(app: ElectronApplication, installed: boolean, log: (text: string) => void): Promise<void> {
+  if (!installed) {
+    await app.close().catch(() => {});
+    return;
+  }
+  const child = app.process();
+  const t0 = Date.now();
+  const closed = await Promise.race([app.close().then(() => true, () => true), new Promise<false>((r) => setTimeout(() => r(false), 15000))]);
+  if (closed) {
+    log(`closed after ${Date.now() - t0} ms`);
+    return;
+  }
+  log(`did not close within 15 s: ending process ${child.pid} and everything it started`);
+  if (process.platform === 'win32' && child.pid) spawnSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'inherit', timeout: 15000 });
+  else child.kill('SIGKILL');
 }
 
 // Tests run one at a time. A test that fails before calling close() leaves its app open; the next
@@ -56,11 +82,6 @@ const exitCodeOf = (child: ChildProcess) => new Promise<number>((res) => {
   else child.once('exit', (code) => res(code ?? -1));
 });
 
-/**
- * Launches the built app (run `npm run build` first). With `expectExit` the app is expected to end
- * by itself (a second copy of a running app): it is started as a plain process, left alone by the
- * "close the leftover app" logic, and the result is its exit code.
- */
 export type LaunchOptions = {
   env?: Record<string, string>;
   fakeCapture?: string;
@@ -71,6 +92,13 @@ export type LaunchOptions = {
    */
   executablePath?: string;
 };
+
+/**
+ * Launches the built app (run `npm run build` first), or the installed one named by `executablePath`.
+ * With `expectExit` the app is expected to end by itself (a second copy of a running app): it is
+ * started as a plain process, left alone by the "close the leftover app" logic, and the result is its
+ * exit code. An installed app's launch is logged step by step, with its own output.
+ */
 export async function launchApp(opts: LaunchOptions & { expectExit: true }): Promise<{ exitCode: number }>;
 export async function launchApp(opts?: LaunchOptions & { expectExit?: false }): Promise<AppHandle>;
 export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } = {}): Promise<AppHandle | { exitCode: number }> {
@@ -102,20 +130,35 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
   Object.assign(env, defaults, { MINIDJ_USER_DATA: userData }, opts.env);
   if (opts.fakeCapture) env.MINIDJ_FAKE_CAPTURE = opts.fakeCapture;
 
+  const installed = opts.executablePath !== undefined;
+  const t0 = Date.now();
+  const log = (text: string) => { if (installed) console.log(`[launch +${((Date.now() - t0) / 1000).toFixed(1)}s] ${text}`); };
+  log(`starting ${command}`);
   let app: ElectronApplication;
   try {
-    app = await _electron.launch({ executablePath: command, args, cwd, env });
+    // An installed app that never answers fails the launch after a minute, with Playwright's log.
+    app = await _electron.launch({ executablePath: command, args, cwd, env, ...(installed ? { timeout: 60000 } : {}) });
   } catch (e) {
+    log(`launch failed: ${(e as Error).message}`);
     await rm(userData, { recursive: true, force: true });
     throw e;
   }
+  if (installed) {
+    const child = app.process();
+    log(`connected; process ${child.pid}`);
+    for (const [name, stream] of [['stdout', child.stdout], ['stderr', child.stderr]] as const) {
+      stream?.on('data', (chunk: Buffer) => { for (const line of chunk.toString('utf8').split(/\r?\n/)) if (line.trim()) log(`app ${name}: ${line}`); });
+    }
+  }
 
-  const windowByPath = (part: string) => findWindow(app, part);
+  const windowByPath = (part: string) => findWindow(app, part, 30000, installed ? log : undefined);
   let engine: Page;
   try {
     engine = await windowByPath('/engine/');
+    log(`engine window: ${engine.url()}`);
   } catch (e) {
-    await app.close().catch(() => {});
+    log(`no engine window: ${(e as Error).message}`);
+    await closeApp(app, installed, log);
     await rm(userData, { recursive: true, force: true });
     throw e;
   }
@@ -132,7 +175,7 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
     waitForExit: () => exitCodeOf(app.process()),
     close: async () => {
       if (open?.handle === handle) open = null;
-      await app.close().catch(() => {});
+      await closeApp(app, installed, log);
       await rm(userData, { recursive: true, force: true });
     },
   };
