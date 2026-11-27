@@ -5,8 +5,11 @@
 mod cli;
 mod decider;
 mod dsp;
+mod fallback;
 mod keyid;
 mod watch;
+#[cfg(windows)]
+mod win;
 
 use std::process::exit;
 
@@ -23,13 +26,38 @@ fn main() {
             exit(1);
         }
         Ok(cli::Command::Version) => println!(r#"{{"version":"0.1.0"}}"#),
-        Ok(_) if cfg!(not(windows)) => {
-            print_error("windows-only");
-            exit(2);
+        Ok(cmd) => exit(run_platform(&cmd)),
+    }
+}
+
+#[cfg(not(windows))]
+fn run_platform(_cmd: &cli::Command) -> i32 {
+    print_error("windows-only");
+    2
+}
+
+/// Runs a command on Windows, prints its JSON and returns the exit code.
+#[cfg(windows)]
+fn run_platform(cmd: &cli::Command) -> i32 {
+    use std::io::Write;
+    match win::run(cmd) {
+        Ok(value) => {
+            println!("{value}");
+            let _ = std::io::stdout().flush();
+            win::after_output(cmd);
+            0
         }
-        Ok(_) => {
-            print_error("not implemented");
-            exit(1);
+        Err(win::HelperError::CableMissing(value)) => {
+            println!("{value}");
+            3
+        }
+        Err(win::HelperError::AccessDenied(message)) => {
+            print_error(&message);
+            5
+        }
+        Err(win::HelperError::Other(message)) => {
+            print_error(&message);
+            1
         }
     }
 }
