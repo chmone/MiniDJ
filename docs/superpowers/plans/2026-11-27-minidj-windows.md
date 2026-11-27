@@ -28,11 +28,33 @@
 
 ## Review Focus
 
-1. VB-CABLE was already installed before MiniDJ. Expected: the installer skips its setup, and uninstalling MiniDJ never offers to remove it. Pinned in Task 11.
+1. VB-CABLE was already installed before MiniDJ. Expected: the installer skips its setup and asks before MiniDJ uses that cable (a silent install leaves it alone); without a yes MiniDJ never switches, routes into or listens to it; and uninstalling MiniDJ never offers to remove it. Pinned in Tasks 10, 10b and 11.
 2. A routed app keeps playing on another device because it was told inside its own settings to use that device. Expected: MiniDJ reports that the app is not following, instead of sitting silent. Pinned in Task 7.
 3. The helper program is missing or blocked by antivirus. Expected: the app starts and plays, the HUD says keys or routing are unavailable, nothing crashes or respawns in a tight loop. Pinned in Tasks 7 and 9.
 4. A helper process dies in the middle of a session. Expected: it is restarted with a growing delay, and any key it was holding is released. Pinned in Tasks 8 and 9.
 5. The cable is the Windows default playback or recording device when MiniDJ starts. Expected: MiniDJ moves the default to another device before it plays into it; with no other device it leaves routing off and says so. Pinned in Tasks 2 and 5.
+
+## Amendments made during execution
+
+Each line is a decision taken while the plan was being carried out. Where it differs from a task's text below, the amendment holds. What the Windows machine showed is recorded in `docs/windows-proofs.md`.
+
+- **Task 6a was not needed.** The Windows run showed that a standard user can switch the cable (proof P17). There are no `elevate` commands and no scheduled tasks; every sentence below that starts "If Task 6a was done" is void.
+- **Task 7, hear before you move.** Apps are routed to the cable only while the engine reports the cable input open (`ok` or `silent`).
+- **Task 7, let go cleanly.** Letting go first clears the routes of the running routed apps, then switches the cable off.
+- **Task 7, microphone access.** Recording from the cable needs Windows' microphone privacy setting. When it is denied the cable is not switched on, the problem is `mic-blocked` (HUD: `MIC BLOCKED`), the menu offers the Windows settings page, and the answer is asked again on every tick.
+- **Task 7, an engine that stops answering** is let go on the next tick; a live engine that reports no audio keeps `RELEASE_AFTER_MS`.
+- **Task 7, a cable found switched on is never left on unheld:** from launch, before the engine flows, and whenever routing does not take hold.
+- **Task 7, taking hold needs flowing audio,** also when routing is switched back on. The manager is started on the engine's first flowing state.
+- **Task 7, quitting.** The shutdown steps also run when the app is asked to quit by a signal or by `app.quit()`. Helper runs still in flight at exit are killed unless they switch the cable off or clear a route.
+- **Task 7 and 8, names.** The one-shot helper runner is `runJson` (the text below says `runOnce`). The wiring between the routing manager and the bus is `attachRouting` in `src/main/routing.ts`.
+- **Task 8, what the heartbeat means.** The beat is `ok` unless the cable may be on while the engine has not passed audio for more than `RELEASE_AFTER_MS + 1000` ms. The guard runs from the app's start to its quit, and is started before the cable is first switched on.
+- **Task 8, no guard, no hold.** If the guard cannot be started or the beat file cannot be written, apps are not sent through the cable and the HUD shows `NO GUARD`.
+- **Task 8, quit order.** `stop` is written only when the routing manager reports that the cable is not on; otherwise the guard switches it off when the process ends.
+- **Task 8, a guard that has acted is noticed.** When the guard is found gone, the routing manager looks at the cable again.
+- **Task 9.** Disarming (Num Lock on, or the key source becoming unavailable) lets go of everything a held key was turning. The restart delay returns to 1 s only after a helper has run for 30 s. Only one key source drives the engine at a time.
+- **Task 10, an existing cable.** The design says MiniDJ asks before managing a cable that was already there. The installer asks (default No; a silent install leaves such a cable alone), keeps its record in `HKCU\Software\MiniDJ` (`CableInstalledByMiniDJ`, `ManageCable`), and says yes to the app with the marker file `resources\vbcable\managed-by-minidj`. Without a yes nothing is registered and no cable command is run, at install, upgrade or uninstall. Task 10b makes the app honour the marker; the app's own "Install the audio cable…" from Task 7 is replaced by a note to run Setup again.
+- **Task 10, the workflow.** The `installer` job runs beside `proofs`, not after it. The preview is taken only from a run in which every job is green.
+- **Task 11, three legs:** `fresh`, `preinstalled` (the record says yes before the silent install) and `declined` (an existing cable and no record), plus checks of the microphone switch and of an upgrade.
 
 ## File Structure
 
@@ -781,6 +803,93 @@ Expected: the `installer` job is green and the artifact `MiniDJ-Setup` exists an
 
 ---
 
+### Task 10b: Use the cable only when Setup said so
+
+The design says: "The user already uses VB-CABLE for something else: MiniDJ asks before managing an existing cable." Setup (Task 10) asks, and records a yes with the empty marker file `<resources>\vbcable\managed-by-minidj` in the install folder. This task makes the installed app honour it: with the marker it works as before; without it, it keeps its hands off the cable, says so, and tells the user how to change that. Setup is the only thing that installs the cable, so the app's own cable install goes away.
+
+**Files:**
+- Create: `src/main/cableConsent.ts`
+- Modify: `src/main/index.ts`, `src/shared/state.ts`, `src/main/bus.ts`, `src/renderer/hud/format.ts`, `src/renderer/hud/Hud.tsx`, `src/main/windows/hudWindow.ts`
+- Test: `tests/unit/main/cableConsent.test.ts`, `tests/unit/renderer/format.test.ts`, `tests/unit/main/hudMenu.test.ts`, `tests/unit/main/bus.test.ts`, `tests/app/cableConsent.spec.ts`
+
+**Interfaces:**
+- Consumes: `RoutingManager`, the guard client, `HudWindow`, `Bus`, `DEFAULT_SETTINGS`, the fake helper.
+- Produces:
+
+```ts
+// src/main/cableConsent.ts
+/** Whether MiniDJ may switch and use the cable. */
+export function mayUseCable(o: { env: NodeJS.ProcessEnv; packaged: boolean; resourcesPath: string; exists: (path: string) => boolean }): boolean;
+// With MINIDJ_TEST=1 and MINIDJ_CABLE_CONSENT set to 0 or 1: that value. Otherwise, when not packaged (a development run): true.
+// Otherwise: exists(join(resourcesPath, 'vbcable', 'managed-by-minidj')).
+/** The input the engine is given: the setting, except that without consent the default setting (the cable) selects no input. */
+export function engineInputMatch(setting: string, mayUse: boolean): string;   // '' when !mayUse and setting === DEFAULT_SETTINGS.musicInputMatch
+// src/shared/state.ts: RoutingProblem gains 'not-set-up'
+// src/main/bus.ts: AppCommand loses { cmd: 'installCable' } and gains { cmd: 'cableSetupHelp' }
+```
+
+Behaviour when the app may not use the cable:
+- No routing manager and no guard are started, and no helper command that concerns the cable is ever run, at start, while running or on quit. (The keyboard helper is not affected.)
+- `AppState.routing` is `{ cable: 'unavailable', holding: false, apps: [], problem: 'not-set-up' }` from the start.
+- The engine's input is `engineInputMatch(setting, false)`, at start and after every change of the setting: MiniDJ does not listen to a cable it was told to leave alone, but an input the user chose by changing the setting is used. In a test run the value that replaces the setting (`MINIDJ_INPUT_MATCH`) goes through the same function, so the installed app can be checked on the build machine.
+- The HUD status is `NOT SET UP`, ranked with the other routing problems.
+- The HUD menu shows "Send apps through MiniDJ" unchecked and disabled, and an item "Set up the audio cable…" (`cableSetupHelp`).
+
+`cableSetupHelp` shows a message box (information, one OK button, on every platform) with exactly this text: "MiniDJ is not using the VB-CABLE audio driver on this PC, so Spotify does not play through MiniDJ.\n\nRun MiniDJ Setup again. It installs VB-CABLE, or asks whether MiniDJ may use the one that is already there."
+
+When the app may use the cable, everything stays as it is, with one change: while the problem is `no-cable`, the menu shows the same "Set up the audio cable…" item in place of "Install the audio cable…".
+
+Removed: the `installCable` command, the elevated launch of the cable's setup program from the app, and what only served them (the check for the setup file, the flag passed to the HUD window).
+
+- [ ] **Step 1: Write the failing tests**
+
+```ts
+// tests/unit/main/cableConsent.test.ts
+import { expect, test } from 'vitest';
+import { engineInputMatch, mayUseCable } from '../../../src/main/cableConsent';
+const marker = (p: string) => p.replaceAll('\\', '/') === '/res/vbcable/managed-by-minidj';
+test("Setup's marker decides in the installed app", () => { expect(mayUseCable({ env: {}, packaged: true, resourcesPath: '/res', exists: marker })).toBe(true); expect(mayUseCable({ env: {}, packaged: true, resourcesPath: '/other', exists: marker })).toBe(false); });
+test('a development run may use the cable, and only a test run can say otherwise', () => { expect(mayUseCable({ env: {}, packaged: false, resourcesPath: '/other', exists: marker })).toBe(true); expect(mayUseCable({ env: { MINIDJ_TEST: '1', MINIDJ_CABLE_CONSENT: '0' }, packaged: false, resourcesPath: '/res', exists: marker })).toBe(false); expect(mayUseCable({ env: { MINIDJ_TEST: '1', MINIDJ_CABLE_CONSENT: '1' }, packaged: true, resourcesPath: '/other', exists: marker })).toBe(true); expect(mayUseCable({ env: { MINIDJ_CABLE_CONSENT: '1' }, packaged: true, resourcesPath: '/other', exists: marker })).toBe(false); });
+test('without consent the cable is not listened to, but an input the user chose is', () => { expect(engineInputMatch('CABLE Output', true)).toBe('CABLE Output'); expect(engineInputMatch('CABLE Output', false)).toBe(''); expect(engineInputMatch('Line In', false)).toBe('Line In'); });
+```
+
+```ts
+// tests/app/cableConsent.spec.ts
+import { expect, test } from '@playwright/test';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join, resolve } from 'node:path';
+import { launchApp } from '../support/launch';
+test("without Setup's yes the cable is never touched", async () => {
+  const state = join(mkdtempSync(join(tmpdir(), 'minidj-fh-')), 'state.json'); writeFileSync(state, JSON.stringify({ cable: 'on', sessions: [{ pid: 10, exe: 'Spotify.exe', device: 'Speakers', deviceId: 'spk', active: true }], calls: [], defaultIsCable: false }));
+  const read = () => JSON.parse(readFileSync(state, 'utf8')); const cableCalls = () => read().calls.filter((c: string[]) => c[0] === 'audio' || c[0] === 'guard');
+  const h = await launchApp({ env: { MINIDJ_HELPER: resolve('tests/support/fake-helper.mjs'), MINIDJ_FAKE_HELPER_STATE: state, MINIDJ_CABLE_CONSENT: '0' } }); const hud = await h.windowByPath('/hud/');
+  await expect(hud.getByText('NOT SET UP')).toBeVisible(); await expect.poll(async () => (await h.engineState())?.audioFlowing, { timeout: 15000 }).toBe(true); await new Promise((r) => setTimeout(r, 3000));
+  expect(cableCalls()).toEqual([]); expect(read().cable).toBe('on');
+  const exited = h.waitForExit(); await h.main('__minidj.bus.command({ cmd: "quit" })'); await exited; expect(cableCalls()).toEqual([]); expect(read().cable).toBe('on');
+});
+```
+
+Unit tests to add in the existing files: `statusText` gives `NOT SET UP` for the new problem and ranks it with the other routing problems; the menu for `not-set-up` has the checkbox unchecked and disabled and the "Set up the audio cable…" item, and for `no-cable` (with consent) the same item and no "Install the audio cable…"; the Bus accepts `cableSetupHelp` and no longer knows `installCable`.
+
+- [ ] **Step 2: Run to verify failure**
+
+Run: `npx vitest run tests/unit/main/cableConsent.test.ts`
+Expected: FAIL, module not found.
+
+- [ ] **Step 3: Implement the consent check, the wiring, the status, the menu and the removal**
+
+- [ ] **Step 4: Run to verify pass**
+
+Run: `npm run typecheck && npm test && npm run build && xvfb-run -a npm run test:app`
+Expected: all pass, including the new tests; the existing routing and guard app tests still pass unchanged (a development run may use the cable).
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add -A && git commit -m "Use the cable only when Setup recorded a yes"
+```
+
+---
+
 ### Task 11: Prove the installed app on the runner
 
 **Files:**
@@ -790,6 +899,8 @@ Expected: the `installer` job is green and the artifact `MiniDJ-Setup` exists an
 **Interfaces:**
 - Consumes: the installer, `launchApp`, the helper test tools, `tests/windows/setup-audio.ps1`.
 - Produces: `launchApp` accepts `executablePath` so it can launch the installed `MiniDJ.exe`. `playwright.e2e.config.ts` runs only `tests/app/windows-e2e.spec.ts`. `tests/windows/setup-audio.ps1` accepts `-SkipCable` to install only Scream and trust the VB-Audio certificate.
+
+**Amended:** the matrix is `cable: [fresh, preinstalled, declined]`. In `preinstalled` the job writes `ManageCable` = 1 under `HKCU\Software\MiniDJ` before the silent install, standing for a user who answered yes. In `declined` the cable is installed first and nothing is recorded: after the silent install the cable must still be switched on and untouched, with no marker, no `MiniDJGuard` Run value and no shortcut; the app shows `NOT SET UP`, runs no cable command, does not open the cable even when told to listen to `CABLE Output`, a tone stays on the second device, and the cable is still switched on after quitting and after the silent uninstall. The managed legs also check the microphone privacy switch (off: `MIC BLOCKED` and no switch-on; on again: the app takes hold) and run the installer a second time over the installed app (record, markers, Run value and the cable's state unchanged).
 
 Job `e2e` on `windows-latest` with a matrix `cable: [fresh, preinstalled]`, after `installer`: download the installer artifact; run `setup-audio.ps1` with `-SkipCable` for `fresh` and without it for `preinstalled`; record the default playback and recording device ids; run the installer with `/S` and wait for it; then run the spec with `MINIDJ_E2E_EXE` set to the installed path, `MINIDJ_E2E_CABLE=fresh|preinstalled`, and `MINIDJ_ROUTED_APPS=minidj-helper.exe` (in test mode the app reads its routed apps from this variable).
 
@@ -842,6 +953,8 @@ Each fix is its own commit saying what the runner showed.
 
 **Files:**
 - Create: `README.md`, `docs/preview-checklist.md`
+
+**Amended:** the README also says what Setup asks when VB-CABLE is already on the PC and how to change the answer (run Setup again), and that MiniDJ needs Windows' microphone privacy setting to be on for desktop apps. The checklist also covers every point of "What this does not prove" in `docs/windows-proofs.md`, and: Shift with the keypad in both Num Lock states; the tray icon and its menu; the HUD's opacity and dragging it between monitors with different scaling; the microphone privacy switch turned off and on again while MiniDJ runs; the question Setup asks about an existing cable, and uninstalling afterwards; ending MiniDJ from Task Manager and starting it again while Spotify plays (how long the sound drops); waking the PC from sleep while MiniDJ runs; and short dropouts over a long session.
 
 - [ ] **Step 1: Write `README.md`**
 
