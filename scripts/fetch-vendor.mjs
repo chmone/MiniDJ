@@ -44,30 +44,41 @@ if (!entry || !Array.isArray(entry.urls) || entry.urls.length === 0) fail(`${loc
 const pinned = entry.sha256 ?? {};
 
 /** Runs a program, returning a short description of the failure or null on success. */
-function tryRun(file, argv) {
-  const r = spawnSync(file, argv, { encoding: 'utf8', timeout: UNPACK_TIMEOUT_MS });
+function tryRun(file, argv, env = process.env) {
+  const r = spawnSync(file, argv, { encoding: 'utf8', timeout: UNPACK_TIMEOUT_MS, env });
+  const output = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim();
   if (r.error) return `${file}: ${r.error.message}`;
-  if (r.status !== 0) return `${file} exited ${r.status}: ${(r.stderr || r.stdout || '').trim()}`;
-  return null;
+  if (r.status !== 0) return `${file} exited ${r.status}${output ? `: ${output}` : ''}`;
+  return output ? `${file} printed: ${output}` : null;
 }
 
-/** Unpacks `zip` into `dir` with a tool the platform has. */
+/** Unpacks `zip` into `dir` with a tool the platform has; an attempt that leaves `dir` empty has failed. */
 function unpack(zip, dir) {
-  const attempts =
-    process.platform === 'win32'
-      ? [
-          ['powershell', ['-NoProfile', '-NonInteractive', '-Command',
-            `Expand-Archive -LiteralPath '${zip.replace(/'/g, "''")}' -DestinationPath '${dir.replace(/'/g, "''")}' -Force`]],
-          ['tar', ['-xf', zip, '-C', dir]],
-        ]
-      : [['unzip', ['-q', '-o', zip, '-d', dir]]];
+  const attempts = [];
+  if (process.platform === 'win32') {
+    const system32 = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32');
+    // Windows' own tar (bsdtar) reads zip files; Git's GNU tar, which may come first on PATH, does not.
+    attempts.push([join(system32, 'tar.exe'), ['-xf', zip, '-C', dir], process.env]);
+    // Windows PowerShell started from PowerShell 7 inherits its module path and then fails to load
+    // Expand-Archive, so it gets a clean one.
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) if (key.toLowerCase() === 'psmodulepath') delete env[key];
+    const quote = (p) => `'${p.replace(/'/g, "''")}'`;
+    attempts.push([
+      join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+      ['-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath ${quote(zip)} -DestinationPath ${quote(dir)} -Force`],
+      env,
+    ]);
+  } else {
+    attempts.push(['unzip', ['-q', '-o', zip, '-d', dir], process.env]);
+  }
   const errors = [];
-  for (const [file, argv] of attempts) {
+  for (const [file, argv, env] of attempts) {
     rmSync(dir, { recursive: true, force: true });
     mkdirSync(dir, { recursive: true });
-    const error = tryRun(file, argv);
-    if (error === null) return;
-    errors.push(error);
+    const note = tryRun(file, argv, env);
+    if (readdirSync(dir).length > 0) return;
+    errors.push(note ?? `${file} exited 0 but unpacked nothing`);
   }
   throw new Error(`could not unpack: ${errors.join('; ')}`);
 }
@@ -87,6 +98,10 @@ for (const url of entry.urls) {
     continue;
   }
   const sha256 = createHash('sha256').update(body).digest('hex');
+  if (body.length < 4 || body.readUInt32LE(0) !== 0x04034b50) {
+    refusals.push(`${url}: not a zip file (${body.length} bytes, starting ${JSON.stringify(body.subarray(0, 64).toString('latin1'))})`);
+    continue;
+  }
   const recorded = pinned[url];
   if (recorded !== undefined && recorded.toLowerCase() !== sha256) {
     refusals.push(`${url}: SHA-256 ${sha256} does not match the recorded ${recorded}`);

@@ -28,10 +28,13 @@ jobs:
         run: pwsh -NoProfile -File tests/windows/setup-audio.ps1 -Helper native/helper/target/release/minidj-helper.exe
         timeout-minutes: 12
       - name: Run the proofs
+        id: proofs
         run: node tests/windows/proofs.mjs native/helper/target/release/minidj-helper.exe
         timeout-minutes: 17
-      - uses: actions/upload-artifact@v4
-        if: always()
+      # Once the proofs have started, their result file and logs must be there: a missing one is an error.
+      - name: Upload the proof results
+        uses: actions/upload-artifact@v4
+        if: always() && steps.proofs.outcome != 'skipped'
         with:
           name: windows-proofs
           path: |
@@ -40,3 +43,13 @@ jobs:
             windows-setup.json
             windows-setup.log
           if-no-files-found: error
+      # A run that failed before the proofs keeps whatever setup logs exist, without a second failure.
+      - name: Upload the setup logs
+        uses: actions/upload-artifact@v4
+        if: always() && steps.proofs.outcome == 'skipped'
+        with:
+          name: windows-setup
+          path: |
+            windows-setup.json
+            windows-setup.log
+          if-no-files-found: ignore
