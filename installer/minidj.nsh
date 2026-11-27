@@ -63,7 +63,8 @@
     ${StdUtils.WaitForProcEx} $miniDJShellValue $miniDJShellValue
     DetailPrint `MiniDJ: VB-CABLE setup ${ARGS}: exit $miniDJShellValue`
   ${Else}
-    ; "error" with the Windows error code (1223: the user said no), or "no_wait".
+    ; "error" with the Windows error code (1223: the user said no): it did not start. Or "no_wait": it
+    ; was started, but no handle came back to wait on.
     DetailPrint `MiniDJ: VB-CABLE setup ${ARGS}: $miniDJShellResult $miniDJShellValue`
   ${EndIf}
 !macroend
@@ -104,8 +105,13 @@
   ${EndIf}
   !insertmacro MiniDJ_RunCableSetup "-i -h"
 
-  ${If} $miniDJShellResult == "ok"
-    ; The setup ran. The cable's devices take a moment to appear: ask once a second, for up to 30 seconds.
+  ${If} $miniDJShellResult == "error"
+    ; The setup did not start (the user refused the Windows prompt, or it could not be run): ask once.
+    !insertmacro MiniDJ_Helper $miniDJExit "audio cable status"
+  ${Else}
+    ; The setup may have run: "ok" (MiniDJ_RunCableSetup waited for it to end), or "no_wait" or anything
+    ; else (it may have started, and may still be running, but there was no handle to wait on). The
+    ; cable's devices take a moment to appear: ask once a second, for up to 30 seconds.
     StrCpy $miniDJTries 0
     ${Do}
       !insertmacro MiniDJ_Helper $miniDJExit "audio cable status"
@@ -118,9 +124,6 @@
       ${EndIf}
       Sleep 1000
     ${Loop}
-  ${Else}
-    ; The setup did not start (the user refused the Windows prompt, or it could not be run): ask once.
-    !insertmacro MiniDJ_Helper $miniDJExit "audio cable status"
   ${EndIf}
 
   ${If} $miniDJExit == 0
