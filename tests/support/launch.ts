@@ -180,18 +180,19 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
   // data folder), then the folder goes. Neither may hide the launch's own error.
   const cleanUpAfterFailure = async () => {
     await guardsEnded(stateFile).catch((e: unknown) => console.warn(`after a failed launch: ${(e as Error).message}`));
-    await removeUserData().catch((e: unknown) => console.warn(`after a failed launch: ${(e as Error).message}`));
+    await removeUserData();
   };
   const installed = opts.executablePath !== undefined;
   // An installed app cannot load Playwright's loader, so it is told to wait for Playwright itself.
   if (installed) env.MINIDJ_TEST_HOLD = '1';
   const t0 = Date.now();
   const log = (text: string) => { if (installed) console.log(`[launch +${((Date.now() - t0) / 1000).toFixed(1)}s] ${text}`); };
-  // On Windows the app's helper processes can hold files in its data directory for a moment after
-  // it has ended: an installed app's directory is removed with retries, and a failure only logged.
-  const removeUserData = () => installed
-    ? rm(userData, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }).catch((e: unknown) => log(`could not remove ${userData}: ${(e as Error).message}`))
-    : rm(userData, { recursive: true, force: true });
+  // The app's own child processes (Chromium's, and on Windows its helpers) can still write to or
+  // hold files in its data directory for a moment after it has ended, above all when it was killed
+  // outright. So, for every kind of launch and on every path, the directory is removed with retries
+  // for about five seconds, and a failure is only reported: it never fails a test.
+  const removeUserData = () => rm(userData, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 })
+    .catch((e: unknown) => console.warn(`could not remove ${userData}: ${(e as Error).message}`));
   log(`starting ${command}`);
   let app: ElectronApplication;
   try {
@@ -240,9 +241,13 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
     },
     close: async () => {
       if (open?.handle === handle) open = null;
-      await closeApp(app, installed, log);
-      await guardsEnded(stateFile);
-      await removeUserData();
+      try {
+        await closeApp(app, installed, log);
+        // A guard that outlives its app is a fault, and is reported after the directory has gone.
+        await guardsEnded(stateFile);
+      } finally {
+        await removeUserData();
+      }
     },
   };
   const child = app.process();
