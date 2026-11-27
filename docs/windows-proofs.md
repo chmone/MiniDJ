@@ -1,0 +1,100 @@
+# What a Windows machine proved about MiniDJ
+
+MiniDJ's Windows parts (routing an app's sound through a virtual cable, putting the music back when MiniDJ stops, and reading keypad keys) cannot be tested on Linux. This page records what an automated run on a real Windows machine showed: what is known to work, with what numbers, and what is still unknown.
+
+## Which run this is
+
+- **Run:** id 46063036307 of the "Windows proofs" workflow in this repository (job 140721627545). It succeeded.
+- **Commit:** the report names it as commit 27d6645 on the session branch (9f289b4 in the worktree it was made in).
+- **Machine image:** `win25-vs2026`, version 20261123.321.1, labelled `windows-latest`.
+- **Windows:** Microsoft Windows Server 2025 Datacenter, version 10.0.26100, build 26100.33828.
+- **Cable package:** `VBCABLE_Driver_Pack46.zip` from `https://download.vb-audio.com/Download_CABLE/`. It was fetched without the "allow unpinned" option, and its SHA-256 matched the pin: `bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90`.
+- **Result files:** all four were present. Every proof, P1 to P19, ran and printed a PASS line with measured values.
+
+## Terms used below
+
+- **The cable** is VB-CABLE, the virtual audio cable. A music app is told to play into the cable instead of the speakers, and MiniDJ listens on the other end. It has playback sides ("CABLE Input" and "CABLE In 16ch") and a recording side ("CABLE Output").
+- **Scream** (Scream 4.0, `Speakers (Scream (WDM))`) is a second, ordinary playback device installed on the test machine, standing in for the speakers. It was made the default playback device.
+- **The helper** is MiniDJ's small Windows program that switches the cable, routes apps and reads keys.
+- **The guard** is a part of the helper that watches MiniDJ and switches the cable off if MiniDJ goes away, so the music returns to the normal device.
+- **The test tone** is a sine tone played at -12 dBFS (decibels below full scale), standing in for a music app.
+- **dB** values are loudness levels; about -12 dB is the tone at its normal level, and -200 dB means silence.
+
+## What the cable looks like on Windows
+
+Windows listed two playback devices for the cable: "CABLE Input" and "CABLE In 16ch". MiniDJ uses "CABLE Input" and switches both together. In P1 the device named in the result happened to be "CABLE In 16ch", because Windows listed it first that time. P1 only needs some cable playback device to exist, so it passes either way, and routing was not affected: the tone in P3 went to "CABLE Input".
+
+## How heard and not heard were decided
+
+- **Heard** means above -45 dB. **Not heard** means below -70 dB. **Full level** (used to check that music stays back) means above -20 dB.
+- Each check records for 2 seconds and measures the second half.
+- A time is the end of the first recording that met the condition, counted from the action. Such a time cannot be much below about 2.0 seconds; the switch itself is faster than the recorded time.
+- "Routed first" means that before the action, the tone was heard on the cable and not on Scream, in recordings made at the same time.
+
+## Results, proof by proof
+
+Proofs P1 to P16 and P19 were required; P17 and P18 were questions to answer. All nineteen passed.
+
+### The cable and the devices
+
+- **P1, devices.** Windows shows a cable playback device, the cable recording device ("CABLE Output") and Scream, all active, with Scream as the default.
+- **P2, cable off and on.** Switching the cable off made both sides report disabled after 54 ms; switching it on made both report active after 76 ms. Both commands exited 0.
+- **P7, avoid the cable as default.** When the cable had been made a default device, the "avoid-cable" command changed the console and communications defaults, with Scream as the fallback, and Scream was the default again.
+- **P8, snapshot and restore.** After saving the defaults, changing them to the cable and restoring, the restore command changed the console and communications defaults back and Scream was the default again.
+
+### Routing a tone
+
+- **P3, route a tone.** Before routing, the tone was on Scream (-12.0 dB). After the route command, the tone was on the cable alone after 2073 ms (limit 3 s): cable -12.2 dB, Scream -200.0 dB. The list of the tone's sound sessions showed one on Scream and the active one on "CABLE Input".
+- **P4, cable off with a routed tone.** The tone was routed first (cable -12.1 dB, Scream -200.0 dB). After the cable was switched off, the tone was first heard on Scream after 2075 ms at -12.0 dB (limit 5 s), and it stayed there: -12.0 dB in a later recording ending at 6120 ms.
+- **P5, cable back on and routed again.** After the cable was switched on and the route set again, the tone was heard on the cable after 2119 ms at -12.1 dB (limit 5 s).
+- **P6, an app started late with a remembered route.** An app routed to the cable had its route kept by Windows. The cable was then switched off and the same program was started again without any routing call. It played on Scream, heard after 2065 ms at -12.0 dB (limit 3 s), and stayed there (-12.0 dB in a later recording ending at 4599 ms). When the cable came back on, it moved to the cable by itself, on the cable alone after 2107 ms. After "route clear", a fresh tone played on Scream only.
+
+### The guard (fail-open)
+
+- **P9, MiniDJ killed.** The guard logged `cable-off` with reason `parent`. The tone was first heard on Scream 2105 ms after the kill, at -12.3 dB (limit 5 s), and stayed (-12.0 dB in a recording ending at 6146 ms).
+- **P10, MiniDJ frozen** (still alive but no longer sending its heartbeat). The guard logged `cable-off` with reason `heartbeat`. The tone was first heard on Scream 3075 ms after the last heartbeat, at -42.5 dB (limit 5 s). That first recording caught only the start of the returning tone; the later recording ending at 6618 ms read -12.0 dB.
+- **P11, whole process tree killed, and stop.** After the process that started the guard and everything under it were killed, the guard still switched the cable off, 364 ms later (reason `parent`). Writing `stop` made the guard exit in 206 ms and left every cable endpoint active, "CABLE In 16ch" included.
+- **P12, guard check.** With a program name that is not running, `guard check` exited 0 and printed `{"appRunning":false,"cable":"off"}`, and every cable endpoint was disabled.
+
+### The keyboard hook
+
+These proofs used keys sent by a test program. "The witness" is a second test program that records which keys actually reach applications.
+
+- **P13, keypad capture, Num Lock off.** The hook reported keypad 8 (down and up) and the witness did not see it, so the key was swallowed. Keypad 9 and "a" were not in the table and reached the witness. The Num Lock state in the hook's ready line agreed with PowerShell.
+- **P14, Num Lock lets keys through.** Turning Num Lock on was reported (off false, then true), no key was reported, and the witness saw Num Lock, keypad 8 and Num Lock.
+- **P15, the keypad Enter layer.** With keypad Enter held, keypad 9 was reported (down and up, modifier value 16) along with Enter going down and up, and the witness saw nothing.
+- **P16, the hook ends with its input.** The hook exited (exit 0) 2 ms after its standard input closed, and the witness then saw keypad 8.
+- **P19, Ctrl with Num Lock on.** With Num Lock on, the hook reported keypad 8 (down and up, modifier value 1) and the witness saw only Ctrl, not keypad 8.
+
+### Questions the run answered
+
+- **P17, switching as a standard user.** A scheduled task run by a newly created non-administrator user ran `audio cable off`: exit code 0, and the output showed the cable sides disabled.
+- **P18, capturing a muted app.** Capturing the tone's sound read -12.2 dB unmuted and -200.0 dB muted. A fresh tone afterwards was heard on Scream after 2030 ms at -12.0 dB (limit 10 s), so no mute was left behind.
+
+## Conclusions
+
+1. **Switching the cable needs no administrator rights.** On this machine a standard user's scheduled task switched the cable off with exit 0 (P17). Task 6a of the plan (running the switch with administrator rights through scheduled tasks) is therefore skipped: it was only to be done if P17 reported exit code 5.
+2. **An app cannot be captured while its sound is muted.** Capture read -12.2 dB unmuted and -200.0 dB muted (P18). For the design this means MiniDJ must never mute a routed app, and that sending the app's sound into the cable is the right approach.
+3. **Music comes back within the five-second promise in every case measured.** Each time is the first recording that heard the music again, followed by a later full-level recording.
+   - Cable switched off: 2075 ms (P4).
+   - MiniDJ killed: 2105 ms after the kill (P9).
+   - MiniDJ frozen: 3075 ms after the last heartbeat (P10); most of that is the guard's 3 second timeout.
+   - Whole process tree killed: the guard, which outlives the tree kill, switched the cable off 364 ms after it (P11). P11 measures the cable switching off, not the music; P4 and P9 show the music back on the speakers within about 2.1 s once the cable is off.
+   - The fastest times (P4, P9) are near the method's floor of about 2.0 s, so the true times may be shorter.
+4. **Windows re-applies a remembered route when the cable returns.** An app whose route Windows remembers, started while the cable was off, played on the normal device (2065 ms). When the cable came back on it moved to the cable by itself (2107 ms) (P6).
+
+### How close the margins were
+
+- The "heard" line (-45 dB): the narrowest reading was P10's first detection at -42.5 dB, 2.5 dB of margin. Every other heard reading was -12.0 to -12.3 dB.
+- Every "not heard" reading was -200.0 dB, and every "stays back" recording read -12.0 dB.
+- The tightest time limits were the 3 s ones: P6 at 2065 ms and P3 at 2073 ms (935 ms and 927 ms to spare). The 5 s limits had at least 1925 ms to spare (P10).
+
+## What this does not prove
+
+- The run was on Windows Server 2025 on a hosted build machine, not on Windows 10 or 11 on a home PC.
+- The music app was a test tone, not Spotify.
+- Keys were injected by a program, not typed on a real keyboard, so Windows' own behaviour for Shift with the keypad while Num Lock is on was not exercised.
+- Recording from the cable needed the machine's microphone privacy setting turned on, which the test setup did itself.
+- Times come from two-second recordings, so they cannot show anything faster than about two seconds.
+
+These points are checked by hand in the preview checklist.
