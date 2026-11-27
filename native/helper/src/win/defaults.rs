@@ -2,6 +2,7 @@
 
 pub use crate::fallback::choose_fallback;
 
+use crate::steps::try_all;
 use super::endpoints::{self, Endpoint};
 use super::policy::PolicyConfig;
 use super::{HelperError, Result};
@@ -38,17 +39,19 @@ pub fn restore(file: &str) -> Result<Value> {
     let en = endpoints::enumerator()?;
     let policy = PolicyConfig::new()?;
     let mut restored = Vec::new();
-    for (flow_key, flow) in FLOWS {
+    // Every role in both directions is tried before the first failure is reported.
+    try_all(FLOWS, |(flow_key, flow)| -> Result<()> {
         let active = endpoints::list(&en, flow, DEVICE_STATE_ACTIVE)?;
-        for (role_key, role) in ROLES {
-            let Some(wanted) = saved[flow_key][role_key].as_str() else { continue };
+        try_all(ROLES, |(role_key, role)| -> Result<()> {
+            let Some(wanted) = saved[flow_key][role_key].as_str() else { return Ok(()) };
             let current = endpoints::default_id(&en, flow, role)?;
             if current.as_deref() != Some(wanted) && active.iter().any(|e| e.id == wanted) {
                 policy.set_default(wanted, role)?;
                 restored.push(format!("{flow_key}.{role_key}"));
             }
-        }
-    }
+            Ok(())
+        })
+    })?;
     Ok(json!({ "restored": restored }))
 }
 
@@ -57,7 +60,9 @@ pub fn avoid_cable(matcher: &str) -> Result<Value> {
     let policy = PolicyConfig::new()?;
     let mut changed = Vec::new();
     let mut fallback_name: Option<String> = None;
-    for (flow_key, flow) in FLOWS {
+    // Every role in both directions is tried before the first failure is reported, so one refusal
+    // does not leave the other roles on the cable.
+    try_all(FLOWS, |(flow_key, flow)| -> Result<()> {
         let all = endpoints::list_all(&en, flow)?;
         let candidates: Vec<(String, String, bool)> = all.iter().map(|e| (e.id.clone(), e.name.clone(), e.active())).collect();
         let fallback: Option<&Endpoint> =
@@ -66,17 +71,18 @@ pub fn avoid_cable(matcher: &str) -> Result<Value> {
             // Only the playback side decides `fallback`: null means there are no speakers to fall back to.
             fallback_name = fallback.map(|f| f.name.clone());
         }
-        for (role_key, role) in ROLES {
-            let Some(current) = endpoints::default_id(&en, flow, role)? else { continue };
+        try_all(ROLES, |(role_key, role)| -> Result<()> {
+            let Some(current) = endpoints::default_id(&en, flow, role)? else { return Ok(()) };
             if !all.iter().any(|e| e.id == current && e.name.contains(matcher)) {
-                continue;
+                return Ok(());
             }
             if let Some(f) = fallback {
                 policy.set_default(&f.id, role)?;
                 changed.push(format!("{flow_key}.{role_key}"));
             }
-        }
-    }
+            Ok(())
+        })
+    })?;
     Ok(json!({ "changed": changed, "fallback": fallback_name }))
 }
 

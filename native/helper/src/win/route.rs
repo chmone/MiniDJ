@@ -86,19 +86,22 @@ fn pids_for(target: &Target) -> Result<Vec<u32>> {
 }
 
 pub fn run(set: bool, target: &Target, matcher: &str) -> Result<Value> {
+    // Resolve the processes first: nothing to route is not an error, cable or no cable.
+    let pids = pids_for(target)?;
+    if pids.is_empty() {
+        return Ok(json!({ "pids": pids }));
+    }
     let device = if set {
         let en = endpoints::enumerator()?;
-        let cable = Cable::find(&en, matcher)?.render.ok_or_else(|| HelperError::Other("cable not installed".into()))?;
-        Some(HSTRING::from(packed_render_id(&cable.id)))
+        let cable = Cable::find(&en, matcher)?;
+        let Some(render) = cable.render.as_ref() else { return Err(HelperError::CableMissing(cable.json())) };
+        Some(HSTRING::from(packed_render_id(&render.id)))
     } else {
         None
     };
-    let pids = pids_for(target)?;
-    if !pids.is_empty() {
-        let routing = AppRouting::new()?;
-        for &pid in &pids {
-            routing.set(pid, device.as_ref())?;
-        }
+    let routing = AppRouting::new()?;
+    for &pid in &pids {
+        routing.set(pid, device.as_ref())?;
     }
     Ok(json!({ "pids": pids }))
 }

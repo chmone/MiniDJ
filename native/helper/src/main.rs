@@ -7,6 +7,7 @@ mod decider;
 mod dsp;
 mod fallback;
 mod keyid;
+mod steps;
 mod watch;
 #[cfg(windows)]
 mod win;
