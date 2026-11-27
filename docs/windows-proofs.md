@@ -51,8 +51,10 @@ Proofs P1 to P16 and P19 were required; P17 and P18 were questions to answer. Al
 
 ### The guard (fail-open)
 
-- **P9, MiniDJ killed.** The guard logged `cable-off` with reason `parent`. The tone was first heard on Scream 2105 ms after the kill, at -12.3 dB (limit 5 s), and stayed (-12.0 dB in a recording ending at 6146 ms).
-- **P10, MiniDJ frozen** (still alive but no longer sending its heartbeat). The guard logged `cable-off` with reason `heartbeat`. The tone was first heard on Scream 3075 ms after the last heartbeat, at -42.5 dB (limit 5 s). That first recording caught only the start of the returning tone; the later recording ending at 6618 ms read -12.0 dB.
+Fail-open means the music returns to the normal device when MiniDJ stops. P9, P10 and P11 did not kill or freeze MiniDJ itself: a stand-in process took MiniDJ's place, and what was tested is the helper's guard. The app's own use of the guard is tested separately.
+
+- **P9, MiniDJ killed.** The guard logged `cable-off` with reason `parent`. The tone was first heard on Scream 2105 ms after the kill, at -12.3 dB (limit 5 s), and stayed (-12.0 dB in a recording ending at 6146 ms). The music was back at full level (above -20 dB) in the recording ending at 3609 ms.
+- **P10, MiniDJ frozen** (still alive but no longer sending its heartbeat). The guard logged `cable-off` with reason `heartbeat`. The tone was first heard on Scream 3075 ms after the last heartbeat, at -42.5 dB (limit 5 s). That first recording caught only the start of the returning tone; the later recording ending at 6618 ms read -12.0 dB. The first full-level recording ended at 4587 ms after the last heartbeat, the figure closest to the five-second limit.
 - **P11, whole process tree killed, and stop.** After the process that started the guard and everything under it were killed, the guard still switched the cable off, 364 ms later (reason `parent`). Writing `stop` made the guard exit in 206 ms and left every cable endpoint active, "CABLE In 16ch" included.
 - **P12, guard check.** With a program name that is not running, `guard check` exited 0 and printed `{"appRunning":false,"cable":"off"}`, and every cable endpoint was disabled.
 
@@ -60,11 +62,11 @@ Proofs P1 to P16 and P19 were required; P17 and P18 were questions to answer. Al
 
 These proofs used keys sent by a test program. "The witness" is a second test program that records which keys actually reach applications.
 
-- **P13, keypad capture, Num Lock off.** The hook reported keypad 8 (down and up) and the witness did not see it, so the key was swallowed. Keypad 9 and "a" were not in the table and reached the witness. The Num Lock state in the hook's ready line agreed with PowerShell.
-- **P14, Num Lock lets keys through.** Turning Num Lock on was reported (off false, then true), no key was reported, and the witness saw Num Lock, keypad 8 and Num Lock.
-- **P15, the keypad Enter layer.** With keypad Enter held, keypad 9 was reported (down and up, modifier value 16) along with Enter going down and up, and the witness saw nothing.
+- **P13, keypad capture, Num Lock off.** The hook reported keypad 8 (down and up) and the witness did not see it, so the key was blocked from reaching other applications ("swallowed"). Keypad 9 and "a" were not in the table and reached the witness. The Num Lock state in the hook's ready line agreed with PowerShell.
+- **P14, Num Lock lets keys through.** Num Lock was turned on and then off again; the hook reported both changes and reported no key, and keypad 8, pressed while Num Lock was on, reached applications (the witness saw Num Lock, keypad 8 and Num Lock).
+- **P15, the keypad Enter layer.** With keypad Enter held, keypad 9 was reported (down and up, with modifier value 16, which marks a key pressed while keypad Enter is held) along with Enter going down and up, and the witness saw nothing.
 - **P16, the hook ends with its input.** The hook exited (exit 0) 2 ms after its standard input closed, and the witness then saw keypad 8.
-- **P19, Ctrl with Num Lock on.** With Num Lock on, the hook reported keypad 8 (down and up, modifier value 1) and the witness saw only Ctrl, not keypad 8.
+- **P19, Ctrl with Num Lock on.** With Num Lock on, the hook reported keypad 8 (down and up, with modifier value 1, which is Ctrl) and the witness saw only Ctrl, not keypad 8.
 
 ### Questions the run answered
 
@@ -73,15 +75,17 @@ These proofs used keys sent by a test program. "The witness" is a second test pr
 
 ## Conclusions
 
-1. **Switching the cable needs no administrator rights.** On this machine a standard user's scheduled task switched the cable off with exit 0 (P17). Task 6a of the plan (running the switch with administrator rights through scheduled tasks) is therefore skipped: it was only to be done if P17 reported exit code 5.
-2. **An app cannot be captured while its sound is muted.** Capture read -12.2 dB unmuted and -200.0 dB muted (P18). For the design this means MiniDJ must never mute a routed app, and that sending the app's sound into the cable is the right approach.
-3. **Music comes back within the five-second promise in every case measured.** Each time is the first recording that heard the music again, followed by a later full-level recording.
-   - Cable switched off: 2075 ms (P4).
-   - MiniDJ killed: 2105 ms after the kill (P9).
-   - MiniDJ frozen: 3075 ms after the last heartbeat (P10); most of that is the guard's 3 second timeout.
-   - Whole process tree killed: the guard, which outlives the tree kill, switched the cable off 364 ms after it (P11). P11 measures the cable switching off, not the music; P4 and P9 show the music back on the speakers within about 2.1 s once the cable is off.
+Each conclusion is what this run showed, on the machine described above.
+
+1. **In this run, switching the cable needed no administrator rights.** A standard user's scheduled task switched the cable off with exit 0 (P17). Task 6a of the plan (running the switch with administrator rights through scheduled tasks) is therefore skipped: it was only to be done if P17 reported exit code 5.
+2. **In this run, an app could not be captured while its sound was muted.** Capture read -12.2 dB unmuted and -200.0 dB muted (P18). As a consequence for MiniDJ's design, MiniDJ must never mute a routed app, and sending the app's sound into the cable is the right approach.
+3. **In this run, music came back within the five-second promise in every case measured.** The promise is that after MiniDJ stops by any means, a routed app must be audible on the normal device within five seconds. Each first-heard time is the end of the first recording that heard the music again; the full-level time is the end of the first recording at full level (above -20 dB).
+   - Cable switched off: first heard 2075 ms after the switch-off; full level by 3585 ms (P4).
+   - MiniDJ stand-in killed: first heard 2105 ms after the kill; full level by 3609 ms (P9).
+   - MiniDJ stand-in frozen: first heard 3075 ms after the last heartbeat; full level by 4587 ms, which is the figure closest to five seconds (P10). Most of the first-heard time is the guard's 3 second timeout.
+   - Whole process tree killed: the guard, which outlives the tree kill, switched the cable off 364 ms after the kill (P11). P11 measures the cable switching off, not the music; P4 and P9 show the music back on the speakers within about 2.1 s once the cable is off.
    - The fastest times (P4, P9) are near the method's floor of about 2.0 s, so the true times may be shorter.
-4. **Windows re-applies a remembered route when the cable returns.** An app whose route Windows remembers, started while the cable was off, played on the normal device (2065 ms). When the cable came back on it moved to the cable by itself (2107 ms) (P6).
+4. **In this run, Windows re-applied a remembered route when the cable returned.** An app whose route Windows remembers, started while the cable was off, played on the normal device (2065 ms). When the cable came back on it moved to the cable by itself (2107 ms) (P6).
 
 ### How close the margins were
 
@@ -95,6 +99,7 @@ These proofs used keys sent by a test program. "The witness" is a second test pr
 - The music app was a test tone, not Spotify.
 - Keys were injected by a program, not typed on a real keyboard, so Windows' own behaviour for Shift with the keypad while Num Lock is on was not exercised.
 - Recording from the cable needed the machine's microphone privacy setting turned on, which the test setup did itself.
+- The guard was tested with a stand-in process in MiniDJ's place, not with MiniDJ itself being killed or frozen; the app's own use of the guard is tested separately.
 - Times come from two-second recordings, so they cannot show anything faster than about two seconds.
 
 These points are checked by hand in the preview checklist (`docs/preview-checklist.md`), which is written when the preview is handed over.
