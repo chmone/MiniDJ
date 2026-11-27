@@ -403,12 +403,13 @@ The proofs. `T` is a `test tone --hz 440 --seconds 120` process started for the 
 | P10 | yes | As P9, but keep `D` alive and stop rewriting `F` | Reason `heartbeat`; heard on Scream within 5 s of the last rewrite. |
 | P11 | yes | As P9, but have `D` itself start the guard, then `taskkill /F /T` on `D`; and separately write `stop` to `F` | After the tree kill the guard still switched the cable off. After `stop` the guard exited and left the cable on. |
 | P12 | yes | `guard check --app-exe NoSuchApp.exe` with the cable on | Cable reports `disabled`. |
-| P13 | yes | Start `test witness`, then `keys` with a table binding `kp:8` and `kp:enter` (Num Lock off entries) and the switch on. Make sure Num Lock is off. `test sendkeys kp8 kp9 a` | `keys` printed down and up for `kp:8` only. The witness saw `kp9` and `a` and did not see `kp8`. |
+| P13 | yes | Start `test witness`, then `keys` with a table binding `kp:8` and `kp:enter` (Num Lock off entries) and the switch on. Make sure Num Lock is off. `test sendkeys kp8 kp9 a` | `keys` printed down and up for `kp:8` only. The witness saw `kp9` and `a` and did not see `kp8`. The Num Lock state in the `keys` ready line agrees with PowerShell's `[console]::NumberLock`. |
 | P14 | yes | `test sendkeys numlock kp8 numlock` | `keys` printed `{"numLockOff":false}` then `{"numLockOff":true}`, printed nothing for `kp8`, and the witness saw `kp8`. |
 | P15 | yes | `test sendkeys kpenter:down kp9 kpenter:up` | `keys` printed `kp:enter` down, `kp:9` down and up with `m` 16, `kp:enter` up. The witness saw none of them. |
 | P16 | yes | Close the standard input of `keys`, then `test sendkeys kp8` | The `keys` process has exited and the witness saw `kp8`. |
 | P17 | no | Create a local standard user and a scheduled task that runs `audio cable off` as that user; run it | Report the exit code: 0 means switching needs no admin rights, 5 means it does. |
-| P18 | no | `test muted-capture --seconds 2` | Report both levels: `mutedDb` close to `unmutedDb` means an app can be captured while muted. |
+| P18 | no | `test muted-capture --seconds 2`, run last, followed by a fresh tone on the default device | Report both levels: `mutedDb` close to `unmutedDb` means an app can be captured while muted. The fresh tone afterwards must be audible (no mute left behind). |
+| P19 | yes | Num Lock on; `keys` with one entry binding `kp:8` with Ctrl that ignores Num Lock, switch on; `test sendkeys ctrl+kp8` | `keys` printed `kp:8` down and up with `m` 1. The witness did not see keypad 8. |
 
 - [ ] **Step 1: Write the vendor script, the setup script, the proofs runner and the workflow**
 
@@ -424,7 +425,7 @@ Read the `proofs` job's summary and log. Expected on the first run: a failure so
 
 - [ ] **Step 3: Fix what the runner shows until P1 to P16 pass**
 
-Fix the helper or the setup, never the thresholds. Each fix is its own commit with a message saying what the runner showed. If runner setup itself cannot produce two working sound devices after reasonable effort on both `windows-latest` and `windows-2022`, stop and report to the owner: the proofs would then need a real PC.
+Fix the helper or the setup, never the thresholds. Each fix is its own commit with a message saying what the runner showed. P19 counts with P1 to P16 as required. If runner setup itself cannot produce two working sound devices after reasonable effort on both `windows-latest` and `windows-2022`, stop and report to the owner: the proofs would then need a real PC.
 
 If P4 or P6 cannot be made to pass because Windows does not move a routed app back to the default device when the cable is switched off, stop this plan here and report to the owner. The design's fallback (undo routing per app, plus Windows' own pass-through) needs its own plan.
 
