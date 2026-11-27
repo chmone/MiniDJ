@@ -5,8 +5,10 @@
 //
 // Tries the URLs in vendor/vendor.lock.json in order. A download is accepted only when its SHA-256 is
 // the one recorded for that URL under "sha256", or, with --allow-unpinned, when no hash is recorded
-// for it. A recorded hash that does not match is always refused. On success it prints
-// {"name":"vbcable","url":"…","sha256":"…"} and exits 0; otherwise it exits 1.
+// for it. A recorded hash that does not match is always refused, as is a download that is not a zip
+// file; the next URL is then tried. A package that is accepted but cannot be unpacked ends the script
+// with exit 1 (no further URL is tried). On success it prints {"name":"vbcable","url":"…","sha256":"…"}
+// and exits 0; otherwise it exits 1.
 // Node built-ins only. The package is never committed: vendor/vbcable/ is git-ignored.
 
 import { createHash } from 'node:crypto';
@@ -43,16 +45,19 @@ const entry = lock?.vbcable;
 if (!entry || !Array.isArray(entry.urls) || entry.urls.length === 0) fail(`${lockPath}: vbcable.urls is missing`);
 const pinned = entry.sha256 ?? {};
 
-/** Runs a program, returning a short description of the failure or null on success. */
+/** Runs a program: `ok` only when it ran and exited 0; `note` describes what went wrong or what it printed. */
 function tryRun(file, argv, env = process.env) {
   const r = spawnSync(file, argv, { encoding: 'utf8', timeout: UNPACK_TIMEOUT_MS, env });
   const output = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim();
-  if (r.error) return `${file}: ${r.error.message}`;
-  if (r.status !== 0) return `${file} exited ${r.status}${output ? `: ${output}` : ''}`;
-  return output ? `${file} printed: ${output}` : null;
+  if (r.error) return { ok: false, note: `${file}: ${r.error.message}` };
+  if (r.status !== 0) return { ok: false, note: `${file} exited ${r.status}${output ? `: ${output}` : ''}` };
+  return { ok: true, note: output ? `${file} printed: ${output}` : null };
 }
 
-/** Unpacks `zip` into `dir` with a tool the platform has; an attempt that leaves `dir` empty has failed. */
+/**
+ * Unpacks `zip` into `dir` with a tool the platform has. An attempt has failed when its tool did not
+ * exit 0 (even if it left files behind) or when it left `dir` empty; the next tool is then tried.
+ */
 function unpack(zip, dir) {
   const attempts = [];
   if (process.platform === 'win32') {
@@ -76,9 +81,9 @@ function unpack(zip, dir) {
   for (const [file, argv, env] of attempts) {
     rmSync(dir, { recursive: true, force: true });
     mkdirSync(dir, { recursive: true });
-    const note = tryRun(file, argv, env);
-    if (readdirSync(dir).length > 0) return;
-    errors.push(note ?? `${file} exited 0 but unpacked nothing`);
+    const { ok, note } = tryRun(file, argv, env);
+    if (ok && readdirSync(dir).length > 0) return;
+    errors.push(ok ? `${file} exited 0 but unpacked nothing${note ? ` (${note})` : ''}` : note);
   }
   throw new Error(`could not unpack: ${errors.join('; ')}`);
 }

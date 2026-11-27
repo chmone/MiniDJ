@@ -8,6 +8,9 @@ on:
       - 'scripts/fetch-vendor.mjs'
       - 'vendor/**'
       - '.github/workflows/windows.yml'
+# The proofs run third-party driver tools as administrator; nothing here writes to the repository.
+permissions:
+  contents: read
 jobs:
   proofs:
     runs-on: windows-latest
@@ -35,6 +38,7 @@ jobs:
       - name: Upload the proof results
         uses: actions/upload-artifact@v4
         if: always() && steps.proofs.outcome != 'skipped'
+        timeout-minutes: 5
         with:
           name: windows-proofs
           path: |
@@ -47,9 +51,21 @@ jobs:
       - name: Upload the setup logs
         uses: actions/upload-artifact@v4
         if: always() && steps.proofs.outcome == 'skipped'
+        timeout-minutes: 5
         with:
           name: windows-setup
           path: |
             windows-setup.json
             windows-setup.log
           if-no-files-found: ignore
+      # The upload fails only when none of its files exists, so check each one: once the proofs have
+      # run, a missing result file or log fails the job.
+      - name: Check that every result file was written
+        if: always() && steps.proofs.outcome != 'skipped'
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          $missing = @('windows-proofs.json', 'windows-proofs.log', 'windows-setup.json', 'windows-setup.log') |
+            Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }
+          if ($missing) { Write-Host "::error::missing result files: $($missing -join ', ')"; exit 1 }
+          Write-Host 'all four result files are present'

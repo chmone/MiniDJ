@@ -10,6 +10,10 @@ scripts\fetch-vendor.mjs. Writes windows-setup.json (which way the cable was ins
 windows-setup.log in the current directory. Every external program runs under a time limit, so a
 dialog nobody can click ends in a clear failure instead of a hang.
 
+It changes machine-wide settings: it trusts certificates as root and trusted publisher, installs
+kernel drivers, and forces the microphone privacy policy on. It is meant for a throwaway CI machine
+only, and refuses to run anywhere else unless -ThisMachineIsThrowaway is given.
+
 .EXAMPLE
 pwsh tests/windows/setup-audio.ps1 -Helper native/helper/target/release/minidj-helper.exe
 #>
@@ -17,8 +21,17 @@ param(
     [Parameter(Mandatory = $true)] [string] $Helper,
     [string] $VendorDir = (Join-Path $PSScriptRoot '..\..\vendor\vbcable'),
     [string] $WorkDir = (Join-Path ([System.IO.Path]::GetTempPath()) 'minidj-setup'),
-    [string] $ResultFile = 'windows-setup.json'
+    [string] $ResultFile = 'windows-setup.json',
+    [switch] $ThisMachineIsThrowaway
 )
+
+# This must stay the first thing the script does: nothing may change before it.
+if ($env:GITHUB_ACTIONS -ne 'true' -and -not $ThisMachineIsThrowaway) {
+    Write-Host 'setup-audio: refusing to run. This script trusts its own certificates as root, installs'
+    Write-Host 'drivers and forces the microphone policy on, machine-wide. It is for a throwaway GitHub'
+    Write-Host 'Actions runner. To run it on another machine you are prepared to discard, pass -ThisMachineIsThrowaway.'
+    exit 2
+}
 
 $ErrorActionPreference = 'Stop'
 # Exit codes of programs are checked where they matter; a non-zero one must not end the script by itself.
