@@ -16,9 +16,14 @@
 ;   CableInstalledByMiniDJ  DWORD 1 once this installer has installed the cable itself
 ;   ManageCable             DWORD 1 when MiniDJ may manage the cable, 0 when it must leave it alone
 ; "Managing" the cable means switching it off and on, the sign-in check, and sending apps into it.
-; Two empty marker files in $INSTDIR\resources\vbcable tell the app, and are made again on every install:
-;   installed-by-minidj     when CableInstalledByMiniDJ is 1
-;   leave-alone             when the cable is not to be managed
+;
+; The rule: MiniDJ may use the cable only when this installer said so. No yes on record, or anything
+; going wrong, means hands off. This installer is the only place that installs the cable, puts the
+; default devices back and asks for consent. Two empty marker files in $INSTDIR\resources\vbcable tell
+; the app, and are made again (or deleted) on every install:
+;   managed-by-minidj       the app may manage the cable; only when this install decided "managed"
+;   installed-by-minidj     the cable is MiniDJ's own: CableInstalledByMiniDJ is 1
+; (A "leave-alone" file from an earlier build of this installer is deleted on every install.)
 
 !include LogicLib.nsh
 !include FileFunc.nsh
@@ -118,9 +123,9 @@
     StrCpy $miniDJManage 1
     StrCpy $miniDJCable "managed"
   ${Else}
-    ; Record nothing: the app deals with a missing cable, and can install it later.
+    ; Record nothing. Running Setup again is what installs the cable.
     ${IfNot} ${Silent}
-      MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST|MB_SETFOREGROUND "VB-CABLE was not installed. MiniDJ will still start, but Spotify will not play through it until the cable is installed. You can install it later from MiniDJ's menu." /SD IDOK
+      MessageBox MB_OK|MB_ICONEXCLAMATION|MB_TOPMOST|MB_SETFOREGROUND "VB-CABLE was not installed. MiniDJ will still start, but Spotify will not play through it. To install the cable, run MiniDJ Setup again." /SD IDOK
     ${EndIf}
     StrCpy $miniDJCable "none"
   ${EndIf}
@@ -157,7 +162,6 @@
   Var /GLOBAL miniDJSaved        ; 1 when step a saved the defaults
   Var /GLOBAL miniDJInstalledBy  ; the record's CableInstalledByMiniDJ ("" when absent)
   Var /GLOBAL miniDJManage       ; the record's ManageCable ("" when absent)
-  Var /GLOBAL miniDJWasManaged   ; 1 when the record said "managed" before this install
   Var /GLOBAL miniDJCable        ; managed | alone | none | unknown, decided in step b
   Var /GLOBAL miniDJTries
   Var /GLOBAL miniDJFile
@@ -166,11 +170,6 @@
 
   ReadRegDWORD $miniDJInstalledBy HKCU "${MINIDJ_RECORD_KEY}" "CableInstalledByMiniDJ"
   ReadRegDWORD $miniDJManage HKCU "${MINIDJ_RECORD_KEY}" "ManageCable"
-  StrCpy $miniDJWasManaged 0
-  ${If} $miniDJInstalledBy == 1
-  ${OrIf} $miniDJManage == 1
-    StrCpy $miniDJWasManaged 1
-  ${EndIf}
 
   ; a. Save the default devices: installing the driver may make the cable the default.
   StrCpy $miniDJSaved 0
@@ -186,7 +185,8 @@
   ${ElseIf} $miniDJExit == 0
     !insertmacro MiniDJ_DecideExistingCable
   ${Else}
-    ; The helper could not tell (it may have been blocked): touch nothing of the cable.
+    ; The helper could not tell (it may have been blocked): touch nothing of the cable; step d follows
+    ; the record.
     StrCpy $miniDJCable "unknown"
   ${EndIf}
   DetailPrint "MiniDJ: cable: $miniDJCable"
@@ -196,39 +196,41 @@
     !insertmacro MiniDJ_Helper $miniDJExit `audio defaults restore --file "${MINIDJ_DEFAULTS}"`
   ${EndIf}
 
-  ; d. Act on the decision.
+  ; d. Act on the decision. Only "managed" (or "unknown" with a yes on record) lets the app use the cable.
   ${If} $miniDJCable == "managed"
+    ; Switch it off until MiniDJ runs, guard it at sign-in, and tell the app it may use it.
     !insertmacro MiniDJ_Helper $miniDJExit "audio cable off"
     !insertmacro MiniDJ_AddGuard
-    Delete "${MINIDJ_CABLE_DIR}\leave-alone"
+    !insertmacro MiniDJ_Marker "managed-by-minidj"
 
   ${ElseIf} $miniDJCable == "alone"
-    !insertmacro MiniDJ_Marker "leave-alone"
+    ; Hands off: no cable command; remove what an earlier install registered.
     !insertmacro MiniDJ_RemoveGuard
-    ${If} $miniDJWasManaged == 1
-      ; MiniDJ had been keeping the cable off; it is the user's again.
-      !insertmacro MiniDJ_Helper $miniDJExit "audio cable on"
-    ${EndIf}
+    Delete "${MINIDJ_CABLE_DIR}\managed-by-minidj"
 
   ${ElseIf} $miniDJCable == "none"
-    ; Without a cable the guard and the shortcut do nothing; they are ready if the app installs one later.
-    !insertmacro MiniDJ_AddGuard
-    Delete "${MINIDJ_CABLE_DIR}\leave-alone"
+    ; No cable, and it could not be installed: as "alone". With no cable there is nothing to guard, and
+    ; a cable the user installs on their own later must not be switched off at sign-in. Running Setup
+    ; again installs the cable and registers everything.
+    !insertmacro MiniDJ_RemoveGuard
+    Delete "${MINIDJ_CABLE_DIR}\managed-by-minidj"
 
   ${Else}
-    ; "unknown": run no cable command, and follow the record as it stands, so that a cable the user
-    ; asked MiniDJ to leave alone stays left alone. With no record, do as for "none".
-    ${If} $miniDJWasManaged != 1
-    ${AndIf} $miniDJManage == 0
-      !insertmacro MiniDJ_Marker "leave-alone"
-      !insertmacro MiniDJ_RemoveGuard
-    ${Else}
+    ; "unknown" (the helper could not run): no cable command; follow the record, which step b did not
+    ; change. A yes on record (MiniDJ's own cable, or ManageCable = 1): register as for "managed".
+    ; Anything else, including no record: as "alone".
+    ${If} $miniDJInstalledBy == 1
+    ${OrIf} $miniDJManage == 1
       !insertmacro MiniDJ_AddGuard
-      Delete "${MINIDJ_CABLE_DIR}\leave-alone"
+      !insertmacro MiniDJ_Marker "managed-by-minidj"
+    ${Else}
+      !insertmacro MiniDJ_RemoveGuard
+      Delete "${MINIDJ_CABLE_DIR}\managed-by-minidj"
     ${EndIf}
   ${EndIf}
 
-  ; e. Tell the app whether the cable is MiniDJ's own.
+  ; e. Tell the app whether the cable is MiniDJ's own, and drop the old "leave-alone" marker.
+  Delete "${MINIDJ_CABLE_DIR}\leave-alone"
   ${If} $miniDJInstalledBy == 1
     !insertmacro MiniDJ_Marker "installed-by-minidj"
   ${Else}
@@ -268,12 +270,18 @@
   ClearErrors
   ${GetOptions} $miniDJUnParams "/S" $miniDJUnOption
   ${If} ${Errors}
-    ; Not silent: offer to remove the driver MiniDJ installed, then forget the record.
+    ; Not silent. The cable has already been switched off above if it was managed.
     ${If} $miniDJUnInstalledBy == 1
-      ${If} ${Cmd} `MessageBox MB_YESNO|MB_ICONQUESTION|MB_TOPMOST|MB_SETFOREGROUND "Remove the VB-CABLE audio driver as well?" IDYES`
+      ; MiniDJ's own cable: offer to remove the driver, default No (removing it is harder to undo).
+      ${If} ${Cmd} `MessageBox MB_YESNO|MB_DEFBUTTON2|MB_ICONQUESTION|MB_TOPMOST|MB_SETFOREGROUND "Remove the VB-CABLE audio driver as well?$\r$\n$\r$\nMiniDJ installed it. If you keep it, it stays switched off." IDYES`
         !insertmacro MiniDJ_RunCableSetup "-u -h"
       ${EndIf}
+    ${ElseIf} $miniDJUnManage == 1
+      ; A cable that was there before MiniDJ, which the user let MiniDJ manage: it stays installed, and
+      ; is now switched off. Say how to get it back.
+      MessageBox MB_OK|MB_ICONINFORMATION|MB_TOPMOST|MB_SETFOREGROUND "VB-CABLE was on this PC before MiniDJ, so it stays installed. It is switched off now, so that Spotify keeps playing through your speakers.$\r$\n$\r$\nTo use VB-CABLE again, switch on CABLE Input and CABLE Output in Windows sound settings, and set Spotify's output back to Default in the volume mixer."
     ${EndIf}
+    ; Then forget the record.
     DeleteRegKey HKCU "${MINIDJ_RECORD_KEY}"
   ${Else}
     ; Silent (or an upgrade): the driver and the record stay.
