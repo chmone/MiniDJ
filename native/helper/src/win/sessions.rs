@@ -1,12 +1,12 @@
 //! `audio sessions`: the apps that have sound sessions open on active playback endpoints.
 
-use super::endpoints;
-use super::{Context, Result};
+use super::endpoints::{self, Endpoint};
+use super::{Context, HelperError, Result};
 use serde_json::{json, Value};
 use windows::core::{Interface, PWSTR};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Media::Audio::{
-    eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, DEVICE_STATE_ACTIVE,
+    eRender, AudioSessionStateActive, IAudioSessionControl2, IAudioSessionManager2, ISimpleAudioVolume, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::CLSCTX_ALL;
 use windows::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
@@ -35,10 +35,10 @@ fn exe_name(pid: u32) -> Option<String> {
     }
 }
 
-/// Every sound session on every active playback endpoint, skipping the system sounds session (pid 0).
-pub fn list() -> Result<Vec<Session>> {
+/// Visits every sound session on every active playback endpoint with its process id,
+/// skipping the system sounds session (pid 0).
+fn each(mut visit: impl FnMut(&Endpoint, &IAudioSessionControl2, u32) -> Result<()>) -> Result<()> {
     let en = endpoints::enumerator()?;
-    let mut out = Vec::new();
     for endpoint in endpoints::list(&en, eRender, DEVICE_STATE_ACTIVE)? {
         // SAFETY: plain COM calls on live objects.
         unsafe {
@@ -49,21 +49,46 @@ pub fn list() -> Result<Vec<Session>> {
                 let control = sessions.GetSession(i).context("IAudioSessionEnumerator::GetSession")?;
                 let Ok(control) = control.cast::<IAudioSessionControl2>() else { continue };
                 let Ok(pid) = control.GetProcessId() else { continue };
-                if pid == 0 {
-                    continue;
+                if pid != 0 {
+                    visit(&endpoint, &control, pid)?;
                 }
-                let active = control.GetState().map(|s| s == AudioSessionStateActive).unwrap_or(false);
-                out.push(Session {
-                    pid,
-                    exe: exe_name(pid).unwrap_or_default(),
-                    device: endpoint.name.clone(),
-                    device_id: endpoint.id.clone(),
-                    active,
-                });
             }
         }
     }
+    Ok(())
+}
+
+/// Every sound session on every active playback endpoint, skipping the system sounds session (pid 0).
+pub fn list() -> Result<Vec<Session>> {
+    let mut out = Vec::new();
+    each(|endpoint, control, pid| {
+        // SAFETY: plain COM call on a live session.
+        let active = unsafe { control.GetState() }.map(|s| s == AudioSessionStateActive).unwrap_or(false);
+        out.push(Session {
+            pid,
+            exe: exe_name(pid).unwrap_or_default(),
+            device: endpoint.name.clone(),
+            device_id: endpoint.id.clone(),
+            active,
+        });
+        Ok(())
+    })?;
     Ok(out)
+}
+
+/// Mutes or unmutes every sound session of process `pid`, through its simple volume control.
+pub fn set_mute(pid: u32, mute: bool) -> Result<()> {
+    let mut found = false;
+    each(|_, control, session_pid| {
+        if session_pid == pid {
+            let volume = control.cast::<ISimpleAudioVolume>().context("ISimpleAudioVolume")?;
+            // SAFETY: plain COM call on a live session; no event context.
+            unsafe { volume.SetMute(mute, std::ptr::null()) }.context("ISimpleAudioVolume::SetMute")?;
+            found = true;
+        }
+        Ok(())
+    })?;
+    if found { Ok(()) } else { Err(HelperError::Other(format!("no sound session for process {pid}"))) }
 }
 
 pub fn sessions_json() -> Result<Value> {

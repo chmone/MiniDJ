@@ -5,9 +5,15 @@ mod defaults;
 mod endpoints;
 mod guard;
 mod hook;
+mod listen;
+mod muted;
 mod policy;
 mod route;
+mod sendkeys;
 mod sessions;
+mod stream;
+mod tone;
+mod witness;
 
 use crate::cli::{CableOp, Command};
 use serde_json::Value;
@@ -69,7 +75,12 @@ pub fn run(cmd: &Command) -> Result<Value> {
         }
         Command::GuardCheck { app_exe, matcher } => guard::check(app_exe, matcher),
         Command::Keys => hook::run().map(|never| match never {}),
-        _ => Err(HelperError::Other("not implemented".into())),
+        Command::Tone { hz, seconds } => tone::run(*hz, *seconds),
+        Command::Listen { source, hz, seconds } => listen::run(source, *hz, *seconds),
+        Command::Witness { seconds } => witness::run(*seconds),
+        Command::SendKeys { steps } => sendkeys::run(steps),
+        Command::MutedCapture { seconds } => muted::run(*seconds),
+        Command::Version => Ok(crate::version_json()),
     }
 }
 

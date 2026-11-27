@@ -1,6 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-// The portable modules are consumed by the Windows implementations added in later tasks.
-#![allow(dead_code)]
+// Off Windows only `version` runs, so most of the portable code is unused there.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 mod cli;
 mod decider;
@@ -18,6 +18,8 @@ fn print_error(message: &str) {
     println!("{}", serde_json::json!({ "error": message }));
 }
 
+fn version_json() -> serde_json::Value { serde_json::json!({ "version": env!("CARGO_PKG_VERSION") }) }
+
 fn main() {
     let owned: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = owned.iter().map(String::as_str).collect();
@@ -26,7 +28,7 @@ fn main() {
             print_error(&message);
             exit(1);
         }
-        Ok(cli::Command::Version) => println!(r#"{{"version":"0.1.0"}}"#),
+        Ok(cli::Command::Version) => println!("{}", version_json()),
         Ok(cmd) => exit(run_platform(&cmd)),
     }
 }
@@ -38,12 +40,15 @@ fn run_platform(_cmd: &cli::Command) -> i32 {
 }
 
 /// Runs a command on Windows, prints its JSON and returns the exit code.
+/// A command that printed its own output returns `null`, and nothing more is printed.
 #[cfg(windows)]
 fn run_platform(cmd: &cli::Command) -> i32 {
     use std::io::Write;
     match win::run(cmd) {
         Ok(value) => {
-            println!("{value}");
+            if !value.is_null() {
+                println!("{value}");
+            }
             let _ = std::io::stdout().flush();
             win::after_output(cmd);
             0

@@ -31,8 +31,95 @@ pub enum Command {
     Tone { hz: f32, seconds: f32 },
     Listen { source: Source, hz: f32, seconds: f32 },
     Witness { seconds: f32 },
-    SendKeys { tokens: Vec<String> },
+    SendKeys { steps: Vec<KeyStep> },
     MutedCapture { seconds: f32 },
+}
+
+/// A key `test sendkeys` can send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendKey { Kp(u8), KpDot, KpDiv, KpMul, KpSub, KpAdd, KpEnter, NumLock, Letter(char) }
+
+/// One step of `test sendkeys`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyStep {
+    Press { key: SendKey, ctrl: bool },
+    Down { key: SendKey, ctrl: bool },
+    Up { key: SendKey, ctrl: bool },
+    Sleep(u64),
+}
+
+/// What one key event carries: the virtual key, the scan code and whether it is an extended key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyCodes { pub vk: u16, pub scan: u16, pub extended: bool }
+
+pub const CTRL_CODES: KeyCodes = KeyCodes { vk: 0x11, scan: 0x1D, extended: false };
+
+/// Scan codes of the keypad digits 0 to 9.
+const KP_SCAN: [u16; 10] = [0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49];
+/// Virtual keys of the keypad digits 0 to 9 with Num Lock off (their navigation form).
+const KP_NAV_VK: [u16; 10] = [0x2D, 0x23, 0x28, 0x22, 0x25, 0x0C, 0x27, 0x24, 0x26, 0x21];
+
+impl SendKey {
+    /// The codes a keyboard sends for this key; keypad digits and the dot depend on Num Lock.
+    pub fn codes(self, num_lock_on: bool) -> KeyCodes {
+        let plain = |vk, scan| KeyCodes { vk, scan, extended: false };
+        match self {
+            SendKey::Kp(d) => {
+                let d = usize::from(d.min(9));
+                plain(if num_lock_on { 0x60 + d as u16 } else { KP_NAV_VK[d] }, KP_SCAN[d])
+            }
+            SendKey::KpDot => plain(if num_lock_on { 0x6E } else { 0x2E }, 0x53),
+            SendKey::KpMul => plain(0x6A, 0x37),
+            SendKey::KpSub => plain(0x6D, 0x4A),
+            SendKey::KpAdd => plain(0x6B, 0x4E),
+            SendKey::KpDiv => KeyCodes { vk: 0x6F, scan: 0x35, extended: true },
+            SendKey::KpEnter => KeyCodes { vk: 0x0D, scan: 0x1C, extended: true },
+            SendKey::NumLock => plain(0x90, 0x45),
+            SendKey::Letter(_) => plain(0x41, 0x1E),
+        }
+    }
+}
+
+fn parse_send_key(name: &str) -> Option<SendKey> {
+    Some(match name {
+        "kpdot" => SendKey::KpDot, "kpdiv" => SendKey::KpDiv, "kpmul" => SendKey::KpMul,
+        "kpsub" => SendKey::KpSub, "kpadd" => SendKey::KpAdd, "kpenter" => SendKey::KpEnter,
+        "numlock" => SendKey::NumLock, "a" => SendKey::Letter('a'),
+        _ => {
+            let d = name.strip_prefix("kp")?;
+            if d.len() != 1 || !d.as_bytes()[0].is_ascii_digit() {
+                return None;
+            }
+            SendKey::Kp(d.as_bytes()[0] - b'0')
+        }
+    })
+}
+
+/// Parses `test sendkeys` tokens: `[ctrl+]<key>[:down|:up]` or `sleep:<ms>`.
+pub fn parse_sendkeys(tokens: &[&str]) -> Result<Vec<KeyStep>, String> {
+    tokens
+        .iter()
+        .map(|&token| {
+            if let Some(ms) = token.strip_prefix("sleep:") {
+                return ms.parse().map(KeyStep::Sleep).map_err(|_| format!("sendkeys: bad sleep {token}"));
+            }
+            let (ctrl, rest) = match token.strip_prefix("ctrl+") {
+                Some(rest) => (true, rest),
+                None => (false, token),
+            };
+            let (name, half) = match rest.split_once(':') {
+                Some((name, half)) => (name, Some(half)),
+                None => (rest, None),
+            };
+            let key = parse_send_key(name).ok_or_else(|| format!("sendkeys: unknown key in {token}"))?;
+            match half {
+                None => Ok(KeyStep::Press { key, ctrl }),
+                Some("down") => Ok(KeyStep::Down { key, ctrl }),
+                Some("up") => Ok(KeyStep::Up { key, ctrl }),
+                Some(_) => Err(format!("sendkeys: unknown suffix in {token}")),
+            }
+        })
+        .collect()
 }
 
 struct Opts { values: HashMap<&'static str, String>, flags: HashSet<&'static str> }
@@ -73,10 +160,15 @@ impl Opts {
         v.parse().map_err(|_| format!("{name}: not a number: {v}"))
     }
 
-    fn seconds(&self) -> Result<f32, String> {
-        let s: f32 = self.number("--seconds")?;
-        if s.is_finite() && s >= 0.0 { Ok(s) } else { Err("--seconds: out of range".into()) }
+    /// A finite number greater than zero.
+    fn positive(&self, name: &'static str) -> Result<f32, String> {
+        let v: f32 = self.number(name)?;
+        if v.is_finite() && v > 0.0 { Ok(v) } else { Err(format!("{name}: out of range")) }
     }
+
+    fn seconds(&self) -> Result<f32, String> { self.positive("--seconds") }
+
+    fn hz(&self) -> Result<f32, String> { self.positive("--hz") }
 
     fn flag(&self, name: &'static str) -> bool { self.flags.contains(name) }
 }
@@ -180,7 +272,7 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
     match sub {
         "tone" => {
             let o = Opts::new(rest, &["--hz", "--seconds"], &[])?;
-            Ok(Command::Tone { hz: o.number("--hz")?, seconds: o.seconds()? })
+            Ok(Command::Tone { hz: o.hz()?, seconds: o.seconds()? })
         }
         "listen" => {
             let o = Opts::new(rest, &["--capture", "--loopback", "--hz", "--seconds"], &[])?;
@@ -190,7 +282,7 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
                 (None, Some(l)) => Source::Loopback(l),
                 (None, None) => return Err("test listen: --capture or --loopback is required".into()),
             };
-            Ok(Command::Listen { source, hz: o.number("--hz")?, seconds: o.seconds()? })
+            Ok(Command::Listen { source, hz: o.hz()?, seconds: o.seconds()? })
         }
         "witness" => {
             let o = Opts::new(rest, &["--seconds"], &[])?;
@@ -204,7 +296,7 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
             if rest.is_empty() {
                 return Err("test sendkeys: at least one token is required".into());
             }
-            Ok(Command::SendKeys { tokens: rest.iter().map(|s| s.to_string()).collect() })
+            Ok(Command::SendKeys { steps: parse_sendkeys(rest)? })
         }
         other => Err(format!("test: unknown subcommand {other}")),
     }
@@ -222,5 +314,38 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
     assert_eq!(parse(&["guard", "check", "--app-exe", "MiniDJ.exe"]), Ok(Command::GuardCheck { app_exe: "MiniDJ.exe".into(), matcher: DEFAULT_MATCH.into() }));
     assert_eq!(parse(&["test", "listen", "--loopback", "Scream", "--hz", "440", "--seconds", "2"]), Ok(Command::Listen { source: Source::Loopback("Scream".into()), hz: 440.0, seconds: 2.0 }));
     assert!(parse(&["audio", "route", "set"]).is_err()); assert!(parse(&["audio", "route", "set", "--pid", "x"]).is_err()); assert!(parse(&["nope"]).is_err()); assert!(parse(&[]).is_err());
+  }
+  #[test] fn parses_sendkeys_tokens() {
+    let s = parse_sendkeys(&["kp8", "ctrl+kp9", "kpenter:down", "sleep:200", "kpenter:up", "numlock", "a"]).unwrap();
+    assert_eq!(s.len(), 7); assert_eq!(s[0], KeyStep::Press { key: SendKey::Kp(8), ctrl: false }); assert_eq!(s[1], KeyStep::Press { key: SendKey::Kp(9), ctrl: true });
+    assert_eq!(s[2], KeyStep::Down { key: SendKey::KpEnter, ctrl: false }); assert_eq!(s[3], KeyStep::Sleep(200)); assert_eq!(s[5], KeyStep::Press { key: SendKey::NumLock, ctrl: false }); assert_eq!(s[6], KeyStep::Press { key: SendKey::Letter('a'), ctrl: false });
+    assert!(parse_sendkeys(&["kp12"]).is_err()); assert!(parse_sendkeys(&["sleep:x"]).is_err());
+  }
+  #[test] fn hz_and_seconds_must_be_positive_and_finite() {
+    assert_eq!(parse(&["test", "tone", "--hz", "440", "--seconds", "0.5"]), Ok(Command::Tone { hz: 440.0, seconds: 0.5 }));
+    for (hz, seconds) in [("0", "1"), ("-440", "1"), ("NaN", "1"), ("inf", "1"), ("440", "0"), ("440", "-1"), ("440", "NaN"), ("440", "inf")] {
+      assert!(parse(&["test", "tone", "--hz", hz, "--seconds", seconds]).is_err(), "{hz} {seconds}");
+    }
+    assert!(parse(&["test", "witness", "--seconds", "0"]).is_err());
+  }
+  #[test] fn sent_keypad_keys_are_what_the_hook_identifies() {
+    use crate::keyid::{identify, KeyId};
+    let pairs = [(SendKey::KpDot, KeyId::KpDot), (SendKey::KpDiv, KeyId::KpDiv), (SendKey::KpMul, KeyId::KpMul), (SendKey::KpSub, KeyId::KpSub), (SendKey::KpAdd, KeyId::KpAdd), (SendKey::KpEnter, KeyId::KpEnter)];
+    for on in [true, false] {
+      let digits = (0..10).map(|d| (SendKey::Kp(d), KeyId::Kp(d)));
+      for (key, id) in digits.chain(pairs) { let c = key.codes(on); assert_eq!(identify(c.vk.into(), c.scan.into(), c.extended as u32), Some(id), "{key:?} {on}"); }
+    }
+    assert_eq!(SendKey::Kp(8).codes(true), KeyCodes { vk: 0x68, scan: 0x48, extended: false });
+    assert_eq!(SendKey::Kp(8).codes(false), KeyCodes { vk: 0x26, scan: 0x48, extended: false });
+    assert_eq!(SendKey::KpDot.codes(false), KeyCodes { vk: 0x2E, scan: 0x53, extended: false });
+    assert_eq!(SendKey::NumLock.codes(true), KeyCodes { vk: 0x90, scan: 0x45, extended: false });
+    assert_eq!(SendKey::Letter('a').codes(false), KeyCodes { vk: 0x41, scan: 0x1E, extended: false });
+    assert_eq!(identify(0x41, 0x1E, 0), None);
+  }
+  #[test] fn sendkeys_halves_and_bad_tokens() {
+    assert_eq!(parse_sendkeys(&["ctrl+kpdot:up", "kp0:down"]), Ok(vec![KeyStep::Up { key: SendKey::KpDot, ctrl: true }, KeyStep::Down { key: SendKey::Kp(0), ctrl: false }]));
+    for bad in ["b", "kp", "kpx", "kp8:sideways", "ctrl+sleep:5", "sleep:-1", "ctrl+", "kp8:down:up"] { assert!(parse_sendkeys(&[bad]).is_err(), "{bad}"); }
+    assert!(parse(&["test", "sendkeys", "kp1", "nope"]).is_err());
+    assert_eq!(parse(&["test", "sendkeys", "kp1"]), Ok(Command::SendKeys { steps: vec![KeyStep::Press { key: SendKey::Kp(1), ctrl: false }] }));
   }
 }
