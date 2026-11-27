@@ -1,12 +1,18 @@
-import { app, BrowserWindow, session } from 'electron';
+import { app, BrowserWindow, session, shell, systemPreferences } from 'electron';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { handleAppProtocol, registerAppScheme } from './appProtocol';
 import type { Settings } from '../shared/settings';
+import type { EngineState, RoutingState } from '../shared/state';
 import type { AppCommand } from './bus';
 import { Bus } from './bus';
+import { HelperAudioCtl, NullAudioCtl, type AudioCtl } from './helper/audioCtl';
+import { resolveHelper } from './helper/helperPath';
 import { FocusedKeySource } from './keys/focusedKeySource';
 import { KeyService } from './keys/keyService';
 import { QuitState } from './quitState';
+import { RoutingManager, type MicAccess } from './routing';
 import { SettingsStore } from './settingsStore';
 import { ShutdownSteps } from './shutdown';
 import { createTray } from './tray';
@@ -15,6 +21,32 @@ import { HudWindow } from './windows/hudWindow';
 import { guardWebContents, UiLink } from './windows/uiLink';
 
 const testMode = process.env.MINIDJ_TEST === '1';
+const onWindows = process.platform === 'win32';
+
+/** How often the routing manager decides. */
+const ROUTING_TICK_MS = 500;
+
+/** Whether Windows lets desktop programs use the microphone, which recording from the cable needs. */
+function microphoneAccess(): MicAccess {
+  if (!onWindows) return 'granted';
+  const status = systemPreferences.getMediaAccessStatus('microphone');
+  if (status === 'granted') return 'granted';
+  return status === 'denied' || status === 'restricted' ? 'denied' : 'unknown';
+}
+
+/**
+ * Runs `file` with administrator rights through Windows' own prompt (the shell's "run as
+ * administrator"), and resolves once it has ended or could not start. MiniDJ itself stays unelevated.
+ */
+function runElevated(file: string, args: string[]): Promise<void> {
+  const quote = (v: string) => `'${v.replace(/'/g, "''")}'`;
+  const command = `Start-Process -FilePath ${quote(file)} -ArgumentList ${args.map(quote).join(',')} -Verb RunAs -Wait`;
+  return new Promise((resolve) => {
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { stdio: 'ignore', windowsHide: true });
+    child.once('error', (e) => { console.warn('Could not start the cable setup:', e.message); resolve(); });
+    child.once('exit', () => resolve());
+  });
+}
 
 if (process.env.MINIDJ_USER_DATA) app.setPath('userData', process.env.MINIDJ_USER_DATA);
 
@@ -62,7 +94,9 @@ function start(): void {
     const engine = createEngineWindow({ inputMatch, feel: current.feel, testMode });
     bus.attachEngine(engine.webContents);
     const link = new UiLink(bus);
-    const hud = new HudWindow(bus, link, current, quit);
+    // The cable's setup program, shipped with the app on Windows.
+    const cableSetup = onWindows ? join(process.resourcesPath, 'vbcable', 'VBCABLE_Setup_x64.exe') : null;
+    const hud = new HudWindow(bus, link, current, quit, cableSetup !== null && existsSync(cableSetup));
     showHud = () => { if (!hud.visible) bus.command({ cmd: 'toggleHud' }); };
     createTray(bus, join(app.getAppPath(), 'resources/icon.png'), hud);
     // Keys come from MiniDJ's own windows on every platform for now.
@@ -70,14 +104,63 @@ function start(): void {
     keys.start();
     // Whatever a held key was turning is let go when the app ends, however it ends.
     app.once('before-quit', () => keys.stop());
-    // What the `quit` command does first. Later work adds its steps here with one call each.
+    // The chosen apps' sound goes through the cable into MiniDJ while MiniDJ can process it.
+    const helper = resolveHelper(process.env, process.resourcesPath, app.getAppPath(), process.platform);
+    const ctl: AudioCtl = helper ? new HelperAudioCtl(helper) : new NullAudioCtl();
+    const testApps = testMode ? process.env.MINIDJ_ROUTED_APPS : undefined;
+    const routedApps = () => (testApps !== undefined ? testApps.split(',').map((a) => a.trim()).filter((a) => a !== '') : current.routedApps);
+    const routing = new RoutingManager(ctl, { routedApps, enabled: () => current.routingOn, micAccess: microphoneAccess });
+    routing.on('state', (r: RoutingState) => bus.setRouting(r));
+    // It starts once the engine's audio first flows, so the cable is never switched on for an
+    // engine that is not running yet.
+    let routingStarted = false;
+    bus.on('engine', (s: EngineState | null) => {
+      routing.onEngine(s);
+      if (routingStarted || !s?.audioFlowing) return;
+      routingStarted = true;
+      void routing.start();
+    });
+    const routingTimer = setInterval(() => void routing.tick(), ROUTING_TICK_MS);
+    let installing = false;
+    bus.on('command', (c: AppCommand) => {
+      if (c.cmd === 'setRouting') void routing.tick();
+      if (!onWindows) return;
+      const open = (page: string) => shell.openExternal(page).catch((e: unknown) => console.warn(`Could not open ${page}:`, e));
+      if (c.cmd === 'openVolumeMixer') void open('ms-settings:apps-volume');
+      if (c.cmd === 'openMicPrivacy') void open('ms-settings:privacy-microphone');
+      if (c.cmd === 'installCable' && cableSetup && existsSync(cableSetup) && !installing) {
+        installing = true;
+        void runElevated(cableSetup, ['-i', '-h']).finally(() => {
+          installing = false;
+          void routing.start();
+        });
+      }
+    });
+
+    // What happens before the app quits, however it was asked to. Later work adds its steps here
+    // with one call each.
     const shutdown = new ShutdownSteps();
     shutdown.add('release held keys', () => keys.releaseAll());
+    shutdown.add('give the music back to the speakers', async () => {
+      clearInterval(routingTimer);
+      await routing.stop();
+    });
     let quitting = false;
-    bus.on('command', (c: AppCommand) => {
-      if (c.cmd !== 'quit' || quitting) return;
+    let stepsDone = false;
+    const quitAfterSteps = () => {
+      if (quitting) return;
       quitting = true;
-      void shutdown.run().finally(() => app.quit());
+      void shutdown.run().finally(() => {
+        stepsDone = true;
+        app.quit();
+      });
+    };
+    bus.on('command', (c: AppCommand) => { if (c.cmd === 'quit') quitAfterSteps(); });
+    // A quit from anywhere else (a signal, the last window, app.quit()) is held once for the steps.
+    app.on('before-quit', (e) => {
+      if (stepsDone) return;
+      e.preventDefault();
+      quitAfterSteps();
     });
     if (testMode) globalThis.__minidj!.hud = hud;
     bus.on('settings', (next: Settings) => {

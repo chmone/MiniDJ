@@ -32,12 +32,19 @@ export function formatFilter(pos: number): string {
   return `${f.mode === 'lp' ? 'LP' : 'HP'} ${formatHz(f.hz)}`;
 }
 
-export type StatusText = 'PLAYING' | 'CLUTCH' | 'MUTED' | 'NO SOUND' | 'NO INPUT' | 'STARTING';
+export type StatusText = 'PLAYING' | 'CLUTCH' | 'MUTED' | 'NO SOUND' | 'NO INPUT' | 'STARTING' | 'CHECK OUTPUT' | 'NO CABLE' | 'NO SPEAKERS' | 'MIC BLOCKED';
 
-/** What the music is doing, most important first. */
+/** The routing problems the HUD names. A missing helper is not one: machines without it simply do not route. */
+const ROUTING_TEXT: Partial<Record<NonNullable<AppState['routing']['problem']>, StatusText>> = {
+  'not-following': 'CHECK OUTPUT', 'no-cable': 'NO CABLE', 'no-speakers': 'NO SPEAKERS', 'mic-blocked': 'MIC BLOCKED',
+};
+
+/** What the music is doing, most important first. A routing problem, which explains a missing input, comes right after STARTING. */
 export function statusText(s: AppState): StatusText {
   const e = s.engine;
   if (!e || !e.audioFlowing || e.input.status === 'starting') return 'STARTING';
+  const routing = s.routing?.problem ? ROUTING_TEXT[s.routing.problem] : undefined;
+  if (routing) return routing;
   if (e.input.status === 'missing') return 'NO INPUT';
   if (e.music.muted) return 'MUTED';
   if (e.music.clutched) return 'CLUTCH';

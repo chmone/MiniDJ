@@ -106,6 +106,7 @@ test('the app state is built from the settings and the engine state', () => {
     engine: null, mode: 'music',
     keypad: { switchOn: true, numLockOff: true, armed: true, available: true },
     hud: { view: 'large', opacity: 0.94 }, source: { label: 'MUSIC' },
+    routing: { cable: 'off', holding: false, apps: [], problem: null },
   });
   const e = fakeEngine(); bus.attachEngine(e.wc); e.state(state(4));
   expect(bus.appState.engine!.seq).toBe(4);
@@ -188,6 +189,36 @@ test('setHudPosition saves where the HUD was dragged, and only finite coordinate
     bus.command({ cmd: 'setHudPosition', ...bad } as AppCommand);
   }
   expect(store.get().hud).toMatchObject({ x: 100, y: -20, monitor: 1 }); expect(settings).toHaveLength(1);
+});
+
+test('setRouting switches routing on and off, and only with a boolean', () => {
+  const { store, bus, commands, settings } = appBus();
+  expect(store.get().routingOn).toBe(true);
+  bus.command({ cmd: 'setRouting', on: false }); expect(store.get().routingOn).toBe(false);
+  for (const bad of [{ on: 'no' }, { on: 1 }, {}]) bus.command({ cmd: 'setRouting', ...bad } as unknown as AppCommand);
+  expect(store.get().routingOn).toBe(false); expect(settings).toHaveLength(1); expect(commands).toHaveLength(1);
+  bus.command({ cmd: 'setRouting', on: true }); expect(store.get().routingOn).toBe(true);
+});
+
+test('the routing commands that open things are only announced', () => {
+  const { store, bus, commands, settings } = appBus();
+  const before = store.get();
+  bus.command({ cmd: 'openVolumeMixer' }); bus.command({ cmd: 'installCable' }); bus.command({ cmd: 'openMicPrivacy' });
+  expect(commands.map((c) => c.cmd)).toEqual(['openVolumeMixer', 'installCable', 'openMicPrivacy']);
+  expect(settings).toHaveLength(0); expect(store.get()).toEqual(before);
+});
+
+test('the routing state is part of the app state, and the first routed app names the source', () => {
+  const { bus, apps } = appBus();
+  bus.setRouting({ cable: 'on', holding: true, apps: ['Spotify.exe', 'chrome.exe'], problem: null });
+  expect(apps).toHaveLength(1);
+  expect(bus.appState.routing).toEqual({ cable: 'on', holding: true, apps: ['Spotify.exe', 'chrome.exe'], problem: null });
+  expect(bus.appState.source.label).toBe('SPOTIFY');
+  bus.setRouting({ cable: 'on', holding: true, apps: ['Spotify.exe', 'chrome.exe'], problem: null });
+  expect(apps).toHaveLength(1);
+  bus.setRouting({ cable: 'on', holding: true, apps: ['foobar2000'], problem: null }); expect(bus.appState.source.label).toBe('FOOBAR2000');
+  bus.setRouting({ cable: 'off', holding: false, apps: [], problem: 'no-cable' }); expect(bus.appState.source.label).toBe('MUSIC');
+  expect(apps).toHaveLength(3);
 });
 
 test('choosing a corner or a monitor drops the dragged position, so the HUD goes to the anchor', () => {

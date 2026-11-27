@@ -2,6 +2,7 @@ import type { MenuItemConstructorOptions } from 'electron';
 import { expect, test, vi } from 'vitest';
 import type { AppCommand } from '../../../src/main/bus';
 import { DEFAULT_SETTINGS, sanitizeSettings } from '../../../src/shared/settings';
+import type { RoutingProblem, RoutingState } from '../../../src/shared/state';
 
 vi.mock('electron', () => ({ BrowserWindow: class {}, Menu: {}, screen: {} }));
 const { hudMenuTemplate } = await import('../../../src/main/windows/hudWindow');
@@ -49,6 +50,43 @@ test('every item sends a command through the bus', () => {
     { cmd: 'setCorner', corner: 'bottom-left' }, { cmd: 'setMonitor', index: 1 }, { cmd: 'setOpacity', value: 0.5 },
     { cmd: 'showGuide', show: false }, { cmd: 'toggleHud' }, { cmd: 'quit' },
   ]);
+});
+
+const routing = (problem: RoutingProblem = null): RoutingState => ({ cable: 'on', holding: problem === null, apps: [], problem });
+const labels = (items: MenuItemConstructorOptions[]) => items.filter((i) => i.type !== 'separator').map((i) => i.label);
+
+test('the routing items: a switch everywhere, the Windows pages only on Windows', () => {
+  const sent: AppCommand[] = [];
+  const s = sanitizeSettings(null);
+  const win = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: routing(), windows: true, cableInstaller: true });
+  expect(labels(win)).toEqual([
+    'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
+    'Monitor', 'Opacity', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+  ]);
+  const toggle = win.find((i) => i.label === 'Send apps through MiniDJ')!;
+  expect(toggle).toMatchObject({ type: 'checkbox', checked: true });
+  (toggle.click as () => void)(); (win.find((i) => i.label === 'Open Windows volume mixer')!.click as () => void)();
+  expect(sent).toEqual([{ cmd: 'setRouting', on: false }, { cmd: 'openVolumeMixer' }]);
+  const off = hudMenuTemplate(sanitizeSettings({ routingOn: false }), displays, () => {}, { state: routing(), windows: true, cableInstaller: true });
+  expect(off.find((i) => i.label === 'Send apps through MiniDJ')!.checked).toBe(false);
+  const linux = hudMenuTemplate(s, displays, () => {}, { state: routing('no-cable'), windows: false, cableInstaller: true });
+  expect(labels(linux)).toContain('Send apps through MiniDJ');
+  expect(labels(linux).filter((l) => /Windows|cable|microphone/.test(l ?? ''))).toEqual([]);
+});
+
+test('a missing cable offers the installer when it is there, and a blocked microphone the privacy page', () => {
+  const sent: AppCommand[] = [];
+  const s = sanitizeSettings(null);
+  const noCable = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: routing('no-cable'), windows: true, cableInstaller: true });
+  const install = noCable.find((i) => i.label === 'Install the audio cable…')!;
+  (install.click as () => void)();
+  expect(labels(hudMenuTemplate(s, displays, () => {}, { state: routing('no-cable'), windows: true, cableInstaller: false }))).not.toContain('Install the audio cable…');
+  expect(labels(hudMenuTemplate(s, displays, () => {}, { state: routing(), windows: true, cableInstaller: true }))).not.toContain('Install the audio cable…');
+  const mic = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: routing('mic-blocked'), windows: true, cableInstaller: true });
+  expect(labels(mic)).not.toContain('Install the audio cable…');
+  (mic.find((i) => i.label === 'Allow microphone access…')!.click as () => void)();
+  expect(labels(hudMenuTemplate(s, displays, () => {}, { state: routing(), windows: true, cableInstaller: true }))).not.toContain('Allow microphone access…');
+  expect(sent).toEqual([{ cmd: 'installCable' }, { cmd: 'openMicPrivacy' }]);
 });
 
 test('the guide table lists every keypad key with its action label', () => {

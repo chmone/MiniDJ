@@ -1,0 +1,332 @@
+import { EventEmitter } from 'node:events';
+import { isDeepStrictEqual } from 'node:util';
+import { initialRouting, type EngineState, type InputStatus, type RoutingProblem, type RoutingState } from '../shared/state';
+import type { AudioCtl, CableStatus, SessionInfo } from './helper/audioCtl';
+
+export type { RoutingProblem, RoutingState } from '../shared/state';
+
+/** How often the routed apps' sessions are listed while holding. */
+export const ROUTE_POLL_MS = 2000;
+/** The engine not flowing for this long lets go of the cable. */
+export const RELEASE_AFTER_MS = 3000;
+/** The input missing for this long while holding lets go of the cable. */
+export const INPUT_MISSING_AFTER_MS = 5000;
+/** After letting go for the engine, it flowing again for this long takes hold again. */
+export const RETAKE_AFTER_MS = 1000;
+/** After letting go for any other reason, or failing to take hold, how long until the next try. */
+export const RETRY_INPUT_MS = 30000;
+/** A routed app still elsewhere this long after it was first routed is reported. */
+export const NOT_FOLLOWING_AFTER_MS = 6000;
+
+/** Whether Windows lets desktop programs use the microphone (which recording from the cable needs). */
+export type MicAccess = 'granted' | 'denied' | 'unknown';
+
+export interface RoutingOptions {
+  routedApps: () => string[];
+  enabled: () => boolean;
+  now?: () => number;
+  micAccess?: () => MicAccess;
+  log?: (message: string) => void;
+}
+
+/** Why the cable is not held: the engine stopped (retake when it flows again), routing is off, MiniDJ is ending, or wait for the next try. */
+type Released = 'engine' | 'disabled' | 'stopped' | 'retry';
+
+/** At most this many distinct messages are remembered as already logged. */
+const MAX_LOGGED = 50;
+
+/**
+ * Sends the chosen apps' sound through the virtual cable into MiniDJ while MiniDJ can process it,
+ * and gives it back to the speakers whenever it cannot. Holding means: the cable is on, and the
+ * chosen apps are routed to it once MiniDJ hears the cable. It lets go (clears the routes, then
+ * switches the cable off) when the engine stops flowing, the input goes missing, routing is
+ * switched off, or `stop()` is called. All decisions happen in `tick()`; `onEngine()` only records.
+ * Neither throws: helper failures are logged once per distinct message. A helper call that fails
+ * while the cable may be on leaves the manager switching it off on every tick until that succeeds.
+ * Emits 'state' with each new RoutingState.
+ */
+export class RoutingManager extends EventEmitter {
+  private readonly now: () => number;
+  private readonly micAccess: () => MicAccess;
+  private readonly log: (message: string) => void;
+
+  private current: RoutingState = initialRouting();
+  private holding = false;
+  private released: Released = 'retry';
+  private retryAt = Infinity;
+  /** The cable may be on although it is not held: switch it off on the next tick. */
+  private needOff = false;
+  private cable: 'on' | 'off' | 'absent' = 'off';
+  private renderId: string | null = null;
+  private problem: RoutingProblem = null;
+  private apps: string[] = [];
+
+  private flowing = false;
+  private flowSince: number;
+  private input: InputStatus = 'starting';
+  private inputSince: number;
+  private holdSince = 0;
+  private lastPoll = -Infinity;
+  /** Routed apps' processes not yet on the cable, with when they were first routed. */
+  private readonly routedAt = new Map<number, number>();
+  private lastSessions: SessionInfo[] = [];
+
+  private busy: Promise<void> | null = null;
+  private started = false;
+  private stopped = false;
+  private readonly logged = new Set<string>();
+
+  constructor(private readonly ctl: AudioCtl, private readonly o: RoutingOptions) {
+    super();
+    this.now = o.now ?? Date.now;
+    this.micAccess = o.micAccess ?? (() => 'granted');
+    this.log = o.log ?? ((m) => console.warn(m));
+    this.flowSince = this.now();
+    this.inputSince = this.now();
+  }
+
+  get state(): RoutingState {
+    return structuredClone(this.current);
+  }
+
+  /** Takes hold of the cable now (unless it is held already, routing is off or MiniDJ is ending). */
+  async start(): Promise<void> {
+    if (this.stopped) return;
+    this.started = true;
+    await this.exclusive(async () => {
+      if (this.holding) return;
+      if (!this.o.enabled()) {
+        this.released = 'disabled';
+        return;
+      }
+      await this.takeHold();
+    });
+  }
+
+  /** Records the engine's latest state; call it with every one (null when the engine is gone). */
+  onEngine(s: EngineState | null): void {
+    const now = this.now();
+    const flowing = !!s && s.audioFlowing === true;
+    if (flowing !== this.flowing) {
+      this.flowing = flowing;
+      this.flowSince = now;
+    }
+    const input: InputStatus = s?.input?.status ?? 'starting';
+    if (input !== this.input) {
+      this.input = input;
+      this.inputSince = now;
+    }
+  }
+
+  /** One decision step. A tick that comes while the previous one's helper calls still run is skipped. */
+  tick(): Promise<void> {
+    if (this.busy || !this.started || this.stopped) return Promise.resolve();
+    return this.exclusive(() => this.step());
+  }
+
+  /** Lets go for good: clears the running routed apps' routes and switches the cable off. */
+  async stop(): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
+    await this.exclusive(async () => {
+      if (!this.ctl.available) return;
+      if (this.holding) await this.letGo('stopped');
+      else if (this.needOff || this.cable === 'on') await this.switchOff();
+      this.released = 'stopped';
+    });
+  }
+
+  /** Runs `fn` once no other step runs, catching what it throws, and publishes the state after. */
+  private async exclusive(fn: () => Promise<void>): Promise<void> {
+    while (this.busy) await this.busy;
+    const run = (async () => {
+      try {
+        await fn();
+      } catch (e) {
+        this.report(e);
+      }
+      this.publish();
+    })();
+    this.busy = run;
+    try {
+      await run;
+    } finally {
+      if (this.busy === run) this.busy = null;
+    }
+  }
+
+  private async step(): Promise<void> {
+    const now = this.now();
+    if (!this.ctl.available) return this.unavailable();
+    if (!this.o.enabled()) {
+      if (this.holding) await this.letGo('disabled');
+      else if (this.needOff) await this.switchOff();
+      this.released = 'disabled';
+      this.problem = null;
+      return;
+    }
+    if (this.holding) {
+      if (!this.flowing && now - this.flowSince >= RELEASE_AFTER_MS) return this.letGo('engine');
+      if (this.input === 'missing' && now - Math.max(this.inputSince, this.holdSince) >= INPUT_MISSING_AFTER_MS) return this.letGo('retry');
+      // Music is moved only onto a cable that MiniDJ can hear.
+      const hears = this.input === 'ok' || this.input === 'silent';
+      if (hears && now - this.lastPoll >= ROUTE_POLL_MS) await this.poll(now);
+      return;
+    }
+    if (this.needOff) {
+      await this.switchOff();
+      if (this.needOff) return;
+    }
+    const due = this.released === 'disabled'
+      || (this.released === 'engine' && this.flowing && now - this.flowSince >= RETAKE_AFTER_MS)
+      || (this.released === 'retry' && this.flowing && now >= this.retryAt);
+    if (due) await this.takeHold();
+  }
+
+  /** Switches the cable on (when the microphone, the cable and the speakers allow it) and holds it. */
+  private async takeHold(): Promise<void> {
+    if (!this.ctl.available) return this.unavailable();
+    const now = this.now();
+    this.released = 'retry';
+    this.retryAt = now + RETRY_INPUT_MS;
+    if (this.micAccess() === 'denied') {
+      this.problem = 'mic-blocked';
+      return;
+    }
+    try {
+      const status = this.noteCable(await this.ctl.cableStatus());
+      if (!status.present) {
+        this.problem = 'no-cable';
+        return;
+      }
+      // A cable left on (by an earlier run, say) is switched off if it is not taken now.
+      if (this.cable === 'on') this.needOff = true;
+      const defaults = await this.ctl.avoidCableDefaults();
+      if (defaults.fallback === null) {
+        this.problem = 'no-speakers';
+        return;
+      }
+      this.needOff = true;
+      const on = this.noteCable(await this.ctl.cableOn());
+      if (!on.present) {
+        this.needOff = false;
+        this.problem = 'no-cable';
+        return;
+      }
+      await this.ctl.cableVolumeFull();
+    } catch (e) {
+      // Whatever failed, the cable may be on: the next tick switches it off.
+      this.needOff = true;
+      this.cable = 'on';
+      if (!this.ctl.available) return this.unavailable();
+      this.problem = null;
+      throw e;
+    }
+    this.holding = true;
+    this.released = 'retry';
+    this.retryAt = Infinity;
+    this.holdSince = now;
+    this.lastPoll = -Infinity;
+    this.routedAt.clear();
+    this.problem = null;
+  }
+
+  /** Clears the routes of the running routed apps (best effort), then switches the cable off. */
+  private async letGo(why: Released): Promise<void> {
+    this.holding = false;
+    this.released = why;
+    this.retryAt = this.now() + RETRY_INPUT_MS;
+    this.problem = null;
+    this.apps = [];
+    this.routedAt.clear();
+    this.needOff = true;
+    let sessions = this.lastSessions;
+    try {
+      sessions = await this.ctl.sessions();
+    } catch (e) {
+      this.report(e);
+    }
+    for (const pid of new Set(sessions.filter((s) => this.isRouted(s)).map((s) => s.pid))) {
+      try {
+        await this.ctl.routeClear(pid);
+      } catch (e) {
+        this.report(e);
+      }
+    }
+    await this.switchOff();
+  }
+
+  /** Tries once to switch the cable off; until it succeeds (or the cable is gone) it stays to do. */
+  private async switchOff(): Promise<void> {
+    this.needOff = true;
+    try {
+      this.noteCable(await this.ctl.cableOff());
+      this.needOff = false;
+    } catch (e) {
+      this.cable = 'on';
+      if (!this.ctl.available) return this.unavailable();
+      this.report(e);
+    }
+  }
+
+  /** Lists the sessions and routes each chosen app that is not on the cable yet. */
+  private async poll(now: number): Promise<void> {
+    this.lastPoll = now;
+    const sessions = await this.ctl.sessions();
+    this.lastSessions = sessions;
+    const wanted = sessions.filter((s) => this.isRouted(s));
+    const onCable = new Set(wanted.filter((s) => this.renderId !== null && s.deviceId === this.renderId).map((s) => s.pid));
+    const elsewhere = new Set(wanted.map((s) => s.pid).filter((pid) => !onCable.has(pid)));
+    for (const pid of [...this.routedAt.keys()]) if (!elsewhere.has(pid)) this.routedAt.delete(pid);
+    for (const pid of elsewhere) {
+      if (!this.routedAt.has(pid)) this.routedAt.set(pid, now);
+      try {
+        await this.ctl.routeSet(pid);
+      } catch (e) {
+        this.report(e);
+      }
+    }
+    this.apps = [...new Set(wanted.map((s) => s.exe))];
+    const stuck = [...this.routedAt.values()].some((t) => now - t >= NOT_FOLLOWING_AFTER_MS);
+    this.problem = stuck ? 'not-following' : null;
+  }
+
+  private isRouted(s: SessionInfo): boolean {
+    const exe = s.exe.toLowerCase();
+    return this.o.routedApps().some((a) => a.toLowerCase() === exe);
+  }
+
+  private noteCable(s: CableStatus): CableStatus {
+    this.cable = !s.present ? 'absent' : s.renderState === 'active' || s.captureState === 'active' ? 'on' : 'off';
+    if (s.renderId !== null || !s.present) this.renderId = s.renderId;
+    return s;
+  }
+
+  private unavailable(): void {
+    this.holding = false;
+    this.needOff = false;
+    this.apps = [];
+    this.problem = 'helper-missing';
+  }
+
+  private publish(): void {
+    const next: RoutingState = {
+      cable: this.ctl.available ? this.cable : 'unavailable',
+      holding: this.holding,
+      apps: this.holding ? [...this.apps] : [],
+      problem: this.problem,
+    };
+    if (isDeepStrictEqual(next, this.current)) return;
+    this.current = next;
+    this.emit('state', this.state);
+  }
+
+  private report(e: unknown): void {
+    if (!this.ctl.available) return;
+    const message = `Routing: ${e instanceof Error ? e.message : String(e)}`;
+    if (this.logged.has(message)) return;
+    if (this.logged.size >= MAX_LOGGED) this.logged.clear();
+    this.logged.add(message);
+    this.log(message);
+  }
+}

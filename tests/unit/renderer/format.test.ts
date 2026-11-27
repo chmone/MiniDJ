@@ -31,6 +31,30 @@ const engine = (over: Partial<EngineState> = {}, music: Partial<EngineState['mus
 const app = (e: EngineState | null, keypad: Partial<AppState['keypad']> = {}): AppState => ({
   engine: e, mode: 'music', keypad: { switchOn: true, numLockOff: true, armed: true, available: true, ...keypad },
   hud: { view: 'large', opacity: 0.94 }, source: { label: 'MUSIC' },
+  routing: { cable: 'on', holding: true, apps: [], problem: null },
+});
+const withProblem = (s: AppState, problem: AppState['routing']['problem']): AppState => ({ ...s, routing: { ...s.routing, problem } });
+
+test('a routing problem is named', () => {
+  expect(statusText(withProblem(app(engine()), 'not-following'))).toBe('CHECK OUTPUT');
+  expect(statusText(withProblem(app(engine()), 'no-cable'))).toBe('NO CABLE');
+  expect(statusText(withProblem(app(engine()), 'no-speakers'))).toBe('NO SPEAKERS');
+  expect(statusText(withProblem(app(engine()), 'mic-blocked'))).toBe('MIC BLOCKED');
+  // A missing helper is how every machine without one runs; it is not shown as a problem.
+  expect(statusText(withProblem(app(engine()), 'helper-missing'))).toBe('PLAYING');
+});
+
+test('a routing problem comes before what the music is doing, but not before STARTING', () => {
+  for (const [problem, text] of [['not-following', 'CHECK OUTPUT'], ['no-cable', 'NO CABLE'], ['no-speakers', 'NO SPEAKERS'], ['mic-blocked', 'MIC BLOCKED']] as const) {
+    expect(statusText(withProblem(app(engine({}, { muted: true })), problem))).toBe(text);
+    expect(statusText(withProblem(app(engine({}, { clutched: true })), problem))).toBe(text);
+    expect(statusText(withProblem(app(engine({}, {}, { status: 'silent' })), problem))).toBe(text);
+    expect(statusText(withProblem(app(engine({}, {}, { status: 'missing' })), problem))).toBe(text);
+    expect(statusText(withProblem(app(engine()), problem))).toBe(text);
+    expect(statusText(withProblem(app(null), problem))).toBe('STARTING');
+    expect(statusText(withProblem(app(engine({ audioFlowing: false })), problem))).toBe('STARTING');
+    expect(statusText(withProblem(app(engine({}, {}, { status: 'starting' })), problem))).toBe('STARTING');
+  }
 });
 
 test('the status says what matters most first', () => {

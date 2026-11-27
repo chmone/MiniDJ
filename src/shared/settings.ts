@@ -12,6 +12,8 @@ export interface Settings {
   musicKeys: Record<KeypadKey, MusicActionId | 'none'>;
   feel: Feel;
   routedApps: string[];
+  /** Whether the routed apps are sent through the cable into MiniDJ. */
+  routingOn: boolean;
   musicInputMatch: string;
   startWithWindows: boolean;
 }
@@ -36,6 +38,7 @@ export const DEFAULT_SETTINGS: Settings = deepFreeze<Settings>({
   },
   feel: { ...DEFAULT_FEEL },
   routedApps: ['Spotify.exe'],
+  routingOn: true,
   musicInputMatch: 'CABLE Output',
   startWithWindows: false,
 });
@@ -95,6 +98,7 @@ export function sanitizeSettings(raw: unknown): Settings {
       holdSecondsCentreToEnd: num(feel.holdSecondsCentreToEnd, d.feel.holdSecondsCentreToEnd, 1, 30),
     },
     routedApps,
+    routingOn: bool(r.routingOn, d.routingOn),
     musicInputMatch: match !== '' && match.length <= MAX_INPUT_MATCH ? match : d.musicInputMatch,
     startWithWindows: bool(r.startWithWindows, d.startWithWindows),
   };

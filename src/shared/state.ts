@@ -19,10 +19,20 @@ export interface EngineState {
   music: MusicState;
 }
 
+/** Why routing is not doing its job, if it is not. */
+export type RoutingProblem = null | 'helper-missing' | 'no-cable' | 'no-speakers' | 'not-following' | 'mic-blocked';
+
+/** Where the chosen apps' sound is going: the cable's switch, whether MiniDJ holds it, and the apps it moved. */
+export interface RoutingState { cable: 'on' | 'off' | 'absent' | 'unavailable'; holding: boolean; apps: string[]; problem: RoutingProblem }
+
+/** The routing state before the routing manager has said anything. */
+export const initialRouting = (): RoutingState => ({ cable: 'off', holding: false, apps: [], problem: null });
+
 export interface AppState {
   engine: EngineState | null;
   mode: 'music';
   keypad: { switchOn: boolean; numLockOff: boolean; armed: boolean; available: boolean };
   hud: { view: 'compact' | 'large'; opacity: number };
   source: { label: string };
+  routing: RoutingState;
 }

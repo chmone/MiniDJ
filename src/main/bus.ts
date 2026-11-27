@@ -6,7 +6,7 @@ import { ENGINE_SAMPLE_RATE } from '../engine/protocol';
 import type { EngineCommand } from '../preload/engine';
 import type { ActionEvent } from '../shared/actions';
 import type { Settings } from '../shared/settings';
-import type { AppState, EngineState } from '../shared/state';
+import { initialRouting, type AppState, type EngineState, type RoutingState } from '../shared/state';
 import type { SettingsStore } from './settingsStore';
 
 export type AppCommand =
@@ -20,6 +20,10 @@ export type AppCommand =
   | { cmd: 'showGuide'; show: boolean }
   | { cmd: 'setHudPosition'; x: number; y: number; monitor: number }
   | { cmd: 'toggleHud' }
+  | { cmd: 'setRouting'; on: boolean }
+  | { cmd: 'openVolumeMixer' }
+  | { cmd: 'installCable' }
+  | { cmd: 'openMicPrivacy' }
   | { cmd: 'quit' };
 
 /** How much longer than its own length a probe may take before it is given up. */
@@ -35,7 +39,7 @@ interface PendingProbe { resolve(r: ProbeResult): void; reject(e: Error): void; 
  * goes stale (no state for ENGINE_STALE_MS, or its window stops responding), and with null when the
  * engine goes away. Also holds the app-level state: emits 'command' with each AppCommand, and for
  * the settings commands 'settings' with the new settings; 'app' with each new AppState (after a
- * settings change and after every 'engine' event).
+ * settings change, after every 'engine' event and after each change of the routing state).
  */
 export class Bus extends EventEmitter {
   private engine: WebContents | null = null;
@@ -44,6 +48,7 @@ export class Bus extends EventEmitter {
   private staleTimer: ReturnType<typeof setTimeout> | null = null;
   private nextProbeId = 1;
   private readonly probes = new Map<number, PendingProbe>();
+  private routing: RoutingState = initialRouting();
 
   constructor(private readonly settings: SettingsStore) {
     super();
@@ -116,8 +121,16 @@ export class Bus extends EventEmitter {
       // The real values come with the Windows keypad work.
       keypad: { switchOn: s.keypadSwitchOn, numLockOff, armed: s.keypadSwitchOn && numLockOff, available: true },
       hud: { view: s.hud.view, opacity: s.hud.opacity },
-      source: { label: 'MUSIC' },
+      source: { label: sourceLabel(this.routing.apps) },
+      routing: structuredClone(this.routing),
     };
+  }
+
+  /** The routing manager's latest state; emits 'app' when it changed. */
+  setRouting(r: RoutingState): void {
+    if (isDeepStrictEqual(r, this.routing)) return;
+    this.routing = structuredClone(r);
+    this.emit('app', this.appState);
   }
 
   /**
@@ -179,6 +192,12 @@ export class Bus extends EventEmitter {
   }
 }
 
+/** What the HUD calls the music: the first routed app, without `.exe`, in capitals; else MUSIC. */
+function sourceLabel(apps: readonly string[]): string {
+  const name = apps[0]?.replace(/\.exe$/i, '').trim();
+  return name ? name.toUpperCase() : 'MUSIC';
+}
+
 const isBool = (v: unknown): v is boolean => typeof v === 'boolean';
 const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isIndex = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
@@ -191,7 +210,11 @@ function settingsPatch(c: AppCommand): ((s: Settings) => void) | null | 'ignore'
   if (typeof c !== 'object' || c === null) return 'ignore';
   switch (c.cmd) {
     case 'toggleHud':
+    case 'openVolumeMixer':
+    case 'installCable':
+    case 'openMicPrivacy':
     case 'quit': return null;
+    case 'setRouting': return isBool(c.on) ? (s) => { s.routingOn = c.on; } : 'ignore';
     case 'setKeypadSwitch': return isBool(c.on) ? (s) => { s.keypadSwitchOn = c.on; } : 'ignore';
     case 'toggleKeypadSwitch': return (s) => { s.keypadSwitchOn = !s.keypadSwitchOn; };
     case 'setMacroKeys': return isBool(c.on) ? (s) => { s.macroKeys = c.on; } : 'ignore';

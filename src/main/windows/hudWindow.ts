@@ -1,6 +1,7 @@
 import { BrowserWindow, Menu, screen, type MenuItemConstructorOptions, type Rectangle } from 'electron';
 import { EventEmitter } from 'node:events';
 import type { Settings } from '../../shared/settings';
+import type { RoutingState } from '../../shared/state';
 import type { AppCommand, Bus } from '../bus';
 import type { QuitState } from '../quitState';
 import { keepOnScreen, placeGuide, placeHud, resizeKeepingCorner, type Rect } from '../hudPlacement';
@@ -9,8 +10,27 @@ import { IS_WINDOWS, uiWindowOptions, type UiLink } from './uiLink';
 
 const OPACITY_PERCENTS = [100, 90, 80, 70, 60, 50, 40, 30, 20] as const;
 
-/** The HUD's right-click menu for the settings `s` and the attached displays; every item sends a command. */
-export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppCommand) => void): MenuItemConstructorOptions[] {
+/** What the menu's routing items depend on: the routing state, the platform, and whether the cable's setup program is there. */
+export interface RoutingMenu { state: RoutingState; windows: boolean; cableInstaller: boolean }
+
+/** The routing items: the switch, and on Windows the pages and the installer that can help. */
+function routingItems(s: Settings, r: RoutingMenu, send: (c: AppCommand) => void): MenuItemConstructorOptions[] {
+  const items: MenuItemConstructorOptions[] = [
+    { type: 'separator' },
+    { label: 'Send apps through MiniDJ', type: 'checkbox', checked: s.routingOn, click: () => send({ cmd: 'setRouting', on: !s.routingOn }) },
+  ];
+  if (!r.windows) return items;
+  items.push({ label: 'Open Windows volume mixer', click: () => send({ cmd: 'openVolumeMixer' }) });
+  if (r.state.problem === 'no-cable' && r.cableInstaller) items.push({ label: 'Install the audio cable…', click: () => send({ cmd: 'installCable' }) });
+  if (r.state.problem === 'mic-blocked') items.push({ label: 'Allow microphone access…', click: () => send({ cmd: 'openMicPrivacy' }) });
+  return items;
+}
+
+/**
+ * The HUD's right-click menu for the settings `s` and the attached displays; every item sends a
+ * command. With `routing`, it also has the routing items.
+ */
+export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppCommand) => void, routing?: RoutingMenu): MenuItemConstructorOptions[] {
   const percent = Math.round(s.hud.opacity * 100);
   return [
     { label: 'Keypad keys', type: 'checkbox', checked: s.keypadSwitchOn, click: () => send({ cmd: 'setKeypadSwitch', on: !s.keypadSwitchOn }) },
@@ -34,6 +54,7 @@ export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppComm
         label: `${p}%`, type: 'checkbox' as const, checked: percent === p, click: () => send({ cmd: 'setOpacity', value: p / 100 }),
       })),
     },
+    ...(routing ? routingItems(s, routing, send) : []),
     { type: 'separator' },
     { label: 'Show keybinds', type: 'checkbox', checked: s.hud.guide, click: () => send({ cmd: 'showGuide', show: !s.hud.guide }) },
     { label: 'Hide to tray', click: () => send({ cmd: 'toggleHud' }) },
@@ -58,7 +79,8 @@ export class HudWindow extends EventEmitter {
   private shown = true;
   private readonly guide: GuideWindow;
 
-  constructor(private readonly bus: Bus, private readonly link: UiLink, settings: Settings, private readonly quit: QuitState) {
+  /** `cableInstaller` says whether the cable's setup program is there to offer. */
+  constructor(private readonly bus: Bus, private readonly link: UiLink, settings: Settings, private readonly quit: QuitState, private readonly cableInstaller = false) {
     super();
     this.settings = settings;
     this.guide = new GuideWindow(link, bus, settings, quit);
@@ -190,7 +212,8 @@ export class HudWindow extends EventEmitter {
   private popupMenu(): void {
     if (!this.alive) return;
     const displays = screen.getAllDisplays().map((d) => rect(d.bounds));
-    const menu = Menu.buildFromTemplate(hudMenuTemplate(this.settings, displays, (c) => this.bus.command(c)));
+    const routing: RoutingMenu = { state: this.bus.appState.routing, windows: IS_WINDOWS, cableInstaller: this.cableInstaller };
+    const menu = Menu.buildFromTemplate(hudMenuTemplate(this.settings, displays, (c) => this.bus.command(c), routing));
     // On Windows the menu needs a focusable window while it is open.
     if (IS_WINDOWS) this.win.setFocusable(true);
     menu.popup({

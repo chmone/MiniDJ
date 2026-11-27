@@ -1,0 +1,106 @@
+import { expect, test } from 'vitest';
+import { RoutingManager } from '../../../src/main/routing'; import type { AudioCtl, SessionInfo } from '../../../src/main/helper/audioCtl'; import type { EngineState } from '../../../src/shared/state';
+class Fake implements AudioCtl { available = true; cable: 'on' | 'off' | 'absent' = 'off'; sessionsNow: SessionInfo[] = []; calls: string[] = []; defaultIsCable = false; fallback: string | null = 'Speakers'; follow = true;
+  status = () => ({ present: this.cable !== 'absent', renderId: this.cable === 'absent' ? null : 'cable', renderState: this.cable === 'on' ? 'active' : 'disabled', captureState: this.cable === 'on' ? 'active' : 'disabled' });
+  async cableStatus() { return this.status(); } async cableOn() { this.calls.push('on'); this.cable = 'on'; return this.status(); } async cableOff() { this.calls.push('off'); if (this.cable !== 'absent') this.cable = 'off'; return this.status(); } async cableVolumeFull() { this.calls.push('full'); }
+  async avoidCableDefaults() { return this.defaultIsCable ? { changed: this.fallback ? ['render.console'] : [], fallback: this.fallback } : { changed: [], fallback: 'Speakers' }; }
+  async sessions() { return this.sessionsNow; } async routeSet(pid: number) { this.calls.push(`set ${pid}`); if (this.follow) for (const s of this.sessionsNow) if (s.pid === pid) { s.deviceId = 'cable'; s.device = 'CABLE Input'; } return [pid]; } async routeClear(pid: number) { this.calls.push(`clear ${pid}`); return [pid]; } }
+const eng = (audioFlowing: boolean, status: EngineState['input']['status'] = 'ok'): EngineState => ({ seq: 0, audioFlowing, input: { status, label: 'CABLE Output', fillMs: 80, underruns: 0 }, music: { gainDb: 0, muted: false, clutched: false, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, peakDb: [-20, -20] } });
+const spotify = (): SessionInfo => ({ pid: 10, exe: 'Spotify.exe', device: 'Speakers', deviceId: 'spk', active: true });
+const make = (f: Fake, apps = ['spotify.exe']) => { let t = 0; const m = new RoutingManager(f, { routedApps: () => apps, enabled: () => true, now: () => t }); return { m, at: async (ms: number, e?: EngineState) => { t = ms; if (e) m.onEngine(e); await m.tick(); } }; };
+test('start switches the cable on and routes the chosen apps', async () => { const f = new Fake(); f.sessionsNow = [spotify(), { ...spotify(), pid: 11, exe: 'chrome.exe' }]; const { m, at } = make(f); await m.start(); await at(0, eng(true)); await at(2000, eng(true)); expect(f.calls).toEqual(['on', 'full', 'set 10']); expect(m.state).toMatchObject({ cable: 'on', holding: true, apps: ['Spotify.exe'], problem: null }); });
+test('an app that starts later is routed on the next poll', async () => { const f = new Fake(); const { m, at } = make(f); await m.start(); await at(2000, eng(true)); f.sessionsNow = [spotify()]; await at(4000, eng(true)); expect(f.calls).toContain('set 10'); });
+test('it lets go when the engine stops and takes hold again when it recovers', async () => { const f = new Fake(); const { m, at } = make(f); await m.start(); await at(0, eng(true)); await at(1000, eng(false)); await at(3900, eng(false)); expect(m.state.holding).toBe(true); await at(4100, eng(false)); expect(f.cable).toBe('off'); expect(m.state.holding).toBe(false); await at(5000, eng(true)); await at(5900, eng(true)); expect(m.state.holding).toBe(false); await at(6100, eng(true)); expect(f.cable).toBe('on'); expect(m.state.holding).toBe(true); });
+test('a missing input for five seconds lets go, then retries every thirty', async () => { const f = new Fake(); const { m, at } = make(f); await m.start(); await at(0, eng(true, 'missing')); await at(4900, eng(true, 'missing')); expect(m.state.holding).toBe(true); await at(5100, eng(true, 'missing')); expect(f.cable).toBe('off'); await at(35000, eng(true, 'missing')); expect(f.cable).toBe('off'); await at(35200, eng(true, 'missing')); expect(f.cable).toBe('on'); });
+test('a paused app is not a reason to let go', async () => { const f = new Fake(); const { m, at } = make(f); await m.start(); for (let t = 0; t <= 60000; t += 500) await at(t, eng(true, 'silent')); expect(m.state.holding).toBe(true); });
+test('an app that will not follow is reported', async () => { const f = new Fake(); f.follow = false; f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(2000, eng(true)); expect(m.state.problem).toBeNull(); for (let t = 2500; t <= 8500; t += 500) await at(t, eng(true)); expect(m.state.problem).toBe('not-following'); f.sessionsNow[0]!.deviceId = 'cable'; await at(10500, eng(true)); expect(m.state.problem).toBeNull(); });
+test('stop clears routes and switches the cable off', async () => { const f = new Fake(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(2000, eng(true)); f.calls.length = 0; await m.stop(); expect(f.calls).toEqual(['clear 10', 'off']); });
+test('no cable, no speakers and no helper are named and leave things alone', async () => { const a = new Fake(); a.cable = 'absent'; const ma = make(a).m; await ma.start(); expect(ma.state).toMatchObject({ cable: 'absent', problem: 'no-cable' }); const b = new Fake(); b.defaultIsCable = true; b.fallback = null; const mb = make(b).m; await mb.start(); expect(mb.state.problem).toBe('no-speakers'); expect(b.calls).not.toContain('on'); const c = new Fake(); c.available = false; const mc = make(c).m; await mc.start(); expect(mc.state).toMatchObject({ cable: 'unavailable', problem: 'helper-missing' }); expect(c.calls).toEqual([]); });
+
+// Beyond the brief: what the manager does before it can hear the cable, and when the helper fails.
+
+type Access = 'granted' | 'denied' | 'unknown';
+const makeWith = (f: Fake, o: { mic?: () => Access; log?: string[]; enabled?: () => boolean } = {}) => {
+  let t = 0;
+  const m = new RoutingManager(f, {
+    routedApps: () => ['spotify.exe'], enabled: o.enabled ?? (() => true), now: () => t, log: (msg) => { o.log?.push(msg); },
+    ...(o.mic ? { micAccess: o.mic } : {}),
+  });
+  return { m, at: async (ms: number, e?: EngineState) => { t = ms; if (e) m.onEngine(e); await m.tick(); } };
+};
+
+test('routing waits until MiniDJ can hear the cable', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start();
+  expect(f.cable).toBe('on');
+  await at(0, eng(true, 'starting')); await at(2000, eng(true, 'starting')); await at(4000, eng(true, 'missing'));
+  expect(f.calls).not.toContain('set 10'); expect(m.state.apps).toEqual([]);
+  await at(4500, eng(true, 'ok'));
+  expect(f.calls).toContain('set 10'); expect(m.state.apps).toEqual(['Spotify.exe']);
+});
+
+test('letting go for a stopped engine clears the route before switching the cable off', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(0, eng(true));
+  expect(f.calls).toContain('set 10'); f.calls.length = 0;
+  await at(500, eng(false)); await at(3600, eng(false));
+  expect(f.calls).toEqual(['clear 10', 'off']); expect(m.state).toMatchObject({ cable: 'off', holding: false, apps: [] });
+});
+
+test('a blocked microphone keeps the cable off and is named, and granting access is picked up', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; let access: Access = 'denied';
+  const { m, at } = makeWith(f, { mic: () => access }); await m.start();
+  expect(f.calls).not.toContain('on'); expect(m.state).toMatchObject({ holding: false, problem: 'mic-blocked' });
+  await at(10000, eng(true)); expect(f.calls).not.toContain('on'); expect(m.state.problem).toBe('mic-blocked');
+  access = 'granted';
+  await at(30100, eng(true));
+  expect(f.cable).toBe('on'); expect(m.state).toMatchObject({ holding: true, problem: null });
+});
+
+test('a cable that fails to switch off is tried again on the following ticks', async () => {
+  class Stubborn extends Fake {
+    failOff = 2;
+    override async cableOff() {
+      if (this.failOff > 0) { this.failOff--; this.calls.push('off'); throw new Error('off failed'); }
+      return super.cableOff();
+    }
+  }
+  const f = new Stubborn(); const log: string[] = []; const { m, at } = makeWith(f, { log }); await m.start(); await at(0, eng(true));
+  await at(500, eng(false)); await at(3600, eng(false));
+  expect(f.cable).toBe('on'); expect(m.state.holding).toBe(false); expect(m.state.cable).toBe('on');
+  await at(4100, eng(false)); expect(f.cable).toBe('on');
+  await at(4600, eng(false)); expect(f.cable).toBe('off'); expect(m.state.cable).toBe('off');
+  expect(f.calls.filter((c) => c === 'off')).toHaveLength(3);
+  await at(5100, eng(false)); expect(f.calls.filter((c) => c === 'off')).toHaveLength(3);
+  expect(log.filter((l) => l.includes('off failed'))).toHaveLength(1);
+});
+
+test('a helper call that rejects does not throw out of tick, and the error is logged once', async () => {
+  class Broken extends Fake { override async sessions(): Promise<SessionInfo[]> { throw new Error('sessions broke'); } }
+  const f = new Broken(); const log: string[] = []; const { m, at } = makeWith(f, { log }); await m.start();
+  for (let t = 0; t <= 10000; t += 500) await at(t, eng(true));
+  expect(m.state.holding).toBe(true);
+  expect(log.filter((l) => l.includes('sessions broke'))).toHaveLength(1);
+});
+
+test('a switch-on that fails part-way leaves the manager switching the cable off, not believing it is off', async () => {
+  class Flaky extends Fake { override async cableVolumeFull(): Promise<void> { throw new Error('volume timed out'); } }
+  const f = new Flaky(); const { m, at } = makeWith(f); await m.start();
+  expect(m.state.holding).toBe(false); expect(f.cable).toBe('on'); expect(m.state.cable).toBe('on');
+  await at(500, eng(true)); expect(f.cable).toBe('off'); expect(m.state.cable).toBe('off');
+});
+
+test('ticks do not overlap', async () => {
+  let release!: () => void; let calls = 0;
+  class Slow extends Fake { override async sessions(): Promise<SessionInfo[]> { calls++; await new Promise<void>((r) => { release = r; }); return []; } }
+  const f = new Slow(); let t = 0; const m = new RoutingManager(f, { routedApps: () => ['spotify.exe'], enabled: () => true, now: () => t, log: () => {} });
+  await m.start(); m.onEngine(eng(true));
+  const first = m.tick(); t = 2500; await m.tick(); t = 5000; await m.tick();
+  expect(calls).toBe(1); release(); await first;
+});
+
+test('switching routing off clears routes and lets go; switching it on takes hold again', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; let on = true; const { m, at } = makeWith(f, { enabled: () => on }); await m.start(); await at(0, eng(true));
+  f.calls.length = 0; on = false; await at(500, eng(true));
+  expect(f.calls).toEqual(['clear 10', 'off']); expect(m.state.holding).toBe(false);
+  await at(40000, eng(true)); expect(f.cable).toBe('off');
+  on = true; await at(40500, eng(true)); expect(f.cable).toBe('on'); expect(m.state.holding).toBe(true);
+});
