@@ -229,12 +229,13 @@ git add -A && git commit -m "Add the Windows helper crate with its portable key 
 audio devices            {"render":[{"id":"…","name":"…","state":"active","default":true}],"capture":[…]}
 audio cable status|on|off|volume-full
                          {"present":true,"render":{"id":"…","name":"…","state":"active"},"capture":{"id":"…","name":"…","state":"active"}}
-                         {"present":false,"render":null,"capture":null}          (status exits 3)
+                         {"present":false,"render":null,"capture":null}          (exits 3 for all four: a missing cable is nothing to do, not an error)
 audio sessions           {"sessions":[{"pid":4242,"exe":"Spotify.exe","device":"Speakers (…)","deviceId":"…","active":true}]}
 audio route set|clear    {"pids":[4242]}
 audio defaults snapshot  {"ok":true}        file: {"render":{"console":"<id>","multimedia":"<id>","communications":"<id>"},"capture":{…}}
 audio defaults restore   {"restored":["render.console","capture.communications"]}
 audio defaults avoid-cable   {"changed":["render.console","render.multimedia"],"fallback":"Speakers (…)"}   or {"changed":[],"fallback":null}
+                             (fallback: name of the first active playback device that is not the cable, whether or not anything changed; null when there is none)
 audio default-set        {"ok":true}
 ```
 
@@ -277,7 +278,7 @@ Expected: FAIL to compile.
 - [ ] **Step 4: Verify**
 
 Run: `cd native/helper && cargo test && cargo check --target x86_64-pc-windows-msvc`
-Expected: 16 tests pass; the Windows check has no errors. Behaviour on Windows is proven in Task 5.
+Expected: all tests pass (one more than before); the Windows check has no errors. Behaviour on Windows is proven in Task 5.
 
 - [ ] **Step 5: Commit**
 
@@ -310,7 +311,7 @@ There is no new portable logic here, so there is no new unit test: the state mac
 - [ ] **Step 2: Verify**
 
 Run: `cd native/helper && cargo test && cargo check --target x86_64-pc-windows-msvc`
-Expected: 16 tests pass; the Windows check has no errors and no warnings about unused results from Windows calls.
+Expected: all tests pass; the Windows check has no errors and no warnings about unused results from Windows calls.
 
 - [ ] **Step 3: Commit**
 
@@ -359,7 +360,7 @@ Use the `wasapi` crate for playback, capture, loopback and process loopback.
 - [ ] **Step 4: Verify and commit**
 
 Run: `cd native/helper && cargo test && cargo check --target x86_64-pc-windows-msvc`
-Expected: 17 tests pass; no errors.
+Expected: all tests pass (one more than before); no errors.
 
 ```bash
 git add -A && git commit -m "Add helper tools for proving sound routing and key capture"
@@ -381,10 +382,10 @@ git add -A && git commit -m "Add helper tools for proving sound routing and key 
 `vendor/vendor.lock.json` starts as:
 
 ```json
-{ "vbcable": { "urls": ["https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip", "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack43.zip"], "sha256": {} } }
+{ "vbcable": { "urls": ["https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip", "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip", "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack43.zip"], "sha256": {} } }
 ```
 
-Runner setup, in order: `Start-Service audiosrv`; fetch the vendor package; take the signer certificate from the package's `.cat` file with `Get-AuthenticodeSignature` and import it into `Cert:\LocalMachine\TrustedPublisher` so the driver prompt does not appear; run `VBCABLE_Setup_x64.exe -i -h` and wait until `audio cable status` exits 0 (up to 60 s); install Scream 4.0 from `https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip` following the Windows script in `github.com/LABSN/sound-ci-helpers` (self-signed certificate, `signtool` on the catalogue, import to the root and trusted-publisher stores, `devcon-x64.exe install …\Scream.inf *Scream`); `audio default-set --match Scream`; `audio cable on`.
+Runner setup, in order: `Start-Service audiosrv`; fetch the vendor package; take the signer certificate from the package's `.cat` file with `Get-AuthenticodeSignature` and import it into `Cert:\LocalMachine\TrustedPublisher` so the driver prompt does not appear; run `VBCABLE_Setup_x64.exe -i -h` with a time limit and wait until `audio cable status` exits 0 (up to 60 s); if that does not produce the cable on a server runner, fall back to installing the package's driver with `devcon install <inf> VBAudioVACWDM` as the Windows script in `github.com/LABSN/sound-ci-helpers` does (the Windows 10 driver first, then the Windows 7 one), and record which way worked; install Scream 4.0 from `https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip` the way other projects' workflows do (self-signed certificate, `signtool` on the catalogue, import to the root and trusted-publisher stores, `devcon-x64.exe install …\Scream.inf *Scream`); `audio default-set --match Scream`; `audio cable on`.
 
 The proofs. `T` is a `test tone --hz 440 --seconds 120` process started for the purpose; "on Scream" means `test listen --loopback Scream --hz 440 --seconds 2`; "on the cable" means `test listen --capture "CABLE Output" --hz 440 --seconds 2`.
 
