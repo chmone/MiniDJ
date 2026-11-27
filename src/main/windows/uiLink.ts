@@ -2,6 +2,7 @@ import type { BrowserWindowConstructorOptions, WebContents } from 'electron';
 import { join } from 'node:path';
 import { MUSIC_ACTIONS, type ActionEvent } from '../../shared/actions';
 import type { AppState } from '../../shared/state';
+import { parseUiKey } from '../keys/focusedKeySource';
 import type { AppCommand, Bus } from '../bus';
 
 /** The UI windows are sent the app state at most this often. */
@@ -97,6 +98,27 @@ export interface UiWindowHooks {
   contextMenu?(): void;
   /** Runs each time the window's page has loaded. */
   loaded?(): void;
+  /** The window itself: when it is hidden or closed, its keys count as released (a hidden window gets no blur). */
+  owner?: { on(event: 'hide' | 'closed', listener: () => void): unknown };
+}
+
+type KeyListener = (e: { sender: unknown }, ...args: unknown[]) => void;
+
+/**
+ * Delivers the key messages of the app's windows to whoever listens, shaped like `ipcMain.on`:
+ * the event carries the sending window as `sender`.
+ */
+class KeyChannel {
+  private readonly listeners = new Map<string, KeyListener[]>();
+
+  on(channel: string, listener: KeyListener): this {
+    this.listeners.set(channel, [...(this.listeners.get(channel) ?? []), listener]);
+    return this;
+  }
+
+  emit(channel: string, sender: unknown, ...args: unknown[]): void {
+    for (const l of this.listeners.get(channel) ?? []) l({ sender }, ...args);
+  }
 }
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -127,6 +149,8 @@ export function guardWebContents(wc: WebContents): void {
 export class UiLink {
   private readonly windows = new Set<WebContents>();
   private readonly broadcast: Throttled<AppState>;
+  /** Key messages from the windows, once checked: `ui:key` with a well-formed key, and `ui:blur`. */
+  readonly keyChannel = new KeyChannel();
 
   constructor(private readonly bus: Bus, intervalMs = UI_STATE_INTERVAL_MS) {
     this.broadcast = throttleLatest((s: AppState) => {
@@ -152,7 +176,18 @@ export class UiLink {
     });
     wc.ipc.on('ui:dragEnd', (e) => { if (fromAppPage(e)) hooks.dragEnd?.(); });
     wc.ipc.on('ui:contextMenu', (e) => { if (fromAppPage(e)) hooks.contextMenu?.(); });
-    wc.once('destroyed', () => this.windows.delete(wc));
+    wc.ipc.on('ui:key', (e, raw: unknown) => {
+      const key = fromAppPage(e) ? parseUiKey(raw) : null;
+      if (key) this.keyChannel.emit('ui:key', wc, key);
+    });
+    wc.ipc.on('ui:blur', (e) => { if (fromAppPage(e)) this.keyChannel.emit('ui:blur', wc); });
+    const blurred = () => this.keyChannel.emit('ui:blur', wc);
+    hooks.owner?.on('hide', blurred);
+    hooks.owner?.on('closed', blurred);
+    wc.once('destroyed', () => {
+      this.windows.delete(wc);
+      blurred();
+    });
   }
 
   private showsAppPage(wc: WebContents): boolean {

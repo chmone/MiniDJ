@@ -54,7 +54,7 @@ export class GuideWindow {
       if (this.quit.mayPreventClose()) this.bus.command({ cmd: 'showGuide', show: false });
     });
     win.once('closed', () => { if (this.win === win) this.win = null; });
-    this.link.attach(win.webContents, { loaded: () => this.sendKeys() });
+    this.link.attach(win.webContents, { loaded: () => this.sendKeys(), owner: win });
     win.loadURL('app://minidj/guide/index.html').catch((e: unknown) => console.error('guide window: could not load', e));
   }
 

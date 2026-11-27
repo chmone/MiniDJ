@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import type { GuideKey, UiBridge } from '../../preload/ui';
 import { ACTION_LABELS } from '../../shared/actions';
 import type { AppState } from '../../shared/state';
+import { forwardKeys } from '../shared/keys';
 import { BADGE_COLOUR, badgeText } from '../hud/format';
 import '../hud/hud.css';
 
@@ -13,6 +14,7 @@ declare global {
 }
 
 const bridge = window.minidj;
+forwardKeys(window, bridge);
 
 // A file or link dropped on the window must not open in it.
 for (const type of ['dragover', 'drop'] as const) window.addEventListener(type, (e) => e.preventDefault());

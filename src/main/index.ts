@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { handleAppProtocol, registerAppScheme } from './appProtocol';
 import type { Settings } from '../shared/settings';
 import { Bus } from './bus';
+import { FocusedKeySource } from './keys/focusedKeySource';
+import { KeyService } from './keys/keyService';
 import { QuitState } from './quitState';
 import { SettingsStore } from './settingsStore';
 import { createEngineWindow } from './windows/engineWindow';
@@ -47,7 +49,13 @@ void app.whenReady().then(async () => {
   const inputMatch = testMode ? (process.env.MINIDJ_INPUT_MATCH ?? '') : current.musicInputMatch;
   const engine = createEngineWindow({ inputMatch, feel: current.feel, testMode });
   bus.attachEngine(engine.webContents);
-  const hud = new HudWindow(bus, new UiLink(bus), current, quit);
+  const link = new UiLink(bus);
+  const hud = new HudWindow(bus, link, current, quit);
+  // Keys come from MiniDJ's own windows on every platform for now.
+  const keys = new KeyService(new FocusedKeySource(link.keyChannel), bus, settings);
+  keys.start();
+  // Whatever a held key was turning is let go when the app ends.
+  app.once('before-quit', () => keys.stop());
   if (testMode) globalThis.__minidj!.hud = hud;
   bus.on('settings', (next: Settings) => {
     const prev = current;

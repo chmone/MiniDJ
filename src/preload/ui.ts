@@ -2,6 +2,7 @@
 // Callbacks receive plain data only; no Electron or Node object reaches the page.
 import { contextBridge, ipcRenderer } from 'electron';
 import type { AppCommand } from '../main/bus';
+import type { UiKey } from '../main/keys/focusedKeySource';
 import type { ActionEvent } from '../shared/actions';
 import type { AppState } from '../shared/state';
 
@@ -16,6 +17,8 @@ export interface UiBridge {
   dragBy(dx: number, dy: number): void;
   dragEnd(): void;
   contextMenu(): void;
+  key(e: UiKey): void;
+  blurred(): void;
 }
 
 const bridge: UiBridge = {
@@ -26,6 +29,8 @@ const bridge: UiBridge = {
   dragBy: (dx, dy) => ipcRenderer.send('ui:dragBy', dx, dy),
   dragEnd: () => ipcRenderer.send('ui:dragEnd'),
   contextMenu: () => ipcRenderer.send('ui:contextMenu'),
+  key: (e) => ipcRenderer.send('ui:key', e),
+  blurred: () => ipcRenderer.send('ui:blur'),
 };
 
 contextBridge.exposeInMainWorld('minidj', bridge);

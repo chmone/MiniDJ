@@ -2,6 +2,7 @@ import { StrictMode, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { UiBridge } from '../../preload/ui';
 import type { AppState } from '../../shared/state';
+import { forwardKeys } from '../shared/keys';
 import { Hud } from './Hud';
 import './hud.css';
 
@@ -12,6 +13,7 @@ declare global {
 }
 
 const bridge = window.minidj;
+forwardKeys(window, bridge);
 
 // A file or link dropped on the window must not open in it.
 for (const type of ['dragover', 'drop'] as const) window.addEventListener(type, (e) => e.preventDefault());

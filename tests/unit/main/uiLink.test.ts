@@ -129,3 +129,30 @@ test('a guarded window can neither navigate nor open windows', () => {
   let redirected = false; wc.emit('will-redirect', { preventDefault: () => { redirected = true; } }, 'https://example.com/'); expect(redirected).toBe(true);
   expect(openHandler!({ url: 'https://example.com/' })).toEqual({ action: 'deny' });
 });
+
+const keyMsg = (code: string, type = 'keydown') => ({ type, code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, repeat: false });
+function keySpy(link: UiLink) {
+  const got: [string, unknown, unknown[]][] = [];
+  for (const ch of ['ui:key', 'ui:blur']) link.keyChannel.on(ch, (e: { sender: unknown }, ...a: unknown[]) => got.push([ch, e.sender, a]));
+  return got;
+}
+
+test('key messages from a window are passed on once validated, tagged with the window', () => {
+  const bus = newBus(); const link = new UiLink(bus); const w = fakeWindow(); link.attach(w.wc); const got = keySpy(link);
+  w.ipc('ui:key', keyMsg('Numpad8')); w.ipc('ui:key', { ...keyMsg('Numpad8'), junk: 1 }); w.ipc('ui:key', 'x'); w.ipc('ui:key', keyMsg('Numpad8', 'keypress')); w.ipc('ui:blur');
+  expect(got).toEqual([['ui:key', w.wc, [keyMsg('Numpad8')]], ['ui:key', w.wc, [keyMsg('Numpad8')]], ['ui:blur', w.wc, []]]);
+});
+
+test('key messages from a foreign page are ignored', () => {
+  const bus = newBus(); const link = new UiLink(bus); const w = fakeWindow(); link.attach(w.wc); const got = keySpy(link);
+  for (const url of ['https://example.com/', 'app://other/x', null]) { w.ipcFrom(url, 'ui:key', keyMsg('Numpad8')); w.ipcFrom(url, 'ui:blur'); }
+  expect(got).toEqual([]);
+});
+
+test('a window that is hidden, closed or destroyed counts as blurred', () => {
+  const bus = newBus(); const link = new UiLink(bus); const got = keySpy(link);
+  const owner = new EventEmitter();
+  const a = fakeWindow(); link.attach(a.wc, { owner });
+  owner.emit('hide'); owner.emit('closed'); a.destroy();
+  expect(got.map(([c, s]) => [c, s])).toEqual([['ui:blur', a.wc], ['ui:blur', a.wc], ['ui:blur', a.wc]]);
+});
