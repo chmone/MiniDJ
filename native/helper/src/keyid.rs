@@ -84,6 +84,55 @@ pub fn digit_reveals_num_lock(vk: u32, scan: u32, flags: u32) -> Option<bool> {
     None
 }
 
+fn is_shift_vk(vk: u32) -> bool { matches!(vk, 0x10 | 0xA0 | 0xA1) }
+
+/// Scan-code bit that low-level hooks show on the Shift events Windows makes up itself.
+const ARTIFICIAL_SHIFT: u32 = 0x200;
+/// A navigation-form key this soon after any Shift release had its Shift lifted by Windows.
+const SHIFT_LIFT_MS: u32 = 16;
+
+/// What one key event says, beyond its identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seen {
+    /// A keypad key in navigation form that Shift (not Num Lock) put there.
+    pub shifted: bool,
+    /// What a key-down tells about Num Lock (as `digit_reveals_num_lock`), unless it was shifted.
+    pub reveals: Option<bool>,
+}
+
+/// Tracks Shift from the hook's own events. With Num Lock on, Windows sends Shift + keypad digit
+/// as the navigation form wrapped in an artificial Shift release, so neither the key nor
+/// `GetAsyncKeyState` says that Shift is held.
+pub struct ShiftTracker { real_down: bool, last_up: Option<u32> }
+
+impl Default for ShiftTracker {
+    fn default() -> Self { Self::new() }
+}
+
+impl ShiftTracker {
+    pub fn new() -> Self { ShiftTracker { real_down: false, last_up: None } }
+
+    /// Forgets Shift, for when key events may have been lost.
+    pub fn reset(&mut self) { *self = Self::new(); }
+
+    pub fn event(&mut self, vk: u32, scan: u32, flags: u32, time: u32, down: bool) -> Seen {
+        if is_shift_vk(vk) {
+            if !down {
+                self.last_up = Some(time);
+            }
+            if scan & ARTIFICIAL_SHIFT == 0 {
+                self.real_down = down;
+            }
+            return Seen { shifted: false, reveals: None };
+        }
+        let navigation = flags & EXTENDED == 0 && is_navigation_vk(vk) && by_scan(scan).is_some();
+        let just_lifted = down && self.last_up.is_some_and(|t| time.wrapping_sub(t) <= SHIFT_LIFT_MS);
+        let shifted = navigation && (self.real_down || just_lifted);
+        let reveals = if down && !shifted { digit_reveals_num_lock(vk, scan, flags) } else { None };
+        Seen { shifted, reveals }
+    }
+}
+
 #[cfg(test)] mod tests { use super::*;
   #[test] fn physical_keypad_survives_num_lock() {
     assert_eq!(identify(0x68, 0x48, 0), Some(KeyId::Kp(8)));
@@ -96,5 +145,40 @@ pub fn digit_reveals_num_lock(vk: u32, scan: u32, flags: u32) -> Option<bool> {
     assert_eq!(identify(0x0c, 0x4c, 0), Some(KeyId::Kp(5))); assert_eq!(identify(0x2e, 0x53, 0), Some(KeyId::KpDot));
   }
   #[test] fn names_round_trip() { for k in ["kp:0","kp:9","kp:.","kp:/","kp:*","kp:-","kp:+","kp:enter"] { assert_eq!(KeyId::parse(k).unwrap().name(), k); } assert!(KeyId::parse("kp:x").is_none()); assert!(KeyId::parse("8").is_none()); }
+  const UP: (u32, u32) = (0x26, 0x48);
+  fn nav(t: &mut ShiftTracker, down: bool, time: u32) -> Seen { t.event(UP.0, UP.1, 0, time, down) }
+  #[test] fn flagged_artificial_shift_keeps_the_key_shifted() {
+    let mut t = ShiftTracker::new();
+    t.event(0xA0, 0x2A, 0, 1000, true); t.event(0xA0, 0x22A, 0, 2000, false);
+    assert_eq!(nav(&mut t, true, 2000), Seen { shifted: true, reveals: None });
+    assert_eq!(nav(&mut t, false, 2100), Seen { shifted: true, reveals: None });
+    t.event(0xA0, 0x22A, 0, 2100, true); t.event(0xA0, 0x2A, 0, 2300, false);
+    assert_eq!(nav(&mut t, true, 2800), Seen { shifted: false, reveals: Some(false) });
+  }
+  #[test] fn unflagged_artificial_shift_is_caught_by_its_timing() {
+    let mut t = ShiftTracker::new();
+    t.event(0x10, 0x2A, 0, 1000, true); t.event(0x10, 0x2A, 0, 2000, false);
+    assert_eq!(nav(&mut t, true, 2010), Seen { shifted: true, reveals: None });
+    assert_eq!(nav(&mut t, false, 2100), Seen { shifted: false, reveals: None });
+    t.event(0x10, 0x2A, 0, 2100, true); t.event(0x10, 0x2A, 0, 2300, false);
+    assert_eq!(nav(&mut t, true, 2800), Seen { shifted: false, reveals: Some(false) });
+  }
+  #[test] fn an_old_shift_release_does_not_shift() {
+    let mut t = ShiftTracker::new();
+    t.event(0xA1, 0x36, 0, 900, true); t.event(0xA1, 0x36, 0, 1000, false);
+    assert_eq!(nav(&mut t, true, 1100), Seen { shifted: false, reveals: Some(false) });
+  }
+  #[test] fn numeric_form_reveals_on_whatever_shift_does() {
+    let mut t = ShiftTracker::new();
+    t.event(0xA0, 0x2A, 0, 1000, true);
+    assert_eq!(t.event(0x68, 0x48, 0, 1001, true), Seen { shifted: false, reveals: Some(true) });
+    t.event(0xA0, 0x22A, 0, 2000, false);
+    assert_eq!(t.event(0x68, 0x48, 0, 2000, true), Seen { shifted: false, reveals: Some(true) });
+  }
+  #[test] fn reset_forgets_a_held_shift() {
+    let mut t = ShiftTracker::new();
+    t.event(0xA0, 0x2A, 0, 1000, true); t.reset();
+    assert_eq!(nav(&mut t, true, 5000), Seen { shifted: false, reveals: Some(false) });
+  }
   #[test] fn real_digits_reveal_num_lock() { assert_eq!(digit_reveals_num_lock(0x68, 0x48, 0), Some(true)); assert_eq!(digit_reveals_num_lock(0x26, 0x48, 0), Some(false)); assert_eq!(digit_reveals_num_lock(0x26, 0x48, 0x10), None); assert_eq!(digit_reveals_num_lock(0x6b, 0x4e, 0), None); }
 }

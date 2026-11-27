@@ -166,7 +166,8 @@ fn running(exe: &str) -> Result<bool> {
 
 /// Switches the cable off when MiniDJ is not running (for start-up and log-on checks).
 pub fn check(app_exe: &str, matcher: &str) -> Result<Value> {
-    if running(app_exe)? {
+    // A process list that cannot be read counts as "not running": leaving the cable on is worse.
+    if running(app_exe).unwrap_or(false) {
         return Ok(json!({ "appRunning": true, "cable": "unchanged" }));
     }
     match cable::run(CableOp::Off, matcher) {

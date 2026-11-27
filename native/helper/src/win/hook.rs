@@ -7,7 +7,7 @@
 
 use super::{Context, HelperError, Result};
 use crate::decider::{key_line, parse_config, Decider, KeyOut, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
-use crate::keyid::{digit_reveals_num_lock, identify};
+use crate::keyid::{identify, ShiftTracker};
 use std::convert::Infallible;
 use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -31,6 +31,7 @@ struct State {
     decider: Decider,
     num_lock_on: bool,
     num_lock_down: bool,
+    shift: ShiftTracker,
 }
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
@@ -70,20 +71,23 @@ fn modifiers() -> u8 {
 }
 
 /// Decides one key event; returns true to swallow it.
-fn on_key(vk: u32, scan: u32, flags: u32) -> bool {
+fn on_key(vk: u32, scan: u32, flags: u32, time: u32) -> bool {
     let Some(shared) = STATE.get() else { return false };
     let down = flags & KEY_UP == 0;
     let key = identify(vk, scan, flags);
     let mods = if key.is_some() { modifiers() } else { 0 };
     let (num_lock, decision) = {
         let mut s = lock(shared);
+        let event = s.shift.event(vk, scan, flags, time, down);
         let seen = if vk == VK_NUMLOCK {
             let toggled = down && !s.num_lock_down;
             s.num_lock_down = down;
             toggled.then_some(!s.num_lock_on)
         } else {
-            digit_reveals_num_lock(vk, scan, flags)
+            event.reveals
         };
+        // Windows hides Shift from a shifted keypad key; report it all the same.
+        let mods = if event.shifted { mods | MOD_SHIFT } else { mods };
         let mut num_lock = None;
         if let Some(on) = seen {
             s.num_lock_on = on;
@@ -111,7 +115,7 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lParam points to the event's KBDLLHOOKSTRUCT.
         let info = unsafe { &*(l.0 as *const KBDLLHOOKSTRUCT) };
-        if on_key(info.vkCode, info.scanCode, info.flags.0) {
+        if on_key(info.vkCode, info.scanCode, info.flags.0, info.time) {
             return LRESULT(1);
         }
     }
@@ -119,10 +123,16 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe { CallNextHookEx(None, code, w, l) }
 }
 
-/// Reports a release for every held key, for when Windows may have eaten the key-ups.
+/// Reports a release for every held key, for when Windows may have eaten the key-ups,
+/// and forgets the held Num Lock and Shift keys for the same reason.
 fn release_all() {
     let Some(shared) = STATE.get() else { return };
-    let released: Vec<KeyOut> = lock(shared).decider.release_all();
+    let released: Vec<KeyOut> = {
+        let mut s = lock(shared);
+        s.num_lock_down = false;
+        s.shift.reset();
+        s.decider.release_all()
+    };
     for out in released {
         send(key_line(&out));
     }
@@ -141,7 +151,7 @@ fn hook_thread(started: Sender<Result<()>>) {
         let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
         HOOK_THREAD.store(GetCurrentThreadId(), Ordering::SeqCst);
         let num_lock_on = GetKeyState(VK_NUMLOCK as i32) & 1 != 0;
-        let state = State { decider: Decider::new(num_lock_on), num_lock_on, num_lock_down: false };
+        let state = State { decider: Decider::new(num_lock_on), num_lock_on, num_lock_down: false, shift: ShiftTracker::new() };
         if STATE.set(Mutex::new(state)).is_err() {
             let _ = started.send(Err(HelperError::Other("keys: started twice".into())));
             return;
