@@ -394,14 +394,12 @@ async function listen(ctx, where, hz) {
 
 /** How far apart overlapping listening attempts are started. */
 const STAGGER_MS = 500;
-/** The part of a recording `test listen` measures: its last half. */
-const MEASURED_MS = (LISTEN_SECONDS * 1000) / 2;
 
 /**
  * "Within `limitS` seconds of `t0`": starts an `attempt` every half second, overlapping, until one
- * passes or no new attempt could measure a stretch that begins inside the limit. An attempt's time is
- * when the part of the recording it measures began, so a pass at `ms` means the condition held
- * throughout a stretch that started `ms` after `t0`.
+ * passes or no new attempt could still end inside the limit. An attempt's time is when its recording
+ * ended: a tone that comes back part-way through the measured half can already lift its level over
+ * the "heard" line, so only the end of the recording is a time by which the tone was certainly heard.
  */
 async function within(ctx, t0, limitS, attempt) {
   const limitMs = limitS * 1000;
@@ -412,7 +410,7 @@ async function within(ctx, t0, limitS, attempt) {
     const p = attempt()
       .then(
         (a) => {
-          const ms = Math.max(0, a.endMs - t0 - MEASURED_MS);
+          const ms = Math.max(0, a.endMs - t0);
           attempts.push({ ms, ...a.values });
           if (a.ok && (best === null || ms < best.ms)) best = { ms, values: a.values };
         },
@@ -424,7 +422,7 @@ async function within(ctx, t0, limitS, attempt) {
   do {
     launch();
     await sleep(STAGGER_MS);
-  } while (!ctx.aborted && !(best && best.ms <= limitMs) && now() - t0 < limitMs - MEASURED_MS);
+  } while (!ctx.aborted && !(best && best.ms <= limitMs) && now() - t0 < limitMs - LISTEN_SECONDS * 1000);
   await Promise.all(running);
   ctx.check();
   attempts.sort((a, b) => (a.ms ?? 0) - (b.ms ?? 0));
