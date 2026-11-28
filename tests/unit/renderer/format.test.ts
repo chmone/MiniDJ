@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { badgeText, formatDb, formatFilter, formatGain, meterFraction, statusText } from '../../../src/renderer/hud/format';
+import { BADGE_COLOUR, badgeText, formatDb, formatFilter, formatGain, meterFraction, statusText } from '../../../src/renderer/hud/format';
 import type { AppState, EngineState } from '../../../src/shared/state';
 test('values read like the old HUD', () => { expect(formatDb(1.92)).toBe('+1.9'); expect(formatDb(-3.84)).toBe('-3.8'); expect(formatDb(0)).toBe('+0.0'); expect(formatGain(-2)).toBe('-2.0 dB'); expect(formatFilter(0)).toBe('CENTER'); expect(formatFilter(-1)).toBe('LP 16kHz'); expect(formatFilter(-12)).toBe('LP 250Hz'); expect(formatFilter(1)).toBe('HP 35Hz'); expect(formatFilter(12)).toBe('HP 2.6kHz'); });
 
@@ -74,6 +74,13 @@ test('the badge shows the keypad switch, then Num Lock', () => {
   expect(badgeText(app(null, { numLockOff: false, armed: false }).keypad)).toBe('NUM LOCK ON');
   expect(badgeText(app(null, { switchOn: false, numLockOff: false, armed: false }).keypad)).toBe('KEYPAD OFF');
   expect(badgeText(app(null, { switchOn: false, armed: false }).keypad)).toBe('KEYPAD OFF');
+});
+
+test('the badge says keys are unavailable before anything else, in red', () => {
+  for (const keypad of [{}, { switchOn: false, armed: false }, { numLockOff: false, armed: false }, { switchOn: false, numLockOff: false, armed: false }]) {
+    expect(badgeText(app(null, { ...keypad, available: false }).keypad)).toBe('KEYS UNAVAILABLE');
+  }
+  expect(BADGE_COLOUR['KEYS UNAVAILABLE']).toBe('var(--red)');
 });
 
 test('the meter spans -60 to 0 dB', () => {

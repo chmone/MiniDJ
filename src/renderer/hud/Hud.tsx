@@ -28,6 +28,9 @@ const LAYOUT = {
 } as const;
 type Rows = (typeof LAYOUT)[View]['rows'];
 
+/** In the compact view, a badge longer than this (`KEYS UNAVAILABLE`) leaves room for the title's first word only. */
+const LONG_BADGE_CHARS = 12;
+
 /** The large view's source block and footer. */
 const SOURCE = { labelX: 20, y: 58, gainSize: 15, statusY: 84, meterLeft: 116, meterRight: 344, footerY: 284, footerLeftX: 19, sectionY: 124 } as const;
 
@@ -198,7 +201,7 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
       onContextMenu={(e) => { e.preventDefault(); p.bridge.contextMenu(); }}
     >
       <div className="el dot" data-testid="status-dot" data-live={live} style={{ left: L.dot.x, top: L.dot.y, width: 6, height: 6, background: live ? 'var(--green)' : 'var(--red)' }} />
-      <Text x={L.titleX} y={L.headerY} size={L.titleSize} bold>MINIDJ · MUSIC</Text>
+      <Text x={L.titleX} y={L.headerY} size={L.titleSize} bold testId="hud-title">{view === 'compact' && badge !== null && badge.length > LONG_BADGE_CHARS ? 'MINIDJ' : 'MINIDJ · MUSIC'}</Text>
       {badge && <Text right={L.width - L.badgeX} y={L.headerY} size={L.badgeSize} colour={BADGE_COLOUR[badge]} bold={L.badgeBold} testId="armed-badge">{badge}</Text>}
       <button
         type="button"

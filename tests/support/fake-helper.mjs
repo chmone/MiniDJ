@@ -3,14 +3,18 @@
 // MINIDJ_FAKE_HELPER_STATE:
 //   { "cable": "on" | "off" | "absent", "sessions": [{ pid, exe, device, deviceId, active }],
 //     "calls": [[...args]], "defaultIsCable": false, "fallback"?: string | null,
-//     "guardFails"?: boolean, "guardStuck"?: boolean, "guards"?: [pid], "guardEnds"?: ['stopped' | 'parent' | 'heartbeat'] }
+//     "guardFails"?: boolean, "guardStuck"?: boolean, "guards"?: [pid], "guardEnds"?: ['stopped' | 'parent' | 'heartbeat'],
+//     "keyPids"?: [pid], "keyConfigs"?: [{ switchOn, entries: [{ k, m, nl }] }] }
 // Every run appends its arguments to `calls`; each watching guard adds its process id to `guards`,
-// and how it ended to `guardEnds`. Like Windows, it remembers a routed app's route: a
+// and how it ended to `guardEnds`; each `keys` adds its process id to `keyPids`, and every
+// configuration it accepts to `keyConfigs`. `keys` prints whatever is appended to the file named by
+// MINIDJ_FAKE_KEYS. Like Windows, it remembers a routed app's route: a
 // routed session plays on the cable while the cable is on, and on the speakers while it is off.
 // Several runs at once are safe: each reads, changes and writes the file under a lock (see `lock`).
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, linkSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const CABLE_MATCH = 'VB-Audio Virtual Cable';
@@ -163,7 +167,7 @@ function targetPids(state, target) {
   return [...new Set(pids)].sort((a, b) => a - b);
 }
 
-/** One handler per `group sub` (`guard watch`, which runs on, is `guardWatch`; a later task adds `keys`). Each returns [exit code, JSON]. */
+/** One handler per `group sub` (`guard watch` and `keys`, which run on, are `guardWatch` and `keys`). Each returns [exit code, JSON]. */
 const commands = {
   'audio cable': (state) => {
     const op = args[2];
@@ -327,12 +331,87 @@ function guardWatch() {
   }
 }
 
+/** The keys the real helper knows (`native/helper/src/keyid.rs`). */
+const KEY_NAMES = ['kp:0', 'kp:1', 'kp:2', 'kp:3', 'kp:4', 'kp:5', 'kp:6', 'kp:7', 'kp:8', 'kp:9', 'kp:.', 'kp:/', 'kp:*', 'kp:-', 'kp:+', 'kp:enter'];
+
+/**
+ * One configuration line, read as the real helper's `parse_config` reads it: `switchOn`, and
+ * `entries` of `{ k, m, nl }` with `m` a byte (other fields are ignored). Returns `{ config }`, or
+ * `{ error }` for a line that is not such a configuration or that names a key it does not know.
+ */
+function parseKeyConfig(line) {
+  let v;
+  try {
+    v = JSON.parse(line);
+  } catch (e) {
+    return { error: e.message };
+  }
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return { error: 'expected a configuration object' };
+  if (typeof v.switchOn !== 'boolean') return { error: 'switchOn: expected a boolean' };
+  if (!Array.isArray(v.entries)) return { error: 'entries: expected a list' };
+  const entries = [];
+  for (const e of v.entries) {
+    const shaped = typeof e === 'object' && e !== null && typeof e.k === 'string' && Number.isInteger(e.m) && e.m >= 0 && e.m <= 255 && typeof e.nl === 'boolean';
+    if (!shaped) return { error: 'entries: expected {"k","m","nl"}' };
+    entries.push({ k: e.k, m: e.m, nl: e.nl });
+  }
+  const unknown = entries.find((e) => !KEY_NAMES.includes(e.k));
+  if (unknown) return { error: `unknown key ${unknown.k}` };
+  return { config: { switchOn: v.switchOn, entries } };
+}
+
+/** How often `keys` looks at the MINIDJ_FAKE_KEYS file for what was appended. */
+const KEYS_POLL_MS = 25;
+
+/** The length of the file at `path`, or 0 when it cannot be read. */
+function sizeOf(path) {
+  try { return readFileSync(path).length; } catch { return 0; }
+}
+
+/**
+ * `keys`, as the real one (`native/helper/src/win/hook.rs`) where the app can tell. It records its
+ * call and its process id (in `keyPids`), prints `{"ready":true,"numLockOff":true}`, then reads one
+ * configuration per line: each one it accepts goes into `keyConfigs`; a line it cannot read, or one
+ * naming a key it does not know, is answered with an `error` line and changes nothing, so the last
+ * one recorded stays in force. Whatever is appended to the MINIDJ_FAKE_KEYS file after it started
+ * is printed as it is (key lines, Num Lock lines, anything, and in the pieces it finds). It ends as
+ * soon as its input closes or a write to its output fails, and never holds the lock while it waits.
+ */
+function keys() {
+  withState((state) => { (state.keyPids ??= []).push(process.pid); });
+  process.stdout.on('error', () => process.exit(EXIT_FAILED));
+  print({ ready: true, numLockOff: true });
+  const feed = process.env.MINIDJ_FAKE_KEYS;
+  let offset = feed ? sizeOf(feed) : 0;
+  const poll = feed
+    ? setInterval(() => {
+      let data;
+      try { data = readFileSync(feed); } catch { return; }
+      if (data.length < offset) offset = 0;
+      if (data.length === offset) return;
+      process.stdout.write(data.subarray(offset));
+      offset = data.length;
+    }, KEYS_POLL_MS)
+    : null;
+  const input = createInterface({ input: process.stdin });
+  input.on('line', (raw) => {
+    const line = raw.trim();
+    if (line === '') return;
+    const r = parseKeyConfig(line);
+    if (r.error) print({ error: r.error });
+    else withState((state) => { (state.keyConfigs ??= []).push(r.config); }, false);
+  });
+  input.on('close', () => { if (poll) clearInterval(poll); });
+  return EXIT_OK;
+}
+
 function main() {
   if (!file) {
     print({ error: 'MINIDJ_FAKE_HELPER_STATE is not set' });
     return EXIT_FAILED;
   }
   if (args[0] === 'guard' && args[1] === 'watch') return guardWatch();
+  if (args[0] === 'keys' && args.length === 1) return keys();
   const handler = commands[`${args[0]} ${args[1]}`];
   const [code, json] = withState((state) => (handler ? handler(state) : [EXIT_FAILED, { error: 'not implemented' }]));
   print(json);

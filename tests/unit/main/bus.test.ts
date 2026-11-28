@@ -229,6 +229,22 @@ test('the routing state is part of the app state, and the first routed app names
   expect(apps).toHaveLength(3);
 });
 
+test('what the key source says about Num Lock and availability is part of the app state, and announced when it changes', () => {
+  const { bus, apps } = appBus();
+  bus.setKeypad({ numLockOff: false, available: true });
+  expect(bus.appState.keypad).toEqual({ switchOn: true, numLockOff: false, armed: false, available: true });
+  bus.setKeypad({ numLockOff: false, available: true }); expect(apps).toHaveLength(1);
+  bus.setKeypad({ numLockOff: true, available: false });
+  expect(bus.appState.keypad).toEqual({ switchOn: true, numLockOff: true, armed: true, available: false });
+  bus.command({ cmd: 'setKeypadSwitch', on: false });
+  expect(bus.appState.keypad).toEqual({ switchOn: false, numLockOff: true, armed: false, available: false });
+  expect(apps.map((a) => a.keypad)).toEqual([
+    { switchOn: true, numLockOff: false, armed: false, available: true },
+    { switchOn: true, numLockOff: true, armed: true, available: false },
+    { switchOn: false, numLockOff: true, armed: false, available: false },
+  ]);
+});
+
 test('choosing a corner or a monitor drops the dragged position, so the HUD goes to the anchor', () => {
   const { store, bus } = appBus();
   bus.command({ cmd: 'setHudPosition', x: 100, y: 200, monitor: 0 });

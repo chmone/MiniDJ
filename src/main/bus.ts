@@ -26,6 +26,9 @@ export type AppCommand =
   | { cmd: 'openMicPrivacy' }
   | { cmd: 'quit' };
 
+/** The part of the keypad's state that comes from the key source rather than the settings. */
+export type KeypadSource = Pick<AppState['keypad'], 'numLockOff' | 'available'>;
+
 /** How much longer than its own length a probe may take before it is given up. */
 const PROBE_GRACE_SECONDS = 5;
 /** An engine that has sent no state for this long counts as not flowing, however its last state read. */
@@ -39,7 +42,8 @@ interface PendingProbe { resolve(r: ProbeResult): void; reject(e: Error): void; 
  * goes stale (no state for ENGINE_STALE_MS, or its window stops responding), and with null when the
  * engine goes away; its second argument is true only for the state forced by going stale. Also holds the app-level state: emits 'command' with each AppCommand, and for
  * the settings commands 'settings' with the new settings; 'app' with each new AppState (after a
- * settings change, after every 'engine' event and after each change of the routing state).
+ * settings change, after every 'engine' event, and after each change of the routing state or of
+ * what the key source says).
  */
 export class Bus extends EventEmitter {
   private engine: WebContents | null = null;
@@ -49,6 +53,8 @@ export class Bus extends EventEmitter {
   private nextProbeId = 1;
   private readonly probes = new Map<number, PendingProbe>();
   private routing: RoutingState = initialRouting();
+  /** What the key service last heard from its source; until it speaks, keys are taken as available with Num Lock off. */
+  private keys: KeypadSource = { numLockOff: true, available: true };
 
   constructor(private readonly settings: SettingsStore) {
     super();
@@ -114,12 +120,11 @@ export class Bus extends EventEmitter {
 
   get appState(): AppState {
     const s = this.settings.get();
-    const numLockOff = true;
+    const { numLockOff, available } = this.keys;
     return {
       engine: this.engineState,
       mode: 'music',
-      // The real values come with the Windows keypad work.
-      keypad: { switchOn: s.keypadSwitchOn, numLockOff, armed: s.keypadSwitchOn && numLockOff, available: true },
+      keypad: { switchOn: s.keypadSwitchOn, numLockOff, armed: s.keypadSwitchOn && numLockOff, available },
       hud: { view: s.hud.view, opacity: s.hud.opacity },
       source: { label: sourceLabel(this.routing.apps) },
       routing: structuredClone(this.routing),
@@ -130,6 +135,13 @@ export class Bus extends EventEmitter {
   setRouting(r: RoutingState): void {
     if (isDeepStrictEqual(r, this.routing)) return;
     this.routing = structuredClone(r);
+    this.emit('app', this.appState);
+  }
+
+  /** What the key service's source says about Num Lock and whether keys are available; emits 'app' when it changed. */
+  setKeypad(k: KeypadSource): void {
+    if (k.numLockOff === this.keys.numLockOff && k.available === this.keys.available) return;
+    this.keys = { numLockOff: k.numLockOff, available: k.available };
     this.emit('app', this.appState);
   }
 

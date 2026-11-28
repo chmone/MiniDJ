@@ -1,0 +1,148 @@
+// tests/app/globalKeys.spec.ts
+import { expect, test } from '@playwright/test';
+import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join, resolve } from 'node:path';
+import { launchApp } from '../support/launch';
+test('keys from the helper drive the engine without any window focused, and Num Lock disarms', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'minidj-fh-')); const state = join(dir, 'state.json'), keys = join(dir, 'keys.txt'); writeFileSync(state, JSON.stringify({ cable: 'off', sessions: [], calls: [], defaultIsCable: false })); writeFileSync(keys, '');
+  const h = await launchApp({ env: { MINIDJ_HELPER: resolve('tests/support/fake-helper.mjs'), MINIDJ_FAKE_HELPER_STATE: state, MINIDJ_FAKE_KEYS: keys, MINIDJ_FORCE_HELPER_KEYS: '1' } }); const hud = await h.windowByPath('/hud/');
+  await expect.poll(() => (JSON.parse(readFileSync(state, 'utf8')).keyConfigs ?? []).length, { timeout: 10000 }).toBeGreaterThan(0); expect(JSON.parse(readFileSync(state, 'utf8')).keyConfigs.at(-1).entries).toContainEqual({ k: 'kp:9', m: 0, nl: true });
+  // Beyond the brief: a key sent before the engine runs would be lost, so wait for its first state.
+  await expect.poll(async () => (await h.engineState()) !== null, { timeout: 15000 }).toBe(true);
+  appendFileSync(keys, '{"k":"kp:9","m":0,"d":true}\n{"k":"kp:9","m":0,"d":false}\n'); await expect.poll(async () => (await h.engineState())!.music.eqHighDb).toBeCloseTo(1.92, 1);
+  appendFileSync(keys, '{"numLockOff":false}\n'); await expect(hud.getByTestId('armed-badge')).toHaveText('NUM LOCK ON'); await h.close();
+});
+// Beyond the brief: the badge shows at once, perhaps before the engine's first state, so that is waited for (15 s at most) before it is read.
+test('without a helper the badge says keys are unavailable', async () => { const h = await launchApp({ env: { MINIDJ_HELPER: '/nonexistent/helper.exe', MINIDJ_FORCE_HELPER_KEYS: '1' } }); const hud = await h.windowByPath('/hud/'); await expect(hud.getByTestId('armed-badge')).toHaveText('KEYS UNAVAILABLE'); await expect.poll(async () => (await h.engineState()) !== null, { timeout: 15000 }).toBe(true); expect((await h.engineState())!.audioFlowing).toBe(true); await h.close(); });
+
+// Beyond the brief: one key source at a time, letting go when disarmed or when the helper dies,
+// the restart, quitting, and the windows' keys where no helper is found.
+
+import { MUSIC_EQ_LIMIT_DB } from '../../src/shared/music';
+import type { AppState } from '../../src/shared/state';
+import type { AppHandle } from '../support/launch';
+
+/** Generous limits for anything that waits on a process or on the engine. */
+const LONG = { timeout: 15000 };
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+type FakeState = { keyConfigs?: { switchOn: boolean; entries: { k: string; m: number; nl: boolean }[] }[]; keyPids?: number[] };
+
+/** A fresh fake helper: its state file, its key feed, the environment that makes the app use its hook, and a way to feed it lines. */
+function fakeHelper() {
+  const dir = mkdtempSync(join(tmpdir(), 'minidj-fh-'));
+  const state = join(dir, 'state.json'), feed = join(dir, 'keys.txt');
+  writeFileSync(state, JSON.stringify({ cable: 'off', sessions: [], calls: [], defaultIsCable: false })); writeFileSync(feed, '');
+  return {
+    env: { MINIDJ_HELPER: resolve('tests/support/fake-helper.mjs'), MINIDJ_FAKE_HELPER_STATE: state, MINIDJ_FAKE_KEYS: feed, MINIDJ_FORCE_HELPER_KEYS: '1' },
+    read: () => JSON.parse(readFileSync(state, 'utf8')) as FakeState,
+    send: (...lines: string[]) => appendFileSync(feed, lines.map((l) => `${l}\n`).join('')),
+  };
+}
+
+const keypad = async (h: AppHandle) => (await h.main<AppState>('__minidj.bus.appState')).keypad;
+const high = async (h: AppHandle) => (await h.engineState())!.music.eqHighDb;
+
+/** Launches the app on the fake helper's hook and waits until a key from it can reach a running engine. */
+async function launchOnHook(f: ReturnType<typeof fakeHelper>): Promise<AppHandle> {
+  const h = await launchApp({ env: f.env });
+  await expect.poll(async () => (await keypad(h)).available, LONG).toBe(true);
+  await expect.poll(async () => (await h.engineState()) !== null, LONG).toBe(true);
+  return h;
+}
+
+/** Holds keypad 9 through the hook until the high band is turning (past the one step of a tap). */
+async function holdNine(h: AppHandle, f: ReturnType<typeof fakeHelper>): Promise<void> {
+  f.send('{"k":"kp:9","m":0,"d":true}');
+  await expect.poll(() => high(h), { ...LONG, intervals: [50] }).toBeGreaterThan(2.2);
+}
+
+/**
+ * Waits until the high band has stopped moving, then checks that it stays put for two more seconds
+ * and stopped well short of its end, where a turn nobody let go of would also come to rest.
+ */
+async function expectLetGo(h: AppHandle): Promise<void> {
+  const movement = async () => { const a = await high(h); await pause(300); return Math.abs((await high(h)) - a); };
+  await expect.poll(movement, { timeout: 10000 }).toBeLessThan(0.01);
+  const v = await high(h); await pause(2000);
+  expect(Math.abs((await high(h)) - v)).toBeLessThan(0.05);
+  expect(v).toBeLessThan(MUSIC_EQ_LIMIT_DB - 1);
+}
+
+/** Whether `pid` is running; one that has ended but not been reaped yet is not (as in launch.ts). */
+function running(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EPERM') return false;
+  }
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z';
+  } catch {
+    return true;
+  }
+}
+
+test('while the hook is in use, keys pressed in MiniDJ\'s own window do not drive the engine', async () => {
+  const f = fakeHelper(); const h = await launchOnHook(f); const hud = await h.windowByPath('/hud/');
+  await hud.getByTestId('hud-root').click(); await hud.keyboard.press('Numpad9');
+  await pause(2000); expect(await high(h)).toBe(0);
+  f.send('{"k":"kp:9","m":0,"d":true}', '{"k":"kp:9","m":0,"d":false}'); await expect.poll(() => high(h), LONG).toBeCloseTo(1.92, 1);
+  await h.close();
+});
+
+test('Num Lock coming on lets go of a held key at once, without waiting for its release', async () => {
+  const f = fakeHelper(); const h = await launchOnHook(f); const hud = await h.windowByPath('/hud/');
+  await holdNine(h, f);
+  f.send('{"numLockOff":false}'); await expect(hud.getByTestId('armed-badge')).toHaveText('NUM LOCK ON', LONG);
+  await expectLetGo(h);
+  await h.close();
+});
+
+test('a helper that dies lets go of a held key, and a new one is started with the table', async () => {
+  const f = fakeHelper(); const h = await launchOnHook(f); const hud = await h.windowByPath('/hud/');
+  const first = f.read().keyPids![0]!;
+  await holdNine(h, f);
+  process.kill(first, 'SIGKILL');
+  await expectLetGo(h);
+  // A second helper, given the table, and keys work again through it.
+  await expect.poll(() => f.read().keyPids?.length ?? 0, LONG).toBe(2);
+  await expect.poll(async () => (await keypad(h)).available, LONG).toBe(true);
+  await expect(hud.getByTestId('armed-badge')).toHaveText('KEYPAD ARMED', LONG);
+  await expect.poll(() => f.read().keyConfigs?.length ?? 0, LONG).toBe(2);
+  expect(f.read().keyConfigs!.at(-1)!.entries).toContainEqual({ k: 'kp:9', m: 0, nl: true });
+  const before = await high(h);
+  f.send('{"k":"kp:8","m":0,"d":true}', '{"k":"kp:8","m":0,"d":false}'); await expect.poll(() => high(h), LONG).toBeCloseTo(before - 1.92, 1);
+  await h.close();
+});
+
+test('quitting the app ends its helper', async () => {
+  const f = fakeHelper(); const h = await launchOnHook(f);
+  expect(f.read().keyConfigs?.length ?? 0).toBeGreaterThan(0);
+  const pids = f.read().keyPids!; expect(pids).toHaveLength(1); expect(running(pids[0]!)).toBe(true);
+  const exited = h.waitForExit(); await h.main('__minidj.bus.command({ cmd: "quit" })'); expect(await exited).toBe(0);
+  await expect.poll(() => running(pids[0]!), LONG).toBe(false);
+  expect(f.read().keyPids).toEqual(pids);
+});
+
+test('the keys-unavailable badge clears the title in both views: the compact view keeps only its first word', async () => {
+  const h = await launchApp({ env: { MINIDJ_HELPER: '/nonexistent/helper.exe', MINIDJ_FORCE_HELPER_KEYS: '1' } }); const hud = await h.windowByPath('/hud/');
+  const badge = hud.getByTestId('armed-badge'); const title = hud.getByTestId('hud-title'); await expect(badge).toHaveText('KEYS UNAVAILABLE', LONG);
+  for (const [view, text] of [['large', 'MINIDJ · MUSIC'], ['compact', 'MINIDJ']] as const) {
+    await expect(hud.getByTestId('hud-root')).toHaveAttribute('data-view', view, LONG); await expect(title).toHaveText(text);
+    const t = (await title.boundingBox())!; const b = (await badge.boundingBox())!; const toggle = (await hud.getByTestId('view-toggle').boundingBox())!;
+    expect(b.x).toBeGreaterThan(t.x + t.width + 10); expect(b.x + b.width).toBeLessThan(toggle.x);
+    if (view === 'large') await hud.getByTestId('view-toggle').click();
+  }
+  // Once keys are back, so is the whole title.
+  await h.main('__minidj.bus.setKeypad({ numLockOff: true, available: true })'); await expect(badge).toHaveText('KEYPAD ARMED', LONG); await expect(title).toHaveText('MINIDJ · MUSIC');
+  await h.close();
+});
+
+test('with no helper to be found, MiniDJ\'s own window still gives keys, and the badge says keys are unavailable', async () => {
+  const h = await launchApp({ env: { MINIDJ_HELPER: '', MINIDJ_FORCE_HELPER_KEYS: '1' } }); const hud = await h.windowByPath('/hud/');
+  await expect(hud.getByTestId('armed-badge')).toHaveText('KEYS UNAVAILABLE', LONG);
+  await expect.poll(async () => (await h.engineState()) !== null, LONG).toBe(true);
+  await hud.getByTestId('hud-root').click(); await hud.keyboard.press('Numpad9'); await expect.poll(() => high(h), LONG).toBeCloseTo(1.92, 1);
+  await h.close();
+});

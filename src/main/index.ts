@@ -10,8 +10,9 @@ import { Bus } from './bus';
 import { HelperAudioCtl, NullAudioCtl, type AudioCtl } from './helper/audioCtl';
 import { AudioClock, beatHealthy, GUARD_BEAT_MS, GuardClient, helperGuardDeps } from './helper/guardClient';
 import { resolveHelper } from './helper/helperPath';
-import { endRunsForExit } from './helper/jsonProcess';
+import { endRunsForExit, makeSpawner } from './helper/jsonProcess';
 import { FocusedKeySource } from './keys/focusedKeySource';
+import { HelperKeySource } from './keys/helperKeySource';
 import { KeyService } from './keys/keyService';
 import { QuitState } from './quitState';
 import { attachRouting, RoutingManager, type MicAccess } from './routing';
@@ -118,13 +119,17 @@ function start(): void {
     const hud = new HudWindow(bus, link, current, quit, cableSetup !== null && existsSync(cableSetup));
     showHud = () => { if (!hud.visible) bus.command({ cmd: 'toggleHud' }); };
     createTray(bus, join(app.getAppPath(), 'resources/icon.png'), hud);
-    // Keys come from MiniDJ's own windows on every platform for now.
-    const keys = new KeyService(new FocusedKeySource(link.keyChannel), bus, settings);
-    keys.start();
-    // Whatever a held key was turning is let go when the app ends, however it ends.
-    app.once('before-quit', () => keys.stop());
-    // The chosen apps' sound goes through the cable into MiniDJ while MiniDJ can process it.
     const helper = resolveHelper(process.env, process.resourcesPath, app.getAppPath(), process.platform);
+    // Keys: on Windows from the helper's keyboard hook, so the keypad works whatever program is in
+    // front (MINIDJ_FORCE_HELPER_KEYS=1 asks for it on any platform, in tests); elsewhere from
+    // MiniDJ's own windows. One source at a time: while the hook is used, the windows' keys are not
+    // listened to. Without a helper the windows' keys are used as before, and where the hook was
+    // asked for, the HUD says keys are unavailable.
+    const wantHook = onWindows || (testMode && process.env.MINIDJ_FORCE_HELPER_KEYS === '1');
+    const keySource = wantHook && helper ? new HelperKeySource(makeSpawner(helper)) : new FocusedKeySource(link.keyChannel);
+    const keys = new KeyService(keySource, bus, settings, { hookMissing: wantHook && !helper });
+    keys.start();
+    // The chosen apps' sound goes through the cable into MiniDJ while MiniDJ can process it.
     const ctl: AudioCtl = helper ? new HelperAudioCtl(helper) : new NullAudioCtl();
     const testApps = testMode ? process.env.MINIDJ_ROUTED_APPS : undefined;
     const routedApps = () => (testApps !== undefined ? testApps.split(',').map((a) => a.trim()).filter((a) => a !== '') : current.routedApps);
@@ -181,7 +186,9 @@ function start(): void {
     // What happens before the app quits, however it was asked to. Later work adds its steps here
     // with one call each.
     const shutdown = new ShutdownSteps();
-    shutdown.add('release held keys', () => keys.releaseAll());
+    // First, however the app was asked to quit: the keys stop (the hook's helper ends as its input
+    // closes), and whatever a held key was turning is let go.
+    shutdown.add('stop the keys', () => keys.stop());
     shutdown.add('give the music back to the speakers', async () => {
       clearInterval(routingTimer);
       await routing.stop();

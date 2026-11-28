@@ -69,6 +69,9 @@ export class FocusedKeySource implements KeySource {
     this.numLockCbs.push(cb);
   }
 
+  /** Always available, so there is never a change to report. */
+  onAvailable(_cb: (available: boolean) => void): void {}
+
   private emit(e: KeyEvent): void {
     for (const cb of this.keyCbs) cb(e);
   }

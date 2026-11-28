@@ -52,13 +52,14 @@ export function statusText(s: AppState): StatusText {
   return 'PLAYING';
 }
 
-export type BadgeText = 'KEYPAD ARMED' | 'NUM LOCK ON' | 'KEYPAD OFF';
+export type BadgeText = 'KEYPAD ARMED' | 'NUM LOCK ON' | 'KEYPAD OFF' | 'KEYS UNAVAILABLE';
 
 /** The badge's colour, as a CSS value. */
-export const BADGE_COLOUR: Record<BadgeText, string> = { 'KEYPAD ARMED': 'var(--green)', 'NUM LOCK ON': 'var(--orange)', 'KEYPAD OFF': 'var(--muted)' };
+export const BADGE_COLOUR: Record<BadgeText, string> = { 'KEYPAD ARMED': 'var(--green)', 'NUM LOCK ON': 'var(--orange)', 'KEYPAD OFF': 'var(--muted)', 'KEYS UNAVAILABLE': 'var(--red)' };
 
-/** The keypad badge: the switch first, then Num Lock. */
+/** The keypad badge: keys that cannot be had first (switching the keypad on would not help), then the switch, then Num Lock. */
 export function badgeText(k: AppState['keypad']): BadgeText {
+  if (!k.available) return 'KEYS UNAVAILABLE';
   if (!k.switchOn) return 'KEYPAD OFF';
   if (!k.numLockOff) return 'NUM LOCK ON';
   return 'KEYPAD ARMED';

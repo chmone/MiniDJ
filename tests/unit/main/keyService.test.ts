@@ -2,27 +2,32 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import type { KeyEvent } from '../../../src/keys/keyIds';
+import { MOD_CTRL, type KeyEvent } from '../../../src/keys/keyIds';
 import type { KeyTableEntry } from '../../../src/keys/table';
-import { KeyService, type KeySource } from '../../../src/main/keys/keyService';
+import { KeyService, type KeyServiceOptions, type KeySource } from '../../../src/main/keys/keyService';
 import { Bus } from '../../../src/main/bus';
 import { SettingsStore } from '../../../src/main/settingsStore';
 import type { ActionEvent } from '../../../src/shared/actions';
+import type { AppState } from '../../../src/shared/state';
 
 class FakeSource implements KeySource {
   available = true; starts = 0; stops = 0; tables: [KeyTableEntry[], boolean][] = []; cbs: ((e: KeyEvent) => void)[] = [];
+  numLockCbs: ((off: boolean) => void)[] = []; availableCbs: ((available: boolean) => void)[] = [];
   start() { this.starts++; } stop() { this.stops++; }
   setTable(t: KeyTableEntry[], on: boolean) { this.tables.push([t, on]); }
   onKey(cb: (e: KeyEvent) => void) { this.cbs.push(cb); }
-  onNumLock() {}
-  key(key: KeyEvent['key'], down: boolean, timeMs = 0) { for (const cb of this.cbs) cb({ key, down, mods: 0, timeMs }); }
+  onNumLock(cb: (off: boolean) => void) { this.numLockCbs.push(cb); }
+  onAvailable(cb: (available: boolean) => void) { this.availableCbs.push(cb); }
+  key(key: KeyEvent['key'], down: boolean, timeMs = 0, mods = 0) { for (const cb of this.cbs) cb({ key, down, mods, timeMs }); }
+  numLock(off: boolean) { for (const cb of this.numLockCbs) cb(off); }
+  setAvailable(available: boolean) { this.available = available; for (const cb of this.availableCbs) cb(available); }
 }
-function setup() {
+function setup(o?: KeyServiceOptions) {
   const settings = new SettingsStore(mkdtempSync(join(tmpdir(), 'minidj-keys-'))); settings.load();
   const bus = new Bus(settings); const actions: ActionEvent[] = []; const commands: unknown[] = []; const log: string[] = [];
   bus.dispatchAction = (ev) => { actions.push(ev); log.push(`${ev.id}:${ev.phase}`); };
   bus.engineCommand = (c) => { commands.push(c); log.push(`cmd:${c.cmd}`); };
-  const src = new FakeSource(); const svc = new KeyService(src, bus, settings);
+  const src = new FakeSource(); const svc = new KeyService(src, bus, settings, o);
   return { settings, bus, actions, commands, log, src, svc };
 }
 
@@ -78,4 +83,68 @@ test('stop lifts what is held and unsubscribes; start twice does not double the 
 test('the keys work again after a stop and a start', () => {
   const { src, svc, actions } = setup(); svc.start(); svc.stop(); svc.start(); actions.length = 0;
   src.key('kp:9', true); expect(actions).toEqual([{ id: 'high_up', phase: 'down' }]);
+});
+
+// Beyond the brief: Num Lock and availability come from the source (the global keypad).
+
+test('Num Lock coming on lets go of everything held at once; presses wait until it goes off, releases do not', () => {
+  const { src, svc, bus, log } = setup(); svc.start();
+  src.key('kp:9', true); src.key('kp:1', true); log.length = 0;
+  src.numLock(false);
+  expect(log).toEqual(['high_up:up', 'music_down:up', 'cmd:releaseAll']);
+  expect(bus.appState.keypad).toEqual({ switchOn: true, numLockOff: false, armed: false, available: true });
+  log.length = 0; src.key('kp:9', false); src.key('kp:8', true); src.key('kp:8', false); src.numLock(false);
+  expect(log).toEqual([]);
+  src.numLock(true); expect(log).toEqual([]); expect(bus.appState.keypad.armed).toBe(true);
+  src.key('kp:8', true); expect(log).toEqual(['high_down:down']);
+});
+
+test('with Num Lock on, a Ctrl key still works when macro keys are on, as its table entry ignores Num Lock; nothing else does', () => {
+  const { src, svc, bus, log } = setup(); svc.start();
+  src.numLock(false); expect(log).toEqual(['cmd:releaseAll']); log.length = 0;
+  src.key('kp:9', true, 0, MOD_CTRL); src.key('kp:9', false, 0, MOD_CTRL);
+  expect(log).toEqual([]);
+  bus.command({ cmd: 'setMacroKeys', on: true });
+  src.key('kp:9', true, 0, MOD_CTRL); src.key('kp:9', false, 0, MOD_CTRL); src.key('kp:8', true); src.key('kp:8', false);
+  expect(log).toEqual(['high_up:down', 'high_up:up']);
+  // With the keypad switched off, not even those.
+  log.length = 0; bus.command({ cmd: 'setKeypadSwitch', on: false }); src.key('kp:9', true, 0, MOD_CTRL);
+  expect(log).toEqual([]);
+});
+
+test('a source that becomes unavailable lets go of everything held at once, and the bus says keys are unavailable', () => {
+  const { src, svc, bus, log } = setup(); svc.start();
+  const apps: AppState[] = []; bus.on('app', (a: AppState) => apps.push(a));
+  src.key('kp:9', true); log.length = 0;
+  src.setAvailable(false);
+  expect(log).toEqual(['high_up:up', 'cmd:releaseAll']);
+  expect(bus.appState.keypad).toEqual({ switchOn: true, numLockOff: true, armed: true, available: false });
+  expect(apps.map((a) => a.keypad.available)).toEqual([false]);
+  log.length = 0; src.key('kp:9', false); src.key('kp:8', true); expect(log).toEqual([]);
+  src.setAvailable(true); expect(log).toEqual([]); expect(bus.appState.keypad.available).toBe(true);
+  src.key('kp:8', true); expect(log).toEqual(['high_down:down']);
+});
+
+test('everything is let go once only, however many reasons come in a row', () => {
+  const { src, svc, bus, log } = setup(); svc.start();
+  src.key('kp:9', true); log.length = 0;
+  bus.command({ cmd: 'setKeypadSwitch', on: false }); src.numLock(false); src.setAvailable(false);
+  expect(log).toEqual(['high_up:up', 'cmd:releaseAll']);
+});
+
+test('the bus hears what the source says only while the service runs', () => {
+  const { src, svc, bus } = setup();
+  src.available = false; src.numLock(false);
+  expect(bus.appState.keypad).toEqual({ switchOn: true, numLockOff: true, armed: true, available: true });
+  svc.start(); expect(bus.appState.keypad.available).toBe(false);
+  src.setAvailable(true); src.numLock(false); expect(bus.appState.keypad).toMatchObject({ numLockOff: false, available: true });
+  svc.stop(); src.numLock(true); src.setAvailable(false);
+  expect(bus.appState.keypad).toMatchObject({ numLockOff: false, available: true });
+});
+
+test('when the global keypad was asked for but there is no helper, the keypad counts as unavailable and the source given still works', () => {
+  const { src, svc, bus, log } = setup({ hookMissing: true }); svc.start();
+  expect(bus.appState.keypad).toEqual({ switchOn: true, numLockOff: true, armed: true, available: false });
+  src.key('kp:9', true); src.key('kp:9', false);
+  expect(log).toEqual(['high_up:down', 'high_up:up']);
 });
