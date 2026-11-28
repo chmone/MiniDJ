@@ -62,7 +62,7 @@ The line under the music name shows what the music is doing:
 | `NO INPUT` | MiniDJ cannot find the cable's recording side. Restart MiniDJ; if it stays, run Setup again. |
 | `NO CABLE` | VB-CABLE is not available to MiniDJ. Run Setup again. |
 | `NOT SET UP` | Setup has not finished setting up the cable. Run Setup again; if it asks whether MiniDJ may use VB-CABLE, answer Yes. |
-| `NO SPEAKERS` | MiniDJ found no real speakers to fall back on, so it did not switch the cable on. Check that your speakers or headphones are plugged in and enabled in Windows sound settings. |
+| `NO SPEAKERS` | MiniDJ found no real speakers to fall back on, so it did not switch the cable on. It also lets go while it plays when the only other playback device goes away: it then switches the cable off, and Spotify plays on whatever Windows has left. Check that your speakers or headphones are plugged in and enabled in Windows sound settings. |
 | `MIC BLOCKED` | The Windows microphone privacy switch for desktop apps is off. See above. |
 | `NO GUARD` | The safety program that gives Spotify its sound back if MiniDJ stops could not start, so MiniDJ did not take Spotify. Spotify plays normally. Restart MiniDJ; if it stays, tell whoever gave you the preview. |
 | `HELPER LOST` | MiniDJ could not start its helper program, `minidj-helper.exe`, which switches the cable and moves Spotify. Antivirus software may have blocked it. MiniDJ keeps trying. If your antivirus blocked or quarantined the helper, allow it, then quit MiniDJ and start it again. If Spotify has no sound meanwhile, see "If Spotify has no sound" below: setting Spotify's output to Default in the volume mixer works without the helper. If it stays, tell whoever gave you the preview. |
