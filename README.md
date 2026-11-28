@@ -23,7 +23,7 @@ If you answered No, or refused the Windows permission prompt, MiniDJ still insta
 
 ### Allow desktop apps to use the microphone
 
-MiniDJ records Spotify's sound from the cable's recording side, and Windows treats that as a microphone. In Windows settings, under Privacy & security, then Microphone, the switch **Let desktop apps access your microphone** must be on. If it is off, the HUD shows `MIC BLOCKED` and Spotify keeps playing through your speakers. Right-click the HUD and choose "Allow microphone access…" to open that page. This is checked when MiniDJ starts to take Spotify. If you switch the setting off while MiniDJ already plays, the HUD may say `NO SOUND` instead, and the preview does not promise what Spotify does then (the checklist asks you to note it). Once the setting is on, MiniDJ takes Spotify back within a few seconds, at most about ten.
+MiniDJ records Spotify's sound from the cable's recording side, and Windows treats that as a microphone. In Windows settings, under Privacy & security, then Microphone, the switch **Let desktop apps access your microphone** must be on. If it is off, the HUD shows `MIC BLOCKED` and Spotify keeps playing through your speakers. Right-click the HUD and choose "Allow microphone access…" to open that page. If you switch the setting off while MiniDJ plays, MiniDJ notices within about a second, the HUD shows `MIC BLOCKED`, and Spotify plays through your speakers again within a few seconds. When you switch the setting back on, MiniDJ takes Spotify back within a few seconds.
 
 ## Using it
 
