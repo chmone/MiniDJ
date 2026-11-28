@@ -2,11 +2,20 @@ import { expect, test, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { RoutingState } from '../../../src/shared/state';
 import { attachRouting, RoutingManager } from '../../../src/main/routing'; import type { AudioCtl, SessionInfo } from '../../../src/main/helper/audioCtl'; import type { EngineState } from '../../../src/shared/state';
-class Fake implements AudioCtl { available = true; cable: 'on' | 'off' | 'absent' = 'off'; sessionsNow: SessionInfo[] = []; calls: string[] = []; defaultIsCable = false; fallback: string | null = 'Speakers'; follow = true;
+/**
+ * The sound controls, behaving as Windows does. `defaultIsCable`: the cable is the default playback
+ * device Windows remembers. A switched-off cable is never a default; switching it on makes it the
+ * default again. `fallback`: the other playback device, or null when there is none (a cable that is on
+ * is then the default). `calls` lists what changes the machine, `order` every call, each in turn.
+ */
+class Fake implements AudioCtl { available = true; cable: 'on' | 'off' | 'absent' = 'off'; sessionsNow: SessionInfo[] = []; calls: string[] = []; order: string[] = []; defaultIsCable = false; fallback: string | null = 'Speakers'; follow = true;
   status = () => ({ present: this.cable !== 'absent', renderId: this.cable === 'absent' ? null : 'cable', renderState: this.cable === 'on' ? 'active' : 'disabled', captureState: this.cable === 'on' ? 'active' : 'disabled' });
-  async cableStatus() { return this.status(); } async cableOn() { this.calls.push('on'); this.cable = 'on'; return this.status(); } async cableOff() { this.calls.push('off'); if (this.cable !== 'absent') this.cable = 'off'; return this.status(); } async cableVolumeFull() { this.calls.push('full'); }
-  async avoidCableDefaults() { return this.defaultIsCable ? { changed: this.fallback ? ['render.console'] : [], fallback: this.fallback } : { changed: [], fallback: 'Speakers' }; }
-  async sessions() { return this.sessionsNow; } async routeSet(pid: number) { this.calls.push(`set ${pid}`); if (this.follow) for (const s of this.sessionsNow) if (s.pid === pid) { s.deviceId = 'cable'; s.device = 'CABLE Input'; } return [pid]; } async routeClear(pid: number) { this.calls.push(`clear ${pid}`); return [pid]; } }
+  /** The default playback device now, as Windows would report it. */
+  defaultDevice(): 'cable' | 'speakers' | null { return this.cable === 'on' && (this.defaultIsCable || this.fallback === null) ? 'cable' : this.fallback === null ? null : 'speakers'; }
+  async cableStatus() { this.order.push('status'); return this.status(); } async cableOn() { this.calls.push('on'); this.order.push('on'); this.cable = 'on'; return this.status(); } async cableOff() { this.calls.push('off'); this.order.push('off'); if (this.cable !== 'absent') this.cable = 'off'; return this.status(); } async cableVolumeFull() { this.calls.push('full'); this.order.push('full'); }
+  // As `audio defaults avoid-cable`: a default that is the cable moves to the fallback; the fallback is reported whether or not anything changed.
+  async avoidCableDefaults() { this.order.push('avoid'); if (this.defaultDevice() === 'cable' && this.fallback !== null) { this.defaultIsCable = false; return { changed: ['render.console', 'render.multimedia', 'render.communications'], fallback: this.fallback }; } return { changed: [], fallback: this.fallback }; }
+  async sessions() { this.order.push('sessions'); return this.sessionsNow; } async routeSet(pid: number) { this.calls.push(`set ${pid}`); this.order.push(`set ${pid}`); if (this.follow) for (const s of this.sessionsNow) if (s.pid === pid) { s.deviceId = 'cable'; s.device = 'CABLE Input'; } return [pid]; } async routeClear(pid: number) { this.calls.push(`clear ${pid}`); this.order.push(`clear ${pid}`); return [pid]; } }
 const eng = (audioFlowing: boolean, status: EngineState['input']['status'] = 'ok'): EngineState => ({ seq: 0, audioFlowing, input: { status, label: 'CABLE Output', fillMs: 80, underruns: 0 }, music: { gainDb: 0, muted: false, clutched: false, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, peakDb: [-20, -20] } });
 const spotify = (): SessionInfo => ({ pid: 10, exe: 'Spotify.exe', device: 'Speakers', deviceId: 'spk', active: true });
 const make = (f: Fake, apps = ['spotify.exe']) => { let t = 0; const m = new RoutingManager(f, { routedApps: () => apps, enabled: () => true, now: () => t }); return { m, at: async (ms: number, e?: EngineState) => { t = ms; if (e) m.onEngine(e); await m.tick(); } }; };
@@ -286,4 +295,63 @@ test('an unknown microphone answer while holding does not let go, whether the in
   for (let t = 500; t <= 30000; t += 500) await at(t, eng(true));
   for (let t = 30500; t <= 60000; t += 500) await at(t, eng(true, 'silent'));
   expect(f.calls).toEqual(['on', 'full', 'set 10']); expect(m.state).toMatchObject({ cable: 'on', holding: true, apps: ['Spotify.exe'], problem: null });
+});
+
+// The final review, C1: Windows makes a remembered cable the default again when it is switched on, and a
+// default can be lost while MiniDJ holds the cable. The engine plays on the default device, so MiniDJ
+// would play into the cable. The defaults are checked once the cable is on, and on every poll after.
+
+test('the double behaves as Windows: a switched-off cable is never the default, and a remembered one is again once on', async () => {
+  const f = new Fake(); f.defaultIsCable = true;
+  expect(f.defaultDevice()).toBe('speakers');
+  await f.cableOn(); expect(f.defaultDevice()).toBe('cable');
+  await f.cableOff(); expect(f.defaultDevice()).toBe('speakers');
+  await f.cableOn(); expect(await f.avoidCableDefaults()).toEqual({ changed: ['render.console', 'render.multimedia', 'render.communications'], fallback: 'Speakers' }); expect(f.defaultDevice()).toBe('speakers');
+  f.fallback = null; expect(f.defaultDevice()).toBe('cable'); expect(await f.avoidCableDefaults()).toEqual({ changed: [], fallback: null });
+  await f.cableOff(); expect(f.defaultDevice()).toBeNull();
+});
+
+test('the defaults are checked after the cable is switched on and before the first route is set', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(0, eng(true));
+  const on = f.order.indexOf('on'), set = f.order.indexOf('set 10');
+  expect(on).toBeGreaterThanOrEqual(0); expect(set).toBeGreaterThan(on);
+  expect(f.order.slice(on + 1, set)).toContain('avoid');
+});
+
+test('a cable that Windows remembers as the default is moved back before anything is routed to it', async () => {
+  const f = new Fake(); f.defaultIsCable = true; f.sessionsNow = [spotify()];
+  const defaultAtRoute: (string | null)[] = []; const route = f.routeSet.bind(f); f.routeSet = async (pid: number) => { defaultAtRoute.push(f.defaultDevice()); return route(pid); };
+  const { m, at } = make(f); await m.start();
+  expect(m.state).toMatchObject({ cable: 'on', holding: true, problem: null }); expect(f.defaultDevice()).toBe('speakers');
+  await at(0, eng(true));
+  expect(f.calls).toEqual(['on', 'full', 'set 10']); expect(defaultAtRoute).toEqual(['speakers']);
+});
+
+test('the cable becoming the default while holding is moved back within one poll', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start();
+  for (let t = 0; t <= 2000; t += 500) await at(t, eng(true));
+  // Just after a poll: the default headset goes away, and Windows makes the cable the default.
+  f.defaultIsCable = true; expect(f.defaultDevice()).toBe('cable');
+  for (let t = 2100; t <= 4100; t += 500) await at(t, eng(true));
+  expect(f.defaultDevice()).toBe('speakers'); expect(m.state).toMatchObject({ cable: 'on', holding: true, problem: null });
+  expect(f.calls).toEqual(['on', 'full', 'set 10']);
+});
+
+test('the only other playback device going away while holding lets go with no-speakers; the cable is not switched on again until one is back', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(0, eng(true));
+  f.calls.length = 0; f.fallback = null; expect(f.defaultDevice()).toBe('cable');
+  for (let t = 500; t <= 2000; t += 500) await at(t, eng(true));
+  expect(f.calls).toEqual(['clear 10', 'off']); expect(m.state).toMatchObject({ cable: 'off', holding: false, apps: [], problem: 'no-speakers' });
+  for (let t = 2500; t <= 40000; t += 500) await at(t, eng(true));
+  expect(f.calls).toEqual(['clear 10', 'off']); expect(m.state.problem).toBe('no-speakers');
+  f.fallback = 'Speakers';
+  for (let t = 40500; t <= 70000; t += 500) await at(t, eng(true));
+  expect(f.cable).toBe('on'); expect(m.state).toMatchObject({ holding: true, problem: null });
+});
+
+test('a device that goes away while the cable is being switched on leaves the cable off, with no-speakers', async () => {
+  class Vanishing extends Fake { override async cableOn() { const s = await super.cableOn(); this.fallback = null; return s; } }
+  const f = new Vanishing(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start();
+  expect(f.calls).toEqual(['on', 'off']); expect(m.state).toMatchObject({ cable: 'off', holding: false, problem: 'no-speakers' });
+  await at(0, eng(true)); expect(f.calls).toEqual(['on', 'off']);
 });

@@ -79,6 +79,17 @@ test('the fake helper routes like the real one: by pid without looking at the se
   expect((await present.run('audio', 'route', 'set', '--pid', '1', '--exe', 'a.exe')).code).toBe(1);
 });
 
+test('the fake helper has the defaults as Windows does: a switched-off cable is never the default, a remembered one is again once on', async () => {
+  const f = fakeCtl({ cable: 'off', defaultIsCable: true });
+  expect(await f.ctl.avoidCableDefaults()).toEqual({ changed: [], fallback: 'Speakers' });
+  await f.ctl.cableOn();
+  expect(await f.ctl.avoidCableDefaults()).toEqual({ changed: ['render.console', 'render.multimedia', 'render.communications'], fallback: 'Speakers' });
+  expect(await f.ctl.avoidCableDefaults()).toEqual({ changed: [], fallback: 'Speakers' });
+  // With no other playback device, a cable that is on is the default, and there is nowhere to move it.
+  const alone = fakeCtl({ cable: 'on', fallback: null });
+  expect(await alone.ctl.avoidCableDefaults()).toEqual({ changed: [], fallback: null });
+});
+
 test('the fake helper keeps every call when it is run several times at once', async () => {
   const f = fakeCtl({ cable: 'off' });
   await Promise.all(Array.from({ length: 8 }, (_, i) => (i % 2 ? f.ctl.cableStatus() : f.ctl.sessions())));

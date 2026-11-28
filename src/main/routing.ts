@@ -5,7 +5,7 @@ import type { AudioCtl, CableStatus, SessionInfo } from './helper/audioCtl';
 
 export type { RoutingProblem, RoutingState } from '../shared/state';
 
-/** How often the routed apps' sessions are listed while holding. */
+/** How often, while holding, the default devices are checked and the routed apps' sessions are listed. */
 export const ROUTE_POLL_MS = 2000;
 /** The engine not flowing for this long lets go of the cable. */
 export const RELEASE_AFTER_MS = 3000;
@@ -43,11 +43,15 @@ const MAX_LOGGED = 50;
 /**
  * Sends the chosen apps' sound through the virtual cable into MiniDJ while MiniDJ can process it,
  * and gives it back to the speakers whenever it cannot. Holding means: the cable is on, and the
- * chosen apps are routed to it once MiniDJ hears the cable. It lets go (clears the routes, then
+ * chosen apps are routed to it once MiniDJ hears the cable. The engine plays on the default playback
+ * device, which must never be the cable (MiniDJ would play into it): Windows makes a cable it
+ * remembers as the default the default again when it is switched on, and may make it the default
+ * when another device goes away. So the defaults are put right once the cable is on, before anything
+ * is routed, and again every ROUTE_POLL_MS while holding. It lets go (clears the routes, then
  * switches the cable off) when the engine stops flowing, Windows stops letting MiniDJ record (the
- * microphone is blocked), the input goes missing, routing is switched off, no guard is watching, the
- * cable is found switched off by someone else (see `recheckCable()`), or `stop()` is called. All
- * decisions happen in `tick()`; `onEngine()` only records.
+ * microphone is blocked), the input goes missing, no playback device but the cable is left, routing
+ * is switched off, no guard is watching, the cable is found switched off by someone else (see
+ * `recheckCable()`), or `stop()` is called. All decisions happen in `tick()`; `onEngine()` only records.
  * Neither throws: helper failures are logged once per distinct message. A helper call that fails
  * while the cable may be on leaves the manager switching it off on every tick until that succeeds.
  * Emits 'state' with each new RoutingState.
@@ -81,6 +85,8 @@ export class RoutingManager extends EventEmitter {
   private inputSince: number;
   private holdSince = 0;
   private lastPoll = -Infinity;
+  /** When the default devices were last checked while holding. */
+  private lastDefaults = -Infinity;
   /** Routed apps' processes not yet on the cable, with when they were first routed. */
   private readonly routedAt = new Map<number, number>();
   private lastSessions: SessionInfo[] = [];
@@ -248,6 +254,10 @@ export class RoutingManager extends EventEmitter {
         }
       }
       if (this.input === 'missing' && now - Math.max(this.inputSince, this.holdSince) >= INPUT_MISSING_AFTER_MS) return this.letGo('retry');
+      if (now - this.lastDefaults >= ROUTE_POLL_MS) {
+        this.lastDefaults = now;
+        if (!(await this.defaultsWhileHolding())) return;
+      }
       // Music is moved only onto a cable that MiniDJ can hear.
       const hears = this.input === 'ok' || this.input === 'silent';
       if (hears && now - this.lastPoll >= ROUTE_POLL_MS) await this.poll(now);
@@ -286,8 +296,8 @@ export class RoutingManager extends EventEmitter {
       }
       // A cable left on (by an earlier run, say) is switched off if it is not taken now.
       if (this.cable === 'on') this.needOff = true;
-      const defaults = await this.ctl.avoidCableDefaults();
-      if (defaults.fallback === null) {
+      // With no other playback device, the cable would be the default as soon as it is on.
+      if ((await this.ctl.avoidCableDefaults()).fallback === null) {
         this.problem = 'no-speakers';
         return;
       }
@@ -297,6 +307,13 @@ export class RoutingManager extends EventEmitter {
         // `cable on` switched on every side there was before it found one missing: one may still be
         // on. `needOff` stays, and the next `off` (harmless if the cable is really gone) clears it.
         this.problem = 'no-cable';
+        return;
+      }
+      // Switched on, the cable is the default again if Windows remembers it as one: the defaults are
+      // put right before anything is routed. If the other device went meanwhile, it goes off again.
+      if ((await this.ctl.avoidCableDefaults()).fallback === null) {
+        this.problem = 'no-speakers';
+        await this.switchOff();
         return;
       }
       await this.ctl.cableVolumeFull();
@@ -313,8 +330,31 @@ export class RoutingManager extends EventEmitter {
     this.retryAt = Infinity;
     this.holdSince = now;
     this.lastPoll = -Infinity;
+    this.lastDefaults = now;
     this.routedAt.clear();
     this.problem = null;
+  }
+
+  /**
+   * While holding: moves a default that has become the cable back to another device. Resolves false
+   * once it has let go because there is no other playback device (the cable would stay the default).
+   * A check that fails is reported, and holding goes on: the next poll checks again.
+   */
+  private async defaultsWhileHolding(): Promise<boolean> {
+    let defaults: { changed: string[]; fallback: string | null };
+    try {
+      defaults = await this.ctl.avoidCableDefaults();
+    } catch (e) {
+      this.report(e);
+      return true;
+    }
+    if (defaults.fallback === null) {
+      await this.letGo('retry');
+      this.problem = 'no-speakers';
+      return false;
+    }
+    if (defaults.changed.length > 0) this.report(`the cable had become a default device (${defaults.changed.join(', ')}); it was moved back`);
+    return true;
   }
 
   /** Clears the routes of the running routed apps (best effort), then switches the cable off. */

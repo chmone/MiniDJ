@@ -17,6 +17,23 @@ test('a SIGTERM also clears the routes and switches the cable off before the app
   expect(f.read().cable).toBe('off'); expect(f.read().calls.some((c: string[]) => c.join(' ') === 'audio route clear --pid 10')).toBe(true);
 });
 
+// The final review, C1: a cable that Windows remembers as the default becomes the default again when it
+// is switched on. The app puts the default right before it routes anything into the cable.
+test('a cable remembered as the default is moved back once it is on, before Spotify is routed', async () => {
+  const f = fake(); writeFileSync(f.state, JSON.stringify({ ...f.read(), defaultIsCable: true }));
+  const h = await launchApp({ env: f.env });
+  try {
+    await expect.poll(() => f.read().calls.some((c: string[]) => c.join(' ') === 'audio route set --pid 10'), { timeout: 10000 }).toBe(true);
+    const calls = (f.read().calls as string[][]).map((c) => c.join(' '));
+    const on = calls.indexOf('audio cable on'); const set = calls.indexOf('audio route set --pid 10');
+    expect(on).toBeGreaterThanOrEqual(0); expect(set).toBeGreaterThan(on);
+    expect(calls.slice(on + 1, set)).toContain('audio defaults avoid-cable');
+    expect(f.read().defaultIsCable).toBe(false);
+  } finally {
+    await h.close();
+  }
+});
+
 test('a helper that never answers does not keep the app from quitting', async () => {
   const hang = join(mkdtempSync(join(tmpdir(), 'minidj-hang-')), 'hang.mjs'); writeFileSync(hang, 'setTimeout(() => {}, 8000);\n');
   const h = await launchApp({ env: { MINIDJ_HELPER: hang } });

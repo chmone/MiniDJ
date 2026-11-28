@@ -10,6 +10,11 @@
 // configuration it accepts to `keyConfigs`. `keys` prints whatever is appended to the file named by
 // MINIDJ_FAKE_KEYS. Like Windows, it remembers a routed app's route: a
 // routed session plays on the cable while the cable is on, and on the speakers while it is off.
+// The default playback device behaves as Windows has it: `defaultIsCable` says the cable is the default
+// Windows remembers, and `fallback` names the other playback device (null: there is none; absent: the
+// speakers). A switched-off cable is never the default; a cable that is on is the default when it is
+// the remembered one, or the only device. A test can make it the default while the cable is on (a
+// headset that was the default going away) by setting `defaultIsCable`, or `fallback` to null.
 // Several runs at once are safe: each reads, changes and writes the file under a lock (see `lock`).
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -111,6 +116,9 @@ function withState(change, record = true) {
 
 const endpointState = (state) => (state.cable === 'on' ? 'active' : 'disabled');
 
+/** Whether the cable is the default playback device now: never while it is off (see the top of this file). */
+const cableIsDefault = (state) => state.cable === 'on' && (state.defaultIsCable === true || state.fallback === null);
+
 function cableJson(state) {
   if (state.cable === 'absent') return { present: false, render: null, capture: null, extra: [] };
   const s = endpointState(state);
@@ -202,8 +210,9 @@ const commands = {
   },
   'audio defaults': (state) => {
     if (args[2] !== 'avoid-cable') return [EXIT_FAILED, { error: 'not implemented' }];
+    // As the real one: a default that is the cable moves to the fallback, which is reported either way.
     const fallback = state.fallback === undefined ? SPEAKERS.device : state.fallback;
-    const changed = state.defaultIsCable && fallback !== null ? ['render.console', 'render.multimedia', 'render.communications'] : [];
+    const changed = cableIsDefault(state) && fallback !== null ? ['render.console', 'render.multimedia', 'render.communications'] : [];
     if (changed.length > 0) state.defaultIsCable = false;
     return [EXIT_OK, { changed, fallback }];
   },
