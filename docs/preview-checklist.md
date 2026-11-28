@@ -116,7 +116,7 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 
 ## Please report what differs
 
-If anything did not match what an item says, tell whoever gave you this preview. Say which item, what you saw, and what the HUD showed (its status word, and the keypad badge) at the time, and roughly what you did just before. A photo of the HUD or of a message box helps. Anything that was just odd or hard to understand is worth reporting too.
+If anything did not match what an item says, tell whoever gave you this preview. Say which item, what you saw, and what the HUD showed (its status word, and the keypad badge) at the time, and roughly what you did just before. A photo of the HUD or of a message box helps. Anything that was just odd or hard to understand is worth reporting too. Send MiniDJ's log file with your checklist (the README says where it is).
 
 ---
 
@@ -141,4 +141,5 @@ On GitHub's Windows machine (not a home PC), automated runs showed that a real V
 - Only keypad Music mode is in: no link (streaming), loops, effects or decks, and no settings window.
 - MiniDJ does not start with Windows; start it from the Start menu.
 - Spotify is the only app sent through MiniDJ.
+- If MiniDJ's sound engine stops and is started again (the HUD says `STARTING` for a moment), the EQ, filter and volume come back at their starting values: they are not remembered.
 - Setup and the uninstaller ask their questions (existing cable, removing the driver) only in an ordinary install; a silent install leaves an existing cable alone.

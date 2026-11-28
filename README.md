@@ -6,7 +6,7 @@ MiniDJ takes Spotify's sound through a virtual audio cable, lets you mix it with
 
 This is a preview. It does one thing: Spotify through MiniDJ, with the keypad in Music mode. The link (streaming to listeners), loops, effects and decks are not in yet.
 
-The preview is for Windows 10 and 11. It is not signed and does not update itself: to try the next preview, install it over this one.
+The preview is for Windows 10 and 11. It is not signed and does not update itself: to try the next preview, install it over this one. MiniDJ may be running when you do: Setup asks it to quit first, and Spotify plays through your speakers until the new MiniDJ starts.
 
 ## Installing
 
@@ -54,7 +54,7 @@ The line under the music name shows what the music is doing:
 
 | HUD says | What it means, and what to do |
 | --- | --- |
-| `STARTING` | MiniDJ is getting its sound going. Wait a few seconds. |
+| `STARTING` | MiniDJ is getting its sound going. Wait a few seconds. It also shows while MiniDJ's sound engine is being started again after it stopped. Spotify plays through your speakers meanwhile, and once the engine runs, MiniDJ takes Spotify back with its controls at their starting values: the EQ flat, the filter at CENTER, the volume at +0.0 dB, and nothing muted or faded. |
 | `PLAYING` | Spotify is coming through MiniDJ. |
 | `MUTED` | You muted it with `7`. Press `7` again. |
 | `CLUTCH` | The clutch is down. Press `+` again. |
@@ -65,7 +65,9 @@ The line under the music name shows what the music is doing:
 | `NO SPEAKERS` | MiniDJ found no real speakers to fall back on, so it did not switch the cable on. Check that your speakers or headphones are plugged in and enabled in Windows sound settings. |
 | `MIC BLOCKED` | The Windows microphone privacy switch for desktop apps is off. See above. |
 | `NO GUARD` | The safety program that gives Spotify its sound back if MiniDJ stops could not start, so MiniDJ did not take Spotify. Spotify plays normally. Restart MiniDJ; if it stays, tell whoever gave you the preview. |
+| `HELPER BLOCKED` | MiniDJ could not start its helper program, `minidj-helper.exe`, which switches the cable and moves Spotify. Antivirus software may have blocked it. MiniDJ keeps trying. If your antivirus blocked or quarantined the helper, allow it, then quit MiniDJ and start it again. If Spotify has no sound meanwhile, see "If Spotify has no sound" below: setting Spotify's output to Default in the volume mixer works without the helper. If it stays, tell whoever gave you the preview. |
 | `CHECK OUTPUT` | Spotify has not moved onto MiniDJ. This happens when Spotify has been told, in its own settings, to play on one particular device: Windows cannot move it then. Set Spotify's output device back to the default there. Do not choose CABLE Input in Spotify itself, because the cable is switched off whenever MiniDJ is closed. Or right-click the HUD, open the Windows volume mixer, and set Spotify's output to CABLE Input. Or restart Spotify. |
+| `AUDIO STOPPED · RESTART MINIDJ` | MiniDJ's sound engine stopped three times in a row, each time soon after it was started again. Spotify plays through your speakers without MiniDJ. MiniDJ keeps trying: if an engine runs again, the message goes and MiniDJ takes Spotify back. Otherwise quit MiniDJ and start it again. Either way, tell whoever gave you the preview, and send the log file (see below). |
 
 The badge at the top of the HUD shows the keypad:
 
@@ -85,13 +87,17 @@ Spotify should never be silent because MiniDJ is closed or has crashed. If it is
 3. Or open Windows sound settings, make sure your speakers are on, and in the volume mixer set Spotify's output to Default.
 4. Or uninstall MiniDJ (below).
 
+## The log file
+
+MiniDJ keeps a log of what it does: `minidj.log`, in the folder `%APPDATA%\MiniDJ` (type `%APPDATA%\MiniDJ` into the address bar of File Explorer and press Enter). It notes when MiniDJ started, each time it took Spotify's sound or gave it back and why, and any warnings. When the log reaches 1 MB it is renamed `minidj.log.old` and a new one is started. It holds no personal data: a folder path that starts in your user folder is written starting with `~` instead, so your user name is not in it. Please send `minidj.log`, and `minidj.log.old` if there is one, with your checklist.
+
 ## About VB-CABLE
 
 MiniDJ installs VB-CABLE, a virtual audio driver by VB-Audio Software. VB-CABLE is donationware. If you find it useful, see www.vb-cable.com.
 
 ## Uninstalling
 
-Open Windows Settings, then Apps, find MiniDJ and uninstall it. Spotify plays normally afterwards.
+Open Windows Settings, then Apps, find MiniDJ and uninstall it. If MiniDJ is running, the uninstaller asks it to quit first. Spotify plays normally afterwards.
 
 - If MiniDJ installed VB-CABLE, the uninstaller asks whether to remove it as well. The answer is No unless you choose Yes. If you keep it, it stays switched off.
 - If VB-CABLE was already there and you let MiniDJ use it, it stays installed and switched off, and the uninstaller tells you how to switch it back on (CABLE Input and CABLE Output in Windows sound settings, and Spotify's output back to Default in the volume mixer).
