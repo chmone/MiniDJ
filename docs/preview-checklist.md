@@ -38,7 +38,7 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 - [ ] **8. The HUD stays on top.** Run a game in borderless-windowed mode (or any full-screen-sized window). The HUD stays above it, and clicking or dragging it does not take focus from the game.
   Note: ____________________
 
-- [ ] **9. The tray icon.** The MiniDJ icon is in the tray (check the hidden icons arrow). Clicking it hides the HUD, clicking again shows it. Its menu has Hide HUD / Show HUD, Keypad keys, Show keybinds and Quit MiniDJ, and each works. Show keybinds shows or hides the key guide window. Hiding the HUD does not stop the music.
+- [ ] **9. The tray icon.** The MiniDJ icon is in the tray (check the hidden icons arrow). Clicking it hides the HUD, clicking again shows it. Its menu has Hide HUD / Show HUD, Keypad keys, Show keybinds and Quit MiniDJ, and each works. Show keybinds shows the key guide window, and the HUD's right-click menu can hide it again. Hiding the HUD does not stop the music.
   Note: ____________________
 
 - [ ] **10. Opacity, size and position.** Right-click the HUD. Try several Opacity choices, Compact view and Large view, and the two corners. The HUD changes each time. Quit and start MiniDJ again from the Start menu: it comes back as you left it.
