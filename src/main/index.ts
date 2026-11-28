@@ -16,6 +16,7 @@ import { FocusedKeySource } from './keys/focusedKeySource';
 import { HelperKeySource } from './keys/helperKeySource';
 import { KeyService } from './keys/keyService';
 import { captureConsole, LogFile } from './logFile';
+import { allowPermissionCheck, allowPermissionRequest } from './permissions';
 import { QuitState } from './quitState';
 import { attachRouting, giveBackForQuit, RoutingManager, type MicAccess } from './routing';
 import { SettingsStore } from './settingsStore';
@@ -159,8 +160,11 @@ function start(): void {
     const cableAllowed = mayUseCable({ env: process.env, packaged: app.isPackaged, resourcesPath: process.resourcesPath, exists: existsSync });
     if (!cableAllowed) bus.setRouting({ cable: 'unavailable', holding: false, apps: [], problem: 'not-set-up' });
     handleAppProtocol(join(import.meta.dirname, '../renderer'));
-    session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(true));
-    session.defaultSession.setPermissionCheckHandler(() => true);
+    // Only the engine page gets a permission: to record the music from the cable (audio only).
+    session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+      callback(allowPermissionRequest(permission, { requestingUrl: details.requestingUrl || wc.getURL(), mediaTypes: 'mediaTypes' in details ? details.mediaTypes : [] }));
+    });
+    session.defaultSession.setPermissionCheckHandler((wc, permission, _origin, details) => allowPermissionCheck(permission, { requestingUrl: details.requestingUrl ?? wc?.getURL(), mediaType: details.mediaType }));
     if (testMode) {
       (globalThis as Record<string, unknown>).BrowserWindow = BrowserWindow;
       (await import('./testBridge')).installTestBridge(bus, settings, app.getPath('userData'));
