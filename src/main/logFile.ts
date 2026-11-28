@@ -22,15 +22,15 @@ const HOME_FOLDER = /(\/home\/)[^/\s]+/g;
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * `text` without what could tell who the person is: the user's folder name in any path under
- * C:\Users or /home becomes `<user>`, and the home folder elsewhere becomes `~`.
+ * `text` without what could tell who the person is: the user's own home folder becomes `~` (first,
+ * so it wins wherever it is), then any other user's folder under C:\Users or /home becomes `<user>`.
  */
 export function scrub(text: string, home: string = homedir()): string {
-  let out = text.replace(USER_FOLDER, '$1<user>').replace(HOME_FOLDER, '$1<user>');
+  let out = text;
   if (home.length > 3) {
-    for (const form of new Set([home, home.replaceAll('\\', '/')])) out = out.replace(new RegExp(escapeRegExp(form), 'gi'), '~');
+    for (const form of new Set([home, home.replaceAll('\\', '/'), home.replaceAll('/', '\\')])) out = out.replace(new RegExp(escapeRegExp(form), 'gi'), '~');
   }
-  return out;
+  return out.replace(USER_FOLDER, '$1<user>').replace(HOME_FOLDER, '$1<user>');
 }
 
 export interface LogFileOptions {

@@ -59,10 +59,15 @@ test('too many lines waiting at once: the oldest are dropped, and the log says h
 });
 
 test('nothing that identifies the person: home folders and user folder names are taken out', () => {
-  expect(scrub('could not remove C:\\Users\\Alice Smith\\AppData\\Roaming\\MiniDJ\\x', 'C:\\Users\\Alice Smith')).toBe('could not remove C:\\Users\\<user>\\AppData\\Roaming\\MiniDJ\\x');
-  expect(scrub('spawn C:\\Users\\ALICES~1\\AppData\\Local\\Programs\\MiniDJ\\resources\\bin\\minidj-helper.exe EACCES', 'C:\\Users\\Alice Smith')).toBe('spawn C:\\Users\\<user>\\AppData\\Local\\Programs\\MiniDJ\\resources\\bin\\minidj-helper.exe EACCES');
-  expect(scrub('c:/users/alice/x and C:\\Users\\Bob\\y', 'C:\\Users\\Alice')).toBe('c:/users/<user>/x and C:\\Users\\<user>\\y');
-  expect(scrub('/home/bob/.config/MiniDJ and /root/x', '/home/bob')).toBe('/home/<user>/.config/MiniDJ and /root/x');
+  expect(scrub('could not remove C:\\Users\\Alice Smith\\AppData\\Roaming\\MiniDJ\\x', 'C:\\Users\\Carol')).toBe('could not remove C:\\Users\\<user>\\AppData\\Roaming\\MiniDJ\\x');
+  expect(scrub('spawn C:\\Users\\ALICES~1\\AppData\\Local\\Programs\\MiniDJ\\resources\\bin\\minidj-helper.exe EACCES', 'C:\\Users\\Carol')).toBe('spawn C:\\Users\\<user>\\AppData\\Local\\Programs\\MiniDJ\\resources\\bin\\minidj-helper.exe EACCES');
+  expect(scrub('c:/users/alice/x and C:\\Users\\Bob\\y', 'C:\\Users\\Carol')).toBe('c:/users/<user>/x and C:\\Users\\<user>\\y');
+  expect(scrub('/home/bob/.config/MiniDJ and /root/x', '/home/carol')).toBe('/home/<user>/.config/MiniDJ and /root/x');
+  // The user's own home becomes ~ first, under /home and under C:\Users (both slash forms, any case); others stay <user>.
+  expect(scrub('could not open /home/bob/MiniDJ/x and /home/eve/y', '/home/bob')).toBe('could not open ~/MiniDJ/x and /home/<user>/y');
+  expect(scrub('C:\\Users\\Alice Smith\\MiniDJ\\x and C:\\Users\\Bob\\y', 'C:\\Users\\Alice Smith')).toBe('~\\MiniDJ\\x and C:\\Users\\<user>\\y');
+  expect(scrub('c:/users/alice smith/MiniDJ/x and C:/Users/Bob/y', 'C:\\Users\\Alice Smith')).toBe('~/MiniDJ/x and C:/Users/<user>/y');
+  expect(scrub('C:\\USERS\\ALICE\\x', 'C:/Users/Alice')).toBe('~\\x');
   expect(scrub('D:\\Profiles\\carol\\MiniDJ\\minidj.log', 'D:\\Profiles\\carol')).toBe('~\\MiniDJ\\minidj.log');
   expect(scrub('Routing: took hold of the cable', 'C:\\Users\\Alice')).toBe('Routing: took hold of the cable');
 });
