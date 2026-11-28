@@ -10,6 +10,7 @@ import type { Bus } from '../../src/main/bus';
 import type { EngineCommand } from '../../src/preload/engine';
 import type { ActionEvent } from '../../src/shared/actions';
 import type { EngineState } from '../../src/shared/state';
+import { readGuardLog } from './guardLog';
 import { removeDir, REMOVE_LIMIT_MS } from './removeDir';
 
 export type AppHandle = {
@@ -35,8 +36,10 @@ export type AppHandle = {
   /** The app's data folder. An installed app's is kept after it ends, until close() or removeData(). */
   userData: string;
   /**
-   * Once the app has ended (and its guard has had time to act), what the guard wrote beside its beat
-   * file (`guard.beat.log`): it writes there only when it switched the cable off itself. '' if nothing.
+   * For an installed app only: once it has ended (and its guard has had time to act), what the guard
+   * wrote beside its beat file (`guard.beat.log`): it writes there only when it switched the cable off
+   * itself. '' when there is no log. Rejects if the app's data folder holds no `guard.beat` (the app
+   * ran no guard, or the folder is not the app's), if the log cannot be read, and for a built app.
    */
   guardLog(): Promise<string>;
   /** Removes the app's data folder. */
@@ -161,6 +164,8 @@ export type LaunchOptions = {
    * process's environment or `env`, not the fake device.
    */
   executablePath?: string;
+  /** The folder the app's data folder is made in (it must exist); the system's temporary folder by default. */
+  dataParent?: string;
 };
 
 /**
@@ -194,7 +199,7 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
   }
   if (open) await open.handle.close();
 
-  const userData = await mkdtemp(join(tmpdir(), 'minidj-'));
+  const userData = await mkdtemp(join(opts.dataParent ?? tmpdir(), 'minidj-'));
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
   Object.assign(env, defaults, { MINIDJ_USER_DATA: userData }, opts.env);
@@ -297,14 +302,11 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
     },
     userData,
     guardLog: async () => {
+      // A built app's guard is the fake helper's, which writes no log: an empty answer would say nothing.
+      if (!installed) throw new Error('guardLog() reads the real guard\'s log beside an installed app\'s beat file; this app is not an installed one');
       await exitCodeOf(child);
       await new Promise((r) => setTimeout(r, GUARD_SETTLE_MS));
-      let text = '';
-      try {
-        text = readFileSync(join(userData, 'guard.beat.log'), 'utf8');
-      } catch {
-        // No log: the guard never acted.
-      }
+      const text = readGuardLog(userData);
       log(`guard.beat.log: ${text.trim() || '(none)'}`);
       return text;
     },

@@ -50,6 +50,17 @@ test('after the app is killed outright the guard ended because its parent was go
   expect(ends(f.state)).toEqual(['parent']); expect(f.cable()).toBe('off');
 });
 
+// The installed-app tests' guardLog() reads the real guard's log; a built app's fake guard writes none,
+// so an empty answer there would say nothing.
+test("the test launcher's guardLog() refuses an app that is not an installed one", async () => {
+  const f = setup(); const h = await launchApp({ env: f.env });
+  try {
+    await expect(h.guardLog()).rejects.toThrow(/not an installed one/);
+  } finally {
+    await h.close();
+  }
+});
+
 // Fix round 2: the test launcher reports a fake guard that outlives its app, and leaves none running.
 
 const stuck = () => { const f = setup(); writeFileSync(f.state, JSON.stringify({ ...JSON.parse(readFileSync(f.state, 'utf8')), guardStuck: true })); return f; };

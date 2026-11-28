@@ -18,9 +18,9 @@ Called once per step of the job with -Action:
                     sees switched off is that step's doing
   Show              prints the state, under -Label; with -NoAppRunning it also checks that no MiniDJ
                     is running (and ends any that is)
-  Uninstall         runs the uninstaller's silent command (QuietUninstallString), requires exit code 0,
-                    waits for it and its temporary copy to end and for the app to be gone, and prints
-                    the state
+  Uninstall         runs the uninstaller's silent command (QuietUninstallString), holds the temporary
+                    copy that does the work (NSIS's launcher starts it and exits at once), requires
+                    exit code 0 of both, waits for the app to be gone, and prints the state
   CheckUninstalled  checks the state the silent uninstall must leave for the leg
   CheckResults      checks a Playwright JSON result file (-Results): exactly the tests in -Passed (titles
                     separated by '|') passed, exactly -Skipped others were skipped, and none failed
@@ -373,11 +373,64 @@ try {
             if ($entry.QuietUninstallString -notmatch '^\s*"([^"]+)"\s*(.*)$') { throw "cannot read $($entry.QuietUninstallString)" }
             $file = $Matches[1]
             $uninstallArgs = @($Matches[2] -split '\s+' | Where-Object { $_ })
-            $code = Invoke-Waited $file $uninstallArgs
-            $script:Notes.uninstallExit = $code
-            Check ($code -eq 0) "the uninstaller's exit code $code"
-            # The NSIS uninstaller copies itself to the temporary folder and runs from there.
-            $gone = Wait-Until { -not (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in @('Un_A', 'Au_') -or $_.ProcessName -like 'Uninstall*' }) -and -not (Test-Path -LiteralPath $AppExe) } $TimeoutSeconds 'the uninstaller to finish and MiniDJ.exe to be gone'
+            # The NSIS uninstaller is only a launcher: it copies itself to the temporary folder (Un_A.exe;
+            # Au_.exe in older versions), starts the copy and exits 0 at once, without waiting for it. The
+            # copy does the uninstall, so its exit code is the one that says how it went. It is caught while
+            # it runs, and a handle to it is taken at once, so that its exit code can be read once it ends.
+            $copyNames = @('Un_A', 'Au_')
+            $earlier = @(Get-Process -Name $copyNames -ErrorAction SilentlyContinue | ForEach-Object Id)
+            if ($earlier) { Write-Host "  already running before the uninstall, and not counted: $($earlier -join ', ')" }
+            Write-Host "> $file $($uninstallArgs -join ' ')"
+            $t0 = Get-Date
+            $launcher = Start-Process -FilePath $file -ArgumentList $uninstallArgs -PassThru
+            $null = $launcher.Handle
+            $copy = $null
+            $launcherDone = $null
+            $copyDone = $null
+            $deadline = $t0.AddSeconds($TimeoutSeconds)
+            while ((Get-Date) -lt $deadline) {
+                $now = Get-Date
+                if (-not $copy) {
+                    foreach ($p in @(Get-Process -Name $copyNames -ErrorAction SilentlyContinue | Where-Object { $_.Id -notin $earlier })) {
+                        try {
+                            $null = $p.Handle
+                            $copy = $p
+                            Write-Host "  the uninstaller's copy: $($p.ProcessName) [$($p.Id)] $($p.Path), seen $([math]::Round(($now - $t0).TotalSeconds, 1)) s after the start"
+                            break
+                        } catch {
+                            Write-Host "  could not hold $($p.ProcessName) [$($p.Id)]: $_"
+                            $earlier += $p.Id
+                        }
+                    }
+                }
+                if (-not $launcherDone -and $launcher.HasExited) {
+                    $launcherDone = $now
+                    Write-Host "  the launcher exited with $($launcher.ExitCode) after $([math]::Round(($now - $t0).TotalSeconds, 1)) s"
+                }
+                if ($copy -and -not $copyDone -and $copy.HasExited) { $copyDone = $now }
+                if ($launcherDone -and $copyDone) { break }
+                # The copy is started before the launcher exits: one not seen 10 s after that is not coming.
+                if ($launcherDone -and -not $copy -and ($now - $launcherDone).TotalSeconds -ge 10) { break }
+                Start-Sleep -Milliseconds 50
+            }
+            if (-not $launcherDone) {
+                Fail "the uninstaller's launcher did not end within $TimeoutSeconds s"
+                & taskkill /F /T /PID $launcher.Id | Out-Host
+            } else {
+                $script:Notes.uninstallLauncherExit = $launcher.ExitCode
+                Check ($launcher.ExitCode -eq 0) "the uninstaller's launcher exit code $($launcher.ExitCode)"
+            }
+            if (-not $copy) {
+                Fail "the uninstaller's temporary copy ($($copyNames -join ' or ')) was never seen running, so how the uninstall ended is not known"
+            } elseif (-not $copyDone) {
+                Fail "the uninstaller's copy $($copy.ProcessName) [$($copy.Id)] did not end within $TimeoutSeconds s"
+                & taskkill /F /T /PID $copy.Id | Out-Host
+            } else {
+                $copy.WaitForExit()
+                $script:Notes.uninstallExit = $copy.ExitCode
+                Check ($copy.ExitCode -eq 0) "the uninstaller's copy $($copy.ProcessName) exit code $($copy.ExitCode), after $([math]::Round(($copyDone - $t0).TotalSeconds, 1)) s"
+            }
+            $gone = Wait-Until { -not (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in $copyNames -or $_.ProcessName -like 'Uninstall*' }) -and -not (Test-Path -LiteralPath $AppExe) } $TimeoutSeconds 'the uninstaller to finish and MiniDJ.exe to be gone'
             Check $gone "the uninstall ended and removed MiniDJ.exe within $TimeoutSeconds s"
             $state = Get-State
         }
