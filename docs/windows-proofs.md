@@ -95,7 +95,7 @@ Each conclusion is what this run showed, on the machine described above.
 
 ## The installed app
 
-The proofs above tried the helper on its own. A later run tried MiniDJ the way a user gets it: built into its installer, installed on a fresh machine, and started from where the installer put it. MiniDJ itself ran here, not a stand-in, and the test tone stood in for Spotify. Every result below is from that run.
+The proofs above tried the helper on its own. A later run tried MiniDJ the way a user gets it: built into its installer, installed on a fresh machine, and started from where the installer put it. MiniDJ itself ran here, not a stand-in, and the test tone stood in for Spotify. Every result below is from that run, apart from the final review's checks at the end, which are from a third run.
 
 ### Which run this is
 
@@ -230,16 +230,63 @@ Recording from the cable needs Windows' switch **Let desktop apps access your mi
   - **What goes:** `MiniDJ.exe`, MiniDJ's install folder, the sign-in check and the shortcut.
   - **The defaults:** playback was on Scream, with the id from before Setup, in every leg. Recording was unchanged in declined. In the managed legs there was no recording default, since the cable was off.
 
+### The final review's checks
+
+A third run, after the final review of the preview, added checks for two of its findings. The results in this part are from that run. The checks above ran again in it and passed; the numbers above are from run 46101297351.
+
+- **Run:** id 46114354351 of the "Windows proofs" workflow in this repository. Its three installed-app jobs (140885339827 fresh, 140885339863 preinstalled, 140885339879 declined) succeeded, and so did the proofs (140884701425) and the build of the installer (140884701151).
+- **Commit:** the run was made on commit `55bd3d05d3c1513d745011b4ff00d1aee50bd39e`.
+- **Machine image:** the same as above, `windows-2025-vs2026` version 20261123.321.1.
+- **Tests:** fresh 8 passed and 3 skipped, preinstalled 6 and 5, declined 3 and 8, and each of the four steps below 1 passed. These are the counts the job requires.
+
+#### A cable remembered as the default playback device
+
+Switched on, a cable that Windows remembers as the default playback device is the default again; the check after Setup shows this on this machine. MiniDJ plays on the default playback device, so it would then play into the cable and record itself while the speakers stayed silent. MiniDJ now checks the defaults right after it switches the cable on, before it routes anything, and again every 2 s while it holds the cable. This was checked in both managed legs:
+
+- **The setup:** with the cable on, "CABLE Input" was made the default playback device, and then the cable was switched off. Scream was then the default. The tone played on Scream at -12.0 dB. It came from a copy of the helper under a name of its own (`minidj-e2e-tone.exe`), which MiniDJ routed as it would route Spotify.
+- **Once MiniDJ held the cable**, 967 ms after its launch began in fresh and 896 ms in preinstalled, the default playback device was Scream.
+- **MiniDJ's log said what had happened**, in both legs: `Routing: the cable had become a default device (render.console, render.communications) as it was switched on; it was moved back`. Switching the cable on had made "CABLE Input" the default again for two of the three roles, and MiniDJ had moved them back. The line came 23 ms (fresh) and 20 ms (preinstalled) before `Routing: took hold of the cable: MiniDJ started`, so before anything was routed.
+- **The tone went through MiniDJ:** the probe read -20.2 dB (fresh) and -21.8 dB (preinstalled). Muting MiniDJ silenced Scream (-200.0 dB), and unmuting brought the tone back (-12.0 dB).
+- **At the end** the default playback device was still Scream.
+- **What the routed program is told.** Windows' per-app output setting applies to every process of the routed program, and that program is told that the device it is routed to is its default. While MiniDJ routed it, the tone player read "CABLE Input" as its default playback device, while MiniDJ's helper read Scream, in both legs. In an earlier run of this check (46112338604), the routed tone was the installed helper itself. So the helper that MiniDJ and the check read the defaults with was told "CABLE Input", and the check failed on that reading. With Spotify as the routed app, MiniDJ's helper is never routed.
+
+#### Setup and the uninstaller while MiniDJ plays
+
+Setup and the uninstaller end every program in MiniDJ's install folder, the guard included. They now first switch the cable off with the installed helper, when MiniDJ manages it. Then they ask a running MiniDJ to quit, by starting it again with `--quit`, and only after that do they end whatever is left. This was checked in both managed legs, for Setup run again over the installed app (an upgrade) and for the silent uninstall, each with MiniDJ running and the tone routed through it:
+
+- **How:**
+  - MiniDJ ran with its usual data folder (`%APPDATA%\MiniDJ`), so that the `--quit` launch Setup makes would find it.
+  - It was muted, so that Scream played only what came straight from the tone.
+  - The tone, the recordings and the cable reads used the helper built in the job, since the installed one is replaced or removed.
+  - The machine script started Setup (`/S`) or the listed uninstaller, and printed the moment it did. The recordings ran back to back from before that moment, so a time under 2 s means the tone was heard in the second half of a recording that began before Setup or the uninstaller started.
+- **Before the start**, Scream was silent (-200.0 dB) in every recording, since the tone went through the muted MiniDJ.
+- **fresh, the upgrade:** every cable endpoint read off 507 ms after Setup started, and the tone was heard on Scream in the recording that ended 1546 ms after it. Setup exited with 0 after 7.2 s.
+- **fresh, the uninstall:** the cable read off at 196 ms, and the tone was heard in the recording that ended at 1563 ms. The uninstaller's copy exited with 0 after 1.8 s.
+- **preinstalled, the upgrade:** the cable read off at 566 ms, and the tone was heard in the recording that ended at 1607 ms. Setup exited with 0 after 7.7 s.
+- **preinstalled, the uninstall:** the cable read off at 205 ms, and the tone was heard in the recording that ended at 1588 ms. The uninstaller's copy exited with 0 after 1.8 s.
+- **MiniDJ quit by itself** each time. Its exit code was 0, and its log has `A second launch asked MiniDJ to quit (--quit)` and, 1 ms later, `Routing: let go of the cable: MiniDJ is quitting`. Its input had ended just before the request, when the cable went off.
+- **Afterwards** the checks of the steps without MiniDJ running passed again:
+  - after the upgrade, Setup's exit code 0, the old version removed first, no MiniDJ left running, and the record, the markers, the sign-in check, the shortcut and the defaults as after the first install;
+  - after the uninstall, MiniDJ's files gone, the cable off on every endpoint, and the defaults as before Setup.
+- **In preinstalled**, MiniDJ's log in both steps also had a default moved back as the cable was switched on, and again every 2 s after, naming the console and multimedia roles. These are the two roles of a per-app route, and the moves came from the test, not from Windows' defaults:
+  - The kill test, earlier in that leg, had routed the installed helper's own tone, and a MiniDJ that is killed leaves its routes in place, so the installed helper was still routed to the cable.
+  - The installed helper is the one MiniDJ checks the defaults with, so it was told the cable was its default.
+  - In fresh, the microphone tests that come later in the leg routed it again and cleared the route when they quit, and the log had no such lines.
+  - With Spotify as the routed app, this cannot happen.
+- **The limit applied:** the tone back on Scream within 5 s of Setup or the uninstaller starting.
+
 ## What this does not prove
 
-- Both runs were on Windows Server 2025 on hosted build machines, not on Windows 10 or 11 on a home PC.
+- Every run here was on Windows Server 2025 on hosted build machines, not on Windows 10 or 11 on a home PC.
 - The music app was a test tone, not Spotify, and the speakers were Scream, not a person's own sound devices (speakers, headphones, USB or Bluetooth devices).
 - Keys were injected by a program, not typed on a real keyboard, so Windows' own behaviour for Shift with the keypad while Num Lock is on was not exercised.
 - The window in front during the keypad checks was Notepad, not a game.
 - Recording from the cable needed the machine's microphone privacy setting turned on, which the test setup did itself. The installed-app run switched it off and on in the registry, not in the Settings app.
 - In P9 to P11 the guard watched a stand-in process. The installed-app run showed MiniDJ itself killed, but a frozen MiniDJ was shown only with the stand-in (P10).
 - Setup was only run silently, so none of the questions and messages of an ordinary install were seen. That includes Windows' permission prompt for installing VB-CABLE, Setup's question about a cable that is already there, and the messages at uninstall.
-- The installed app was started by the test tool, in its test mode. Nothing here shows it started as a person starts it, from the Start menu or by Setup when it ends, with its settings in their usual place.
+- The installed app was started by the test tool, in its test mode. Nothing here shows it started as a person starts it, from the Start menu or by Setup when it ends. Only the third run's upgrade and uninstall checks had its settings in their usual place.
+- Setup and the uninstaller were run over a MiniDJ of the same build, silently. A MiniDJ from before this change, which does not know `--quit`, was not tried. For such a MiniDJ, Setup still switches the cable off first; it then waits up to 10 s for MiniDJ to quit, and ends it.
+- The cable becoming the default while MiniDJ holds it, for example when the only headset is unplugged, was not tried on the machine. The routing unit tests cover it, and the preview checklist asks for it.
 - Times come from two-second recordings, so they cannot show anything faster than about two seconds.
 
 These points are checked by hand in the preview checklist (`docs/preview-checklist.md`), which is written when the preview is handed over.
