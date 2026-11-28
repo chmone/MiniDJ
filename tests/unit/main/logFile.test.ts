@@ -68,6 +68,12 @@ test('nothing that identifies the person: home folders and user folder names are
   expect(scrub('C:\\Users\\Alice Smith\\MiniDJ\\x and C:\\Users\\Bob\\y', 'C:\\Users\\Alice Smith')).toBe('~\\MiniDJ\\x and C:\\Users\\<user>\\y');
   expect(scrub('c:/users/alice smith/MiniDJ/x and C:/Users/Bob/y', 'C:\\Users\\Alice Smith')).toBe('~/MiniDJ/x and C:/Users/<user>/y');
   expect(scrub('C:\\USERS\\ALICE\\x', 'C:/Users/Alice')).toBe('~\\x');
+  // A home that is only the start of a longer folder name is not cut.
+  expect(scrub('/home/anna/x and /home/ann/y', '/home/ann')).toBe('/home/<user>/x and ~/y');
+  expect(scrub('C:\\Users\\Alice Smith\\x', 'C:\\Users\\Alice')).toBe('C:\\Users\\<user>\\x');
+  expect(scrub('in /home/ann', '/home/ann')).toBe('in ~');
+  expect(scrub('opened "/home/ann" shown', '/home/ann')).toBe('opened "~" shown');
+  expect(scrub('at C:\\Users\\Alice"', 'C:\\Users\\Alice')).toBe('at ~"');
   expect(scrub('D:\\Profiles\\carol\\MiniDJ\\minidj.log', 'D:\\Profiles\\carol')).toBe('~\\MiniDJ\\minidj.log');
   expect(scrub('Routing: took hold of the cable', 'C:\\Users\\Alice')).toBe('Routing: took hold of the cable');
 });

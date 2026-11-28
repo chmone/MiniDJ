@@ -28,7 +28,9 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function scrub(text: string, home: string = homedir()): string {
   let out = text;
   if (home.length > 3) {
-    for (const form of new Set([home, home.replaceAll('\\', '/'), home.replaceAll('/', '\\')])) out = out.replace(new RegExp(escapeRegExp(form), 'gi'), '~');
+    // Only where the home is the whole folder: what follows must not continue a folder name (on Windows a space does).
+    const after = /^[A-Za-z]:/.test(home) ? '(?![^\\\\/:*?"<>|\\r\\n])' : '(?![^\\\\/\\s:*?"<>|])';
+    for (const form of new Set([home, home.replaceAll('\\', '/'), home.replaceAll('/', '\\')])) out = out.replace(new RegExp(escapeRegExp(form) + after, 'gi'), '~');
   }
   return out.replace(USER_FOLDER, '$1<user>').replace(HOME_FOLDER, '$1<user>');
 }
