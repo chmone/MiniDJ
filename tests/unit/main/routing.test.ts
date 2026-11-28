@@ -470,6 +470,28 @@ test('a helper blocked is named apart from a missing one', async () => {
   expect(m.state.problem).toBe('helper-blocked'); expect(m.state.cable).not.toBe('unavailable');
 });
 
+// The final review, M1: the manager's own clock is one that cannot jump, as the guard's AudioClock is.
+
+test('a system clock set back as the engine stops does not keep the cable held', async () => {
+  let mono = 1000; const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => mono);
+  try {
+    const f = new Fake(); f.sessionsNow = [spotify()];
+    const m = new RoutingManager(f, { routedApps: () => ['spotify.exe'], enabled: () => true, log: () => {} });
+    await m.start(); m.onEngine(eng(true)); await m.tick(); expect(f.calls).toContain('set 10');
+    m.onEngine(eng(false));
+    // The system clock is set an hour back just as the engine stops.
+    const wall = Date.now() - 3600_000; const dateSpy = vi.spyOn(Date, 'now').mockReturnValue(wall);
+    try {
+      mono += RELEASE_AFTER_MS + 100; await m.tick();
+      expect(f.cable).toBe('off'); expect(m.state.holding).toBe(false);
+    } finally {
+      dateSpy.mockRestore();
+    }
+  } finally {
+    nowSpy.mockRestore();
+  }
+});
+
 test('a device that goes away while the cable is being switched on leaves the cable off, with no-speakers', async () => {
   class Vanishing extends Fake { override async cableOn() { const s = await super.cableOn(); this.fallback = null; return s; } }
   const f = new Vanishing(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start();

@@ -29,6 +29,7 @@ export interface RoutingOptions {
   enabled: () => boolean;
   /** Whether a guard is watching, ready to switch the cable off if MiniDJ goes. Without one the cable is not held. */
   guarded?: () => boolean;
+  /** Milliseconds on a clock that cannot jump; `performance.now()` unless a test gives its own. */
   now?: () => number;
   micAccess?: () => MicAccess;
   log?: (message: string) => void;
@@ -104,7 +105,9 @@ export class RoutingManager extends EventEmitter {
 
   constructor(private readonly ctl: AudioCtl, private readonly o: RoutingOptions) {
     super();
-    this.now = o.now ?? Date.now;
+    // A clock that cannot jump: the system time moves when it is set, which would hold or cut short
+    // every wait here (the let-go, the retake, the thirty-second retry).
+    this.now = o.now ?? (() => performance.now());
     this.guarded = o.guarded ?? (() => true);
     this.micAccess = o.micAccess ?? (() => 'granted');
     this.log = o.log ?? ((m) => console.warn(m));
