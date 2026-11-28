@@ -9,13 +9,13 @@ import { Bus } from './bus';
 import { CABLE_SETUP_HELP, engineInputMatch, mayUseCable } from './cableConsent';
 import { HelperAudioCtl, NullAudioCtl, type AudioCtl } from './helper/audioCtl';
 import { AudioClock, beatHealthy, GUARD_BEAT_MS, GuardClient, helperGuardDeps } from './helper/guardClient';
-import { resolveHelper, type HelperCommand } from './helper/helperPath';
+import { foundHelper, resolveHelper, type HelperCommand } from './helper/helperPath';
 import { endRunsForExit, makeSpawner } from './helper/jsonProcess';
 import { FocusedKeySource } from './keys/focusedKeySource';
 import { HelperKeySource } from './keys/helperKeySource';
 import { KeyService } from './keys/keyService';
 import { QuitState } from './quitState';
-import { attachRouting, RoutingManager, type MicAccess } from './routing';
+import { attachRouting, giveBackForQuit, RoutingManager, type MicAccess } from './routing';
 import { SettingsStore } from './settingsStore';
 import { ShutdownSteps } from './shutdown';
 import { createTray } from './tray';
@@ -78,13 +78,10 @@ function routeThroughCable(bus: Bus, helper: HelperCommand | null, o: { routedAp
   bus.on('command', (c: AppCommand) => { if (c.cmd === 'setRouting') void routing.tick(); });
   return async () => {
     clearInterval(routingTimer);
-    await routing.stop();
-    // The guard stands down only once the cable is known not to be on. Otherwise the beats end
-    // with the app, and the guard switches the cable off once MiniDJ's process has gone.
-    if (guard && routing.state.cable !== 'on') {
-      if (guardTimer !== null) clearInterval(guardTimer);
-      guard.stop();
-    }
+    // The guard stands down only once the cable is known not to be on. Otherwise (the helper could
+    // not be run, say) the beats end with the app, and the guard switches the cable off once
+    // MiniDJ's process has gone.
+    if (await giveBackForQuit(routing, guard) && guardTimer !== null) clearInterval(guardTimer);
   };
 }
 
@@ -160,7 +157,8 @@ function start(): void {
     const hud = new HudWindow(bus, link, current, quit);
     showHud = () => { if (!hud.visible) bus.command({ cmd: 'toggleHud' }); };
     createTray(bus, join(app.getAppPath(), 'resources/icon.png'), hud);
-    const helper = resolveHelper(process.env, process.resourcesPath, app.getAppPath(), process.platform);
+    // A helper that is not there now was never found; one that is there but cannot be started later is tried again.
+    const helper = foundHelper(resolveHelper(process.env, process.resourcesPath, app.getAppPath(), process.platform));
     // Keys: on Windows from the helper's keyboard hook, so the keypad works whatever program is in
     // front (MINIDJ_FORCE_HELPER_KEYS=1 asks for it on any platform, in tests); elsewhere from
     // MiniDJ's own windows. One source at a time: while the hook is used, the windows' keys are not

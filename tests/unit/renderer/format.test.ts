@@ -59,6 +59,13 @@ test('a routing problem comes before what the music is doing, but not before STA
   }
 });
 
+test('a helper that cannot be started is named, apart from a missing one, and ranked with the other routing problems', () => {
+  expect(statusText(withProblem(app(engine()), 'helper-blocked'))).toBe('HELPER BLOCKED');
+  expect(statusText(withProblem(app(engine({}, { muted: true }, { status: 'missing' })), 'helper-blocked'))).toBe('HELPER BLOCKED');
+  expect(statusText(withProblem(app(engine({}, {}, { status: 'starting' })), 'helper-blocked'))).toBe('STARTING');
+  expect(statusText(withProblem(app(engine()), 'helper-missing'))).toBe('PLAYING');
+});
+
 test('the status says what matters most first', () => {
   expect(statusText(app(null))).toBe('STARTING');
   expect(statusText(app(engine({ audioFlowing: false }, { muted: true }, { status: 'missing' })))).toBe('STARTING');

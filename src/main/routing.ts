@@ -191,12 +191,15 @@ export class RoutingManager extends EventEmitter {
     return this.exclusive(() => this.step());
   }
 
-  /** Lets go for good: clears the running routed apps' routes and switches the cable off. */
+  /**
+   * Lets go for good: clears the running routed apps' routes and switches the cable off. With a
+   * helper that cannot be started, the cable stays as it may be (see `state`).
+   */
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
     await this.exclusive(async () => {
-      if (!this.ctl.available) return;
+      if (this.noHelper()) return;
       if (this.holding) await this.letGo('stopped');
       else if (this.needOff || this.cable === 'on') await this.switchOff();
       this.released = 'stopped';
@@ -224,7 +227,9 @@ export class RoutingManager extends EventEmitter {
 
   private async step(): Promise<void> {
     const now = this.now();
-    if (!this.ctl.available) return this.unavailable();
+    // A helper that cannot be started is no missing one: everything goes on, every call fails (at
+    // once until it is time to try the helper again), and what may be on is still taken as on.
+    if (this.noHelper()) return this.unavailable();
     if (!this.o.enabled()) {
       if (this.holding) await this.letGo('disabled');
       else if (this.needOff) await this.switchOff();
@@ -285,7 +290,7 @@ export class RoutingManager extends EventEmitter {
 
   /** Switches the cable on (when the microphone, the cable and the speakers allow it) and holds it. */
   private async takeHold(): Promise<void> {
-    if (!this.ctl.available) return this.unavailable();
+    if (this.noHelper()) return this.unavailable();
     const now = this.now();
     this.released = 'retry';
     this.retryAt = now + RETRY_INPUT_MS;
@@ -327,7 +332,7 @@ export class RoutingManager extends EventEmitter {
       // Whatever failed, the cable may be on: the next tick switches it off.
       this.needOff = true;
       this.cable = 'on';
-      if (!this.ctl.available) return this.unavailable();
+      if (this.noHelper()) return this.unavailable();
       this.problem = null;
       throw e;
     }
@@ -391,14 +396,14 @@ export class RoutingManager extends EventEmitter {
 
   /** Finds out whether the cable is on, and if it is (or that cannot be told), switches it off. */
   private async offIfOn(): Promise<void> {
-    if (!this.ctl.available) return this.lost();
+    if (this.noHelper()) return this.lost();
     try {
       this.noteCable(await this.ctl.cableStatus());
     } catch (e) {
       // Not knowing is treated as on: the next tick tries to switch it off.
       this.needOff = true;
       this.cable = 'on';
-      if (!this.ctl.available) return this.lost();
+      if (this.noHelper()) return this.lost();
       this.report(e);
       return;
     }
@@ -413,7 +418,7 @@ export class RoutingManager extends EventEmitter {
       this.needOff = false;
     } catch (e) {
       this.cable = 'on';
-      if (!this.ctl.available) return this.lost();
+      if (this.noHelper()) return this.lost();
       this.report(e);
     }
   }
@@ -451,7 +456,12 @@ export class RoutingManager extends EventEmitter {
     return s;
   }
 
-  /** The helper cannot be run: nothing more can be switched. It is named a problem only once started. */
+  /** Whether there is no helper at all (not one that could not be started, which is tried again). */
+  private noHelper(): boolean {
+    return !this.ctl.available && this.ctl.blocked !== true;
+  }
+
+  /** There is no helper: nothing can be switched. It is named a problem only once started. */
   private lost(): void {
     if (this.started) return this.unavailable();
     this.needOff = false;
@@ -464,12 +474,18 @@ export class RoutingManager extends EventEmitter {
     this.problem = 'helper-missing';
   }
 
+  /**
+   * The state as published. `cable` is what it is known or taken to be: a cable that was on, or may
+   * have been, when the helper could no longer be started stays 'on' (the guard's beat and the quit
+   * go by that); 'unavailable' only when there is no helper at all. A helper that cannot be started
+   * is named before any other problem: nothing can be put right without it.
+   */
   private publish(): void {
     const next: RoutingState = {
-      cable: this.ctl.available ? this.cable : 'unavailable',
+      cable: this.noHelper() ? 'unavailable' : this.cable,
       holding: this.holding,
       apps: this.holding ? [...this.apps] : [],
-      problem: this.problem,
+      problem: this.ctl.blocked === true ? 'helper-blocked' : this.problem,
     };
     if (isDeepStrictEqual(next, this.current)) return;
     this.current = next;
@@ -484,6 +500,19 @@ export class RoutingManager extends EventEmitter {
     this.logged.add(message);
     this.log(message);
   }
+}
+
+/**
+ * The quit's step that gives the music back: lets go of the cable (routes cleared, cable off), then
+ * tells the guard to stand down, but only once the cable is known to be off or absent. A cable that
+ * is, or may be, still on (the helper could not be run) is left to the guard, which switches it off
+ * once MiniDJ has gone. Resolves with whether the guard was told to stand down.
+ */
+export async function giveBackForQuit(routing: { stop(): Promise<void>; readonly state: RoutingState }, guard: { stop(): void } | null): Promise<boolean> {
+  await routing.stop();
+  if (!guard || routing.state.cable === 'on') return false;
+  guard.stop();
+  return true;
 }
 
 /** What the routing manager needs of the bus: the engine's states, and somewhere to put its own. */

@@ -6,7 +6,10 @@ export interface SessionInfo { pid: number; exe: string; device: string; deviceI
 
 /** The sound controls the routing manager uses. Every call may fail; none needs administrator rights. */
 export interface AudioCtl {
+  /** Whether the helper can be run now: false when there is none, and while one that could not be started waits to be tried again. */
   readonly available: boolean;
+  /** Whether there is a helper that could not be started the last time it was tried (it is tried again after a while). */
+  readonly blocked?: boolean;
   cableStatus(): Promise<CableStatus>;
   cableOn(): Promise<CableStatus>;
   cableOff(): Promise<CableStatus>;
@@ -19,6 +22,10 @@ export interface AudioCtl {
 
 /** How long one helper call may take. */
 export const HELPER_CALL_LIMIT_MS = 5000;
+/** A helper that could not be started is tried again after this long, doubling each time it fails again… */
+export const HELPER_RETRY_FIRST_MS = 1000;
+/** …up to this. Once it starts, the next wait is the first one again. */
+export const HELPER_RETRY_MAX_MS = 30000;
 
 /** The helper's exit codes (`native/helper/src/win/mod.rs`). */
 const EXIT_OK = 0;
@@ -48,35 +55,52 @@ function sessionOf(v: unknown): SessionInfo | null {
 
 /**
  * The helper on the command line: each call runs it once, with a time limit. A helper that cannot
- * be started makes this controller unavailable for good; that is reported once, and every later
- * call fails at once without trying again.
+ * be started (an antivirus blocking it, say) is blocked: until it is tried again, after
+ * HELPER_RETRY_FIRST_MS doubling up to HELPER_RETRY_MAX_MS, it is unavailable and every call fails
+ * at once with the same error. The first call after the wait tries it again. Becoming blocked and
+ * starting again are reported once each.
  */
 export class HelperAudioCtl implements AudioCtl {
-  private broken: Error | null = null;
+  private refused: Error | null = null;
+  private retryAt = 0;
+  private waitMs = HELPER_RETRY_FIRST_MS;
   private readonly timeoutMs: number;
   private readonly log: (message: string) => void;
+  private readonly now: () => number;
 
-  constructor(private readonly helper: HelperCommand, o: { timeoutMs?: number; log?: (message: string) => void } = {}) {
+  constructor(private readonly helper: HelperCommand, o: { timeoutMs?: number; log?: (message: string) => void; now?: () => number } = {}) {
     this.timeoutMs = o.timeoutMs ?? HELPER_CALL_LIMIT_MS;
     this.log = o.log ?? ((m) => console.warn(m));
+    this.now = o.now ?? (() => performance.now());
   }
 
   get available(): boolean {
-    return this.broken === null;
+    return this.refused === null || this.now() >= this.retryAt;
+  }
+
+  get blocked(): boolean {
+    return this.refused !== null;
   }
 
   /** Runs `args`; resolves with the printed JSON on success, or on `allowMissing` for exit 3. */
   private async run(args: string[], allowMissing = false): Promise<Json> {
-    if (this.broken) throw this.broken;
+    if (this.refused && !this.available) throw this.refused;
     let result;
     try {
       result = await runJson(this.helper, args, this.timeoutMs);
     } catch (e) {
       if (e instanceof SpawnError) {
-        this.broken = e;
-        this.log(`Helper: ${e.message}; routing is off until MiniDJ is restarted`);
+        if (this.refused === null) this.log(`Helper: ${e.message}; it is tried again after a while`);
+        this.refused = e;
+        this.retryAt = this.now() + this.waitMs;
+        this.waitMs = Math.min(this.waitMs * 2, HELPER_RETRY_MAX_MS);
       }
       throw e;
+    }
+    if (this.refused !== null) {
+      this.refused = null;
+      this.waitMs = HELPER_RETRY_FIRST_MS;
+      this.log('Helper: it could be started again');
     }
     const j = isRecord(result.json) ? result.json : {};
     if (result.code === EXIT_OK || (allowMissing && result.code === EXIT_CABLE_MISSING)) return j;
@@ -113,6 +137,7 @@ export class HelperAudioCtl implements AudioCtl {
 /** No helper on this machine: nothing to control, and every call answers with nothing. */
 export class NullAudioCtl implements AudioCtl {
   readonly available = false;
+  readonly blocked = false;
   async cableStatus(): Promise<CableStatus> { return { ...NO_CABLE }; }
   async cableOn(): Promise<CableStatus> { return { ...NO_CABLE }; }
   async cableOff(): Promise<CableStatus> { return { ...NO_CABLE }; }

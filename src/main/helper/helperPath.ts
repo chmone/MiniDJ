@@ -23,3 +23,12 @@ export function resolveHelper(env: NodeJS.ProcessEnv, resourcesPath: string, app
   }
   return null;
 }
+
+/**
+ * The helper as the app takes it: only one that is there when MiniDJ starts (its program, and its
+ * script if it has one). One that is not was never found (no helper); one that is there but later
+ * cannot be started (an antivirus took it away, say) is a helper that is tried again.
+ */
+export function foundHelper(helper: HelperCommand | null, exists: (path: string) => boolean = existsSync): HelperCommand | null {
+  return helper && exists(helper.command) && helper.prefix.every(exists) ? helper : null;
+}

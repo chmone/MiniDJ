@@ -1,6 +1,8 @@
 import { expect, test, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { RoutingState } from '../../../src/shared/state';
+import { beatHealthy } from '../../../src/main/helper/guardClient';
+import { giveBackForQuit, RELEASE_AFTER_MS } from '../../../src/main/routing';
 import { attachRouting, RoutingManager } from '../../../src/main/routing'; import type { AudioCtl, SessionInfo } from '../../../src/main/helper/audioCtl'; import type { EngineState } from '../../../src/shared/state';
 /**
  * The sound controls, behaving as Windows does. `defaultIsCable`: the cable is the default playback
@@ -379,6 +381,93 @@ test('an input heard in between starts the five seconds again', async () => {
   for (let t = 4500; t <= 9000; t += 500) await at(t, eng(true, 'starting'));
   expect(m.state.holding).toBe(true);
   await at(9500, eng(true, 'starting')); expect(m.state.holding).toBe(false);
+});
+
+// The final review, I2: a helper that cannot be started in the middle of a session. Whether the cable
+// may be on is kept apart from whether the helper can be run: a cable that was (or may have been) on
+// counts as on, for the guard's beat and for the quit.
+
+/**
+ * A helper that something (an antivirus, say) stops from starting. `block()`: every call fails, and the
+ * helper is unavailable until it is time to try again (`retryDue()`). `unblock()`: it starts again.
+ */
+class Blockable extends Fake {
+  blocked = false;
+  block() { this.blocked = true; this.available = false; }
+  retryDue() { this.available = true; }
+  unblock() { this.blocked = false; this.available = true; }
+  private gate<T>(call: () => Promise<T>): Promise<T> {
+    if (!this.blocked) return call();
+    this.order.push('refused'); this.available = false;
+    return Promise.reject(new Error('helper could not be started: spawn EACCES'));
+  }
+  override cableStatus() { return this.gate(() => super.cableStatus()); }
+  override cableOn() { return this.gate(() => super.cableOn()); }
+  override cableOff() { return this.gate(() => super.cableOff()); }
+  override cableVolumeFull() { return this.gate(() => super.cableVolumeFull()); }
+  override avoidCableDefaults() { return this.gate(() => super.avoidCableDefaults()); }
+  override sessions() { return this.gate(() => super.sessions()); }
+  override routeSet(pid: number) { return this.gate(() => super.routeSet(pid)); }
+  override routeClear(pid: number) { return this.gate(() => super.routeClear(pid)); }
+}
+const guardRig = () => ({ stopped: 0, stop() { this.stopped++; } });
+
+test('a helper blocked while holding: the cable counts as on, the HUD names it, and once audio stops the beat turns bad', async () => {
+  const f = new Blockable(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(0, eng(true));
+  f.block();
+  for (let t = 500; t <= 5000; t += 500) { if (t % 1000 === 0) f.retryDue(); await at(t, eng(true)); }
+  expect(m.state).toMatchObject({ cable: 'on', holding: true, problem: 'helper-blocked' });
+  expect(beatHealthy(m.state.cable, 0)).toBe(true);
+  // The engine stops: MiniDJ cannot switch the cable off itself, so the beat turns bad and the guard will.
+  for (let t = 5500; t <= 12000; t += 500) { if (t % 1000 === 0) f.retryDue(); await at(t, eng(false)); }
+  expect(f.cable).toBe('on'); expect(m.state).toMatchObject({ cable: 'on', holding: false, problem: 'helper-blocked' });
+  expect(beatHealthy(m.state.cable, RELEASE_AFTER_MS + 1100)).toBe(false);
+});
+
+test('quitting after the helper was blocked while holding leaves the guard watching, which switches the cable off once MiniDJ has gone', async () => {
+  const f = new Blockable(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(0, eng(true));
+  f.block(); await at(500, eng(true));
+  const guard = guardRig();
+  expect(await giveBackForQuit(m, guard)).toBe(false);
+  expect(guard.stopped).toBe(0); expect(f.cable).toBe('on'); expect(m.state.cable).toBe('on');
+});
+
+test('quitting with a helper that works clears the routes, switches the cable off, then stands the guard down', async () => {
+  const f = new Blockable(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(0, eng(true));
+  f.calls.length = 0; const guard = guardRig();
+  expect(await giveBackForQuit(m, guard)).toBe(true);
+  expect(f.calls).toEqual(['clear 10', 'off']); expect(guard.stopped).toBe(1); expect(m.state.cable).toBe('off');
+});
+
+test('a helper blocked while the cable is known to be off: the quit stands the guard down', async () => {
+  const f = new Blockable(); const { m, at } = make(f, []); await m.start(); await at(0, eng(true));
+  await at(500, eng(false)); await at(3600, eng(false)); expect(f.cable).toBe('off'); expect(m.state.holding).toBe(false);
+  f.block(); for (let t = 4000; t <= 8000; t += 500) { if (t % 1000 === 0) f.retryDue(); await at(t, eng(false)); }
+  expect(m.state).toMatchObject({ cable: 'off', holding: false, problem: 'helper-blocked' });
+  const guard = guardRig(); expect(await giveBackForQuit(m, guard)).toBe(true); expect(guard.stopped).toBe(1);
+});
+
+test('a helper blocked is tried again, and once it starts routing carries on without letting go', async () => {
+  const f = new Blockable(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(0, eng(true));
+  f.block(); for (let t = 500; t <= 3000; t += 500) await at(t, eng(true));
+  expect(m.state.problem).toBe('helper-blocked');
+  f.unblock(); f.calls.length = 0;
+  for (let t = 3500; t <= 6000; t += 500) await at(t, eng(true));
+  expect(m.state).toMatchObject({ cable: 'on', holding: true, apps: ['Spotify.exe'], problem: null });
+  expect(f.calls).not.toContain('off');
+});
+
+test('a helper that cannot be started at launch: a cable left on is switched off as soon as it can be', async () => {
+  const f = new Blockable(); f.cable = 'on'; f.block(); const { m, clock } = bare(f); await m.prepare();
+  expect(f.cable).toBe('on'); expect(m.state.cable).toBe('on');
+  clock.t = 500; await m.tick(); expect(f.cable).toBe('on');
+  f.unblock(); clock.t = 1000; await m.tick();
+  expect(f.cable).toBe('off'); expect(m.state.cable).toBe('off');
+});
+
+test('a helper blocked is named apart from a missing one', async () => {
+  const f = new Blockable(); f.block(); const { m } = bare(f); await m.start();
+  expect(m.state.problem).toBe('helper-blocked'); expect(m.state.cable).not.toBe('unavailable');
 });
 
 test('a device that goes away while the cable is being switched on leaves the cable off, with no-speakers', async () => {

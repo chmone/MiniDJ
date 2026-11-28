@@ -31,12 +31,16 @@ type Rows = (typeof LAYOUT)[View]['rows'];
 /** In the compact view, a badge longer than this (`KEYS UNAVAILABLE`) leaves room for the title's first word only. */
 const LONG_BADGE_CHARS = 12;
 
-/** The large view's source block and footer. */
-const SOURCE = { labelX: 20, y: 58, gainSize: 15, statusY: 84, meterLeft: 116, meterRight: 344, footerY: 284, footerLeftX: 19, sectionY: 124 } as const;
+/**
+ * The large view's source block and footer. The meter starts a little right of where the old HUD's
+ * did, so that the status line has room for its longest word (`HELPER BLOCKED`).
+ */
+const SOURCE = { labelX: 20, y: 58, gainSize: 15, statusY: 84, meterLeft: 132, meterRight: 344, footerY: 284, footerLeftX: 19, sectionY: 124 } as const;
 
 const STATUS_COLOUR: Record<StatusText, string> = {
   PLAYING: 'var(--green)', CLUTCH: 'var(--orange)', MUTED: 'var(--red)', 'NO SOUND': 'var(--orange)', 'NO INPUT': 'var(--red)', STARTING: 'var(--muted)',
   'CHECK OUTPUT': 'var(--orange)', 'NO CABLE': 'var(--red)', 'NO SPEAKERS': 'var(--red)', 'MIC BLOCKED': 'var(--red)', 'NO GUARD': 'var(--red)', 'NOT SET UP': 'var(--red)',
+  'HELPER BLOCKED': 'var(--red)',
 };
 
 /** The level meter falls by this factor every 100 ms… */

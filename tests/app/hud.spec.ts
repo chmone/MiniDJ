@@ -98,6 +98,23 @@ test('long filter texts fit beside the bar in both views', async () => {
   await h.close();
 });
 
+test('every routing problem the HUD names fits before the meter', async () => {
+  const h = await launchApp(); const hud = await h.windowByPath('/hud/');
+  await expect.poll(async () => (await h.engineState()) !== null).toBe(true);
+  // Only the states sent here reach the page (as in the test above).
+  await h.main(`${ENGINE}.webContents.ipc.removeAllListeners("engine:state")`);
+  await pause(3300);
+  const meterLeft = await hud.getByTestId('meter-fill').evaluate((el) => el.parentElement!.getBoundingClientRect().x);
+  for (const [problem, text] of [['not-following', 'CHECK OUTPUT'], ['no-cable', 'NO CABLE'], ['no-speakers', 'NO SPEAKERS'], ['mic-blocked', 'MIC BLOCKED'], ['no-guard', 'NO GUARD'], ['not-set-up', 'NOT SET UP'], ['helper-blocked', 'HELPER BLOCKED']] as const) {
+    await h.main(`(() => { const s = __minidj.bus.appState; s.engine = { ...s.engine, audioFlowing: true, input: { ...s.engine.input, status: "ok" } }; s.routing = { ...s.routing, problem: ${JSON.stringify(problem)} }; ${HUD}.webContents.send("ui:state", s); })()`);
+    await expect(hud.getByTestId('status-text')).toHaveText(text);
+    const box = (await hud.getByTestId('status-text').boundingBox())!;
+    expect(box.x + box.width, text).toBeLessThanOrEqual(meterLeft - 4);
+  }
+  await hud.screenshot({ path: 'test-results/hud-helper-blocked.png' });
+  await h.close();
+});
+
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {
   test(`a ${signal} to the app ends it promptly, even with the HUD up`, async () => {
     const h = await launchApp(); const hud = await h.windowByPath('/hud/'); await expect(hud.getByTestId('eq-high-value')).toHaveText('+0.0');

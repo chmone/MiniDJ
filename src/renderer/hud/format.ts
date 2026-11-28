@@ -32,11 +32,14 @@ export function formatFilter(pos: number): string {
   return `${f.mode === 'lp' ? 'LP' : 'HP'} ${formatHz(f.hz)}`;
 }
 
-export type StatusText = 'PLAYING' | 'CLUTCH' | 'MUTED' | 'NO SOUND' | 'NO INPUT' | 'STARTING' | 'CHECK OUTPUT' | 'NO CABLE' | 'NO SPEAKERS' | 'MIC BLOCKED' | 'NO GUARD' | 'NOT SET UP';
+export type StatusText = 'PLAYING' | 'CLUTCH' | 'MUTED' | 'NO SOUND' | 'NO INPUT' | 'STARTING' | 'CHECK OUTPUT' | 'NO CABLE' | 'NO SPEAKERS' | 'MIC BLOCKED' | 'NO GUARD' | 'NOT SET UP' | 'HELPER BLOCKED';
 
-/** The routing problems the HUD names. A missing helper is not one: machines without it simply do not route. */
+/**
+ * The routing problems the HUD names. A missing helper is not one: machines without it simply do not
+ * route. A helper that is there but could not be started is (`HELPER BLOCKED`).
+ */
 const ROUTING_TEXT: Partial<Record<NonNullable<AppState['routing']['problem']>, StatusText>> = {
-  'not-following': 'CHECK OUTPUT', 'no-cable': 'NO CABLE', 'no-speakers': 'NO SPEAKERS', 'mic-blocked': 'MIC BLOCKED', 'no-guard': 'NO GUARD', 'not-set-up': 'NOT SET UP',
+  'not-following': 'CHECK OUTPUT', 'no-cable': 'NO CABLE', 'no-speakers': 'NO SPEAKERS', 'mic-blocked': 'MIC BLOCKED', 'no-guard': 'NO GUARD', 'not-set-up': 'NOT SET UP', 'helper-blocked': 'HELPER BLOCKED',
 };
 
 /** What the music is doing, most important first. A routing problem, which explains a missing input, comes right after STARTING. */

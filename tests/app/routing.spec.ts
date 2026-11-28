@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join, resolve } from 'node:path';
+import { chmodSync, renameSync } from 'node:fs'; import { createRequire } from 'node:module';
 import { launchApp } from '../support/launch';
 const fake = () => { const state = join(mkdtempSync(join(tmpdir(), 'minidj-fh-')), 'state.json'); writeFileSync(state, JSON.stringify({ cable: 'off', sessions: [{ pid: 10, exe: 'Spotify.exe', device: 'Speakers', deviceId: 'spk', active: true }], calls: [], defaultIsCable: false })); return { state, env: { MINIDJ_HELPER: resolve('tests/support/fake-helper.mjs'), MINIDJ_FAKE_HELPER_STATE: state }, read: () => JSON.parse(readFileSync(state, 'utf8')) }; };
 test('the app switches the cable on, routes Spotify, and undoes both on quit', async () => {
@@ -29,6 +30,29 @@ test('a cable remembered as the default is moved back once it is on, before Spot
     expect(on).toBeGreaterThanOrEqual(0); expect(set).toBeGreaterThan(on);
     expect(calls.slice(on + 1, set)).toContain('audio defaults avoid-cable');
     expect(f.read().defaultIsCable).toBe(false);
+  } finally {
+    await h.close();
+  }
+});
+
+// The final review, I2: a helper that cannot be started in the middle of a session (an antivirus taking
+// it away, say). The app says so, still counts the cable as on, and at quit leaves it to the guard.
+test('a helper taken away mid-session: the HUD says HELPER BLOCKED, and the quit leaves the guard to switch the cable off', async () => {
+  const f = fake(); const dir = mkdtempSync(join(tmpdir(), 'minidj-blocked-'));
+  const wrapper = join(dir, 'minidj-helper'); const away = join(dir, 'minidj-helper.quarantined');
+  const electron = createRequire(import.meta.url)('electron') as string;
+  writeFileSync(wrapper, `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec "${electron}" "${resolve('tests/support/fake-helper.mjs')}" "$@"\n`); chmodSync(wrapper, 0o755);
+  const h = await launchApp({ env: { ...f.env, MINIDJ_HELPER: wrapper } });
+  try {
+    await expect.poll(() => f.read().calls.some((c: string[]) => c.join(' ') === 'audio route set --pid 10'), { timeout: 10000 }).toBe(true);
+    renameSync(wrapper, away);
+    const hud = await h.windowByPath('/hud/');
+    await expect(hud.getByTestId('status-text')).toHaveText('HELPER BLOCKED', { timeout: 10000 });
+    expect((await h.main<{ routing: { cable: string; problem: string } }>('__minidj.bus.appState')).routing).toMatchObject({ cable: 'on', problem: 'helper-blocked' });
+    expect(f.read().cable).toBe('on');
+    const exited = h.waitForExit(); await h.main('__minidj.bus.command({ cmd: "quit" })'); await exited;
+    // MiniDJ could not switch the cable off and did not stand its guard down: the guard switched it off once MiniDJ had gone.
+    expect(f.read().cable).toBe('off'); expect(f.read().guardEnds).toEqual(['parent']);
   } finally {
     await h.close();
   }

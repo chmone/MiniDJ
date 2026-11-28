@@ -1,10 +1,10 @@
 import { expect, test } from 'vitest';
-import { resolveHelper } from '../../../src/main/helper/helperPath';
+import { foundHelper, resolveHelper } from '../../../src/main/helper/helperPath';
 test('the helper is found by override, then by platform', () => { expect(resolveHelper({ MINIDJ_HELPER: '/x/fake.mjs' }, '/res', '/app', 'linux')).toMatchObject({ prefix: ['/x/fake.mjs'], env: { ELECTRON_RUN_AS_NODE: '1' } }); expect(resolveHelper({ MINIDJ_HELPER: 'C:\\h.exe' }, '/res', '/app', 'win32')).toMatchObject({ command: 'C:\\h.exe', prefix: [] }); expect(resolveHelper({}, '/res', '/app', 'linux')).toBeNull(); });
 
 // Beyond the brief: the wrapper against the fake helper, which speaks the real helper's language.
 
-import { mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { HelperAudioCtl, NullAudioCtl } from '../../../src/main/helper/audioCtl';
@@ -142,6 +142,52 @@ test('a helper that cannot be started marks the controller unavailable and is re
   await expect(ctl.cableOff()).rejects.toThrow();
   await expect(ctl.sessions()).rejects.toThrow();
   expect(log).toHaveLength(1);
+});
+
+// The final review, I2: a helper that cannot be started (an antivirus blocking or quarantining it, a
+// passing EACCES) is tried again after a growing delay, not given up for good.
+
+test('a helper that cannot be started is not tried again before a second, and works again once it can be started', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'minidj-blocked-'));
+  const exe = join(dir, 'minidj-helper');
+  const state = join(dir, 'state.json'); writeFileSync(state, JSON.stringify({ cable: 'off', calls: [], sessions: [], defaultIsCable: false }));
+  let t = 0; const log: string[] = [];
+  const ctl = new HelperAudioCtl({ command: exe, prefix: [], env: { MINIDJ_FAKE_HELPER_STATE: state } }, { now: () => t, log: (m) => log.push(m) });
+  expect(ctl).toMatchObject({ available: true, blocked: false });
+  await expect(ctl.cableStatus()).rejects.toThrow(/could not be started/);
+  expect(ctl).toMatchObject({ available: false, blocked: true });
+  // The helper can be started now, but it is not tried again within the delay.
+  writeFileSync(exe, `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" "$@"\n`); chmodSync(exe, 0o755);
+  t = 999; await expect(ctl.cableStatus()).rejects.toThrow(/could not be started/);
+  expect(ctl).toMatchObject({ available: false, blocked: true });
+  t = 1000; expect(ctl).toMatchObject({ available: true, blocked: true });
+  expect(await ctl.cableStatus()).toMatchObject({ present: true, renderState: 'disabled' });
+  expect(ctl).toMatchObject({ available: true, blocked: false });
+  expect(log).toHaveLength(2); expect(log[0]).toMatch(/could not be started/); expect(log[1]).toMatch(/started again/);
+});
+
+test('the delay before the helper is tried again doubles up to thirty seconds, and starts over after it worked', async () => {
+  const exe = join(mkdtempSync(join(tmpdir(), 'minidj-blocked-')), 'minidj-helper');
+  let t = 0;
+  const ctl = new HelperAudioCtl({ command: exe, prefix: [], env: {} }, { now: () => t, log: () => {} });
+  const waits: (number | null)[] = [];
+  for (let i = 0; i < 7; i++) {
+    await expect(ctl.cableOff()).rejects.toThrow(/could not be started/);
+    const failedAt = t;
+    // A minute at most: a helper never tried again would wait for ever.
+    while (!ctl.available && t - failedAt <= 60000) t += 100;
+    waits.push(ctl.available ? t - failedAt : null);
+  }
+  expect(waits).toEqual([1000, 2000, 4000, 8000, 16000, 30000, 30000]);
+});
+
+test('a helper that is not there when MiniDJ starts was never found; one that is there is taken', () => {
+  const there = new Set(['/node', '/x/fake.mjs', 'C:\\h.exe']); const exists = (p: string) => there.has(p);
+  expect(foundHelper({ command: 'C:\\h.exe', prefix: [], env: {} }, exists)).toMatchObject({ command: 'C:\\h.exe' });
+  expect(foundHelper({ command: '/node', prefix: ['/x/fake.mjs'], env: {} }, exists)).toMatchObject({ prefix: ['/x/fake.mjs'] });
+  expect(foundHelper({ command: '/nonexistent/helper.exe', prefix: [], env: {} }, exists)).toBeNull();
+  expect(foundHelper({ command: '/node', prefix: ['/x/gone.mjs'], env: {} }, exists)).toBeNull();
+  expect(foundHelper(null, exists)).toBeNull();
 });
 
 test('the null controller is unavailable and answers with empty results', async () => {
