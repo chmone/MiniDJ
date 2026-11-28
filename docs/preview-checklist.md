@@ -11,7 +11,7 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 - [ ] **1. Install.** Run the installer (see the README). Windows says "Windows protected your PC": choose More info, then Run anyway. If VB-CABLE was not on your PC, a message says Windows will ask for permission, and then Windows asks: say yes. Both windows should appear in front of everything else, with readable text. When Setup ends, MiniDJ starts and the HUD appears at the bottom right, with a second small window beside it, the key guide. Then open Windows sound settings: your default speakers and microphone are the same as you wrote down.
   Note: ____________________
 
-- [ ] **2. Setup when VB-CABLE was already installed (if you have it, or on a second PC).** Setup asks "Let MiniDJ use VB-CABLE?". The default button is No. Try No first: MiniDJ should install, the HUD should say `NOT SET UP`, and Spotify should keep playing normally through your speakers. Right-click the HUD: "Set up the audio cable…" explains that you should run Setup again. Run Setup again and answer Yes (a Yes stays on record until you uninstall MiniDJ): the HUD should now work as in item 3. Your default speakers and microphone should still be unchanged.
+- [ ] **2. Setup when VB-CABLE was already installed (if you have it, or on a second PC).** Setup asks "Let MiniDJ use VB-CABLE?". The default button is No. Try No first: MiniDJ should install, the HUD should say `NOT SET UP`, and Spotify should keep playing normally through your speakers. Right-click the HUD: "Set up the audio cable…" explains that you should run Setup again. Run Setup again and answer Yes (a Yes stays on record until you uninstall MiniDJ): the HUD should now work as in item 3. Your default speakers and microphone should still be unchanged, unless VB-CABLE itself was one of them: then it no longer is (the README explains why).
   Note: ____________________
 
 ## First play
@@ -89,7 +89,7 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 
 ## Uninstalling
 
-- [ ] **23. Uninstall.** Open Windows Settings, Apps, and uninstall MiniDJ. Messages appear in front. If MiniDJ installed VB-CABLE, you are asked whether to remove it as well (the default is No). If VB-CABLE was already there and you let MiniDJ use it, a message tells you it stays installed and is switched off, and how to switch it on again. Afterwards your default speakers and microphone are still as before, and Spotify plays normally.
+- [ ] **23. Uninstall.** Open Windows Settings, Apps, and uninstall MiniDJ. Messages appear in front. If MiniDJ installed VB-CABLE, you are asked whether to remove it as well (the default is No). If VB-CABLE was already there and you let MiniDJ use it, a message tells you it stays installed and is switched off, and how to switch it on again. Afterwards your default speakers and microphone are still as before (unless VB-CABLE was one of them, as in item 2), and Spotify plays normally.
   Note: ____________________
 
 - [ ] **24. Uninstall after an existing cable (if you did item 2).** Do the same uninstall for a PC that had VB-CABLE before MiniDJ. Spotify plays normally, and the message about how to switch VB-CABLE back on is clear.

@@ -17,7 +17,7 @@ The preview is for Windows 10 and 11. It is not signed and does not update itsel
    - **VB-CABLE is already on your PC.** Setup asks whether MiniDJ may use it. The answer is No unless you choose Yes. MiniDJ keeps VB-CABLE switched off whenever MiniDJ is closed, so anything else that uses VB-CABLE would stop working in that time. If you answer No, MiniDJ leaves the cable alone and Spotify does not play through MiniDJ. To change a No, run Setup again. A Yes stays on record until you uninstall MiniDJ; to undo it, uninstall MiniDJ, install it again and answer No.
 4. MiniDJ starts when Setup finishes. The HUD appears at the bottom right of your screen.
 
-Installing does not change your default speakers or microphone.
+Installing does not change your default speakers or microphone, with one exception. If VB-CABLE was already on your PC, you let MiniDJ use it, and it was your default speakers (CABLE Input) or your default microphone (CABLE Output), it stops being the default. MiniDJ keeps the cable switched off whenever MiniDJ is closed, so Windows uses your other devices then. While MiniDJ runs, it moves your default speakers off the cable, because MiniDJ itself plays on your default speakers, and it does the same for your default microphone if you have another one. If you uninstall MiniDJ and want VB-CABLE as your default again, set it in Windows sound settings.
 
 If you answered No, or refused the Windows permission prompt, MiniDJ still installs and runs. The HUD says `NOT SET UP` (after a No or a refused prompt) or, if the cable later disappears, `NO CABLE`. The right-click menu has "Set up the audio cable…", which explains that you need to run Setup again.
 
