@@ -41,12 +41,13 @@ test('a routing problem is named', () => {
   expect(statusText(withProblem(app(engine()), 'no-speakers'))).toBe('NO SPEAKERS');
   expect(statusText(withProblem(app(engine()), 'mic-blocked'))).toBe('MIC BLOCKED');
   expect(statusText(withProblem(app(engine()), 'no-guard'))).toBe('NO GUARD');
+  expect(statusText(withProblem(app(engine()), 'not-set-up'))).toBe('NOT SET UP');
   // A missing helper is how every machine without one runs; it is not shown as a problem.
   expect(statusText(withProblem(app(engine()), 'helper-missing'))).toBe('PLAYING');
 });
 
 test('a routing problem comes before what the music is doing, but not before STARTING', () => {
-  for (const [problem, text] of [['not-following', 'CHECK OUTPUT'], ['no-cable', 'NO CABLE'], ['no-speakers', 'NO SPEAKERS'], ['mic-blocked', 'MIC BLOCKED'], ['no-guard', 'NO GUARD']] as const) {
+  for (const [problem, text] of [['not-following', 'CHECK OUTPUT'], ['no-cable', 'NO CABLE'], ['no-speakers', 'NO SPEAKERS'], ['mic-blocked', 'MIC BLOCKED'], ['no-guard', 'NO GUARD'], ['not-set-up', 'NOT SET UP']] as const) {
     expect(statusText(withProblem(app(engine({}, { muted: true })), problem))).toBe(text);
     expect(statusText(withProblem(app(engine({}, { clutched: true })), problem))).toBe(text);
     expect(statusText(withProblem(app(engine({}, {}, { status: 'silent' })), problem))).toBe(text);

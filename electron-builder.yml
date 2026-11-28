@@ -15,7 +15,8 @@ files:
   # extraResources copies.)
   - resources/icon.png
 extraResources:
-  # The app looks for these at <resources>/bin/minidj-helper.exe and <resources>/vbcable/VBCABLE_Setup_x64.exe.
+  # The app looks for the helper at <resources>/bin/minidj-helper.exe, and for Setup's yes (the marker file
+  # managed-by-minidj) in <resources>/vbcable, where Setup finds VBCABLE_Setup_x64.exe.
   - from: native/helper/target/release/minidj-helper.exe
     to: bin/minidj-helper.exe
   # The VB-CABLE package (a VB-Audio product, donationware: www.vb-cable.com), shipped unmodified.

@@ -58,7 +58,7 @@ const labels = (items: MenuItemConstructorOptions[]) => items.filter((i) => i.ty
 test('the routing items: a switch everywhere, the Windows pages only on Windows', () => {
   const sent: AppCommand[] = [];
   const s = sanitizeSettings(null);
-  const win = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: routing(), windows: true, cableInstaller: true });
+  const win = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: routing(), windows: true });
   expect(labels(win)).toEqual([
     'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
     'Monitor', 'Opacity', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
@@ -67,26 +67,53 @@ test('the routing items: a switch everywhere, the Windows pages only on Windows'
   expect(toggle).toMatchObject({ type: 'checkbox', checked: true });
   (toggle.click as () => void)(); (win.find((i) => i.label === 'Open Windows volume mixer')!.click as () => void)();
   expect(sent).toEqual([{ cmd: 'setRouting', on: false }, { cmd: 'openVolumeMixer' }]);
-  const off = hudMenuTemplate(sanitizeSettings({ routingOn: false }), displays, () => {}, { state: routing(), windows: true, cableInstaller: true });
+  const off = hudMenuTemplate(sanitizeSettings({ routingOn: false }), displays, () => {}, { state: routing(), windows: true });
   expect(off.find((i) => i.label === 'Send apps through MiniDJ')!.checked).toBe(false);
-  const linux = hudMenuTemplate(s, displays, () => {}, { state: routing('no-cable'), windows: false, cableInstaller: true });
+  const linux = hudMenuTemplate(s, displays, () => {}, { state: routing('no-cable'), windows: false });
   expect(labels(linux)).toContain('Send apps through MiniDJ');
   expect(labels(linux).filter((l) => /Windows|cable|microphone/.test(l ?? ''))).toEqual([]);
 });
 
-test('a missing cable offers the installer when it is there, and a blocked microphone the privacy page', () => {
+test('a missing cable offers how to set it up in place of the installer, and a blocked microphone the privacy page', () => {
   const sent: AppCommand[] = [];
   const s = sanitizeSettings(null);
-  const noCable = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: routing('no-cable'), windows: true, cableInstaller: true });
-  const install = noCable.find((i) => i.label === 'Install the audio cable…')!;
-  (install.click as () => void)();
-  expect(labels(hudMenuTemplate(s, displays, () => {}, { state: routing('no-cable'), windows: true, cableInstaller: false }))).not.toContain('Install the audio cable…');
-  expect(labels(hudMenuTemplate(s, displays, () => {}, { state: routing(), windows: true, cableInstaller: true }))).not.toContain('Install the audio cable…');
-  const mic = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: routing('mic-blocked'), windows: true, cableInstaller: true });
-  expect(labels(mic)).not.toContain('Install the audio cable…');
+  const noCable = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: routing('no-cable'), windows: true });
+  expect(labels(noCable)).toEqual([
+    'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
+    'Monitor', 'Opacity', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Set up the audio cable…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+  ]);
+  // With consent the switch works as before.
+  expect(noCable.find((i) => i.label === 'Send apps through MiniDJ')).toMatchObject({ type: 'checkbox', checked: true, enabled: true });
+  (noCable.find((i) => i.label === 'Set up the audio cable…')!.click as () => void)();
+  expect(labels(hudMenuTemplate(s, displays, () => {}, { state: routing(), windows: true }))).not.toContain('Set up the audio cable…');
+  const mic = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: routing('mic-blocked'), windows: true });
+  expect(labels(mic)).not.toContain('Set up the audio cable…');
   (mic.find((i) => i.label === 'Allow microphone access…')!.click as () => void)();
-  expect(labels(hudMenuTemplate(s, displays, () => {}, { state: routing(), windows: true, cableInstaller: true }))).not.toContain('Allow microphone access…');
-  expect(sent).toEqual([{ cmd: 'installCable' }, { cmd: 'openMicPrivacy' }]);
+  expect(labels(hudMenuTemplate(s, displays, () => {}, { state: routing(), windows: true }))).not.toContain('Allow microphone access…');
+  expect(sent).toEqual([{ cmd: 'cableSetupHelp' }, { cmd: 'openMicPrivacy' }]);
+});
+
+const notSetUp: RoutingState = { cable: 'unavailable', holding: false, apps: [], problem: 'not-set-up' };
+
+test("without Setup's yes the switch is off and cannot be used, and how to set the cable up is offered, on every platform", () => {
+  const sent: AppCommand[] = [];
+  const s = sanitizeSettings(null);
+  expect(s.routingOn).toBe(true);
+  const win = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: notSetUp, windows: true });
+  const other = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: notSetUp, windows: false });
+  expect(labels(win)).toEqual([
+    'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
+    'Monitor', 'Opacity', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Set up the audio cable…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+  ]);
+  expect(labels(other)).toEqual([
+    'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
+    'Monitor', 'Opacity', 'Send apps through MiniDJ', 'Set up the audio cable…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+  ]);
+  for (const items of [win, other]) {
+    expect(items.find((i) => i.label === 'Send apps through MiniDJ')).toMatchObject({ type: 'checkbox', checked: false, enabled: false });
+    (items.find((i) => i.label === 'Set up the audio cable…')!.click as () => void)();
+  }
+  expect(sent).toEqual([{ cmd: 'cableSetupHelp' }, { cmd: 'cableSetupHelp' }]);
 });
 
 test('the guide table lists every keypad key with its action label', () => {

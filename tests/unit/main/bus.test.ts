@@ -211,9 +211,16 @@ test('setRouting switches routing on and off, and only with a boolean', () => {
 test('the routing commands that open things are only announced', () => {
   const { store, bus, commands, settings } = appBus();
   const before = store.get();
-  bus.command({ cmd: 'openVolumeMixer' }); bus.command({ cmd: 'installCable' }); bus.command({ cmd: 'openMicPrivacy' });
-  expect(commands.map((c) => c.cmd)).toEqual(['openVolumeMixer', 'installCable', 'openMicPrivacy']);
+  bus.command({ cmd: 'openVolumeMixer' }); bus.command({ cmd: 'cableSetupHelp' }); bus.command({ cmd: 'openMicPrivacy' });
+  expect(commands.map((c) => c.cmd)).toEqual(['openVolumeMixer', 'cableSetupHelp', 'openMicPrivacy']);
   expect(settings).toHaveLength(0); expect(store.get()).toEqual(before);
+});
+
+test('the app no longer installs the cable itself: installCable is not a command', () => {
+  const { store, bus, commands, settings, apps } = appBus();
+  const before = store.get();
+  bus.command({ cmd: 'installCable' } as unknown as AppCommand);
+  expect(commands).toHaveLength(0); expect(settings).toHaveLength(0); expect(apps).toHaveLength(0); expect(store.get()).toEqual(before);
 });
 
 test('the routing state is part of the app state, and the first routed app names the source', () => {

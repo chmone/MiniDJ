@@ -1,5 +1,4 @@
 import { app, BrowserWindow, session, shell, systemPreferences } from 'electron';
-import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { handleAppProtocol, registerAppScheme } from './appProtocol';
@@ -7,9 +6,10 @@ import type { Settings } from '../shared/settings';
 import type { EngineState } from '../shared/state';
 import type { AppCommand } from './bus';
 import { Bus } from './bus';
+import { CABLE_SETUP_HELP, engineInputMatch, mayUseCable } from './cableConsent';
 import { HelperAudioCtl, NullAudioCtl, type AudioCtl } from './helper/audioCtl';
 import { AudioClock, beatHealthy, GUARD_BEAT_MS, GuardClient, helperGuardDeps } from './helper/guardClient';
-import { resolveHelper } from './helper/helperPath';
+import { resolveHelper, type HelperCommand } from './helper/helperPath';
 import { endRunsForExit, makeSpawner } from './helper/jsonProcess';
 import { FocusedKeySource } from './keys/focusedKeySource';
 import { HelperKeySource } from './keys/helperKeySource';
@@ -38,17 +38,54 @@ function microphoneAccess(): MicAccess {
 }
 
 /**
- * Runs `file` with administrator rights through Windows' own prompt (the shell's "run as
- * administrator"), and resolves once it has ended or could not start. MiniDJ itself stays unelevated.
+ * Sends the chosen apps' sound through the cable into MiniDJ while MiniDJ can process it. Beside the
+ * app runs a guard, which switches the cable off if MiniDJ dies or freezes; without a helper there is
+ * no guard, and no routing either. Returns the shutdown step that gives the music back to the speakers.
  */
-function runElevated(file: string, args: string[]): Promise<void> {
-  const quote = (v: string) => `'${v.replace(/'/g, "''")}'`;
-  const command = `Start-Process -FilePath ${quote(file)} -ArgumentList ${args.map(quote).join(',')} -Verb RunAs -Wait`;
-  return new Promise((resolve) => {
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { stdio: 'ignore', windowsHide: true });
-    child.once('error', (e) => { console.warn('Could not start the cable setup:', e.message); resolve(); });
-    child.once('exit', () => resolve());
-  });
+function routeThroughCable(bus: Bus, helper: HelperCommand | null, o: { routedApps: () => string[]; enabled: () => boolean; beatFile: string }): () => Promise<void> {
+  const ctl: AudioCtl = helper ? new HelperAudioCtl(helper) : new NullAudioCtl();
+  // The guard is fed beats that are bad only while the cable may be on and no audio has flowed for a while.
+  let guard: GuardClient | null = null;
+  const routing = new RoutingManager(ctl, { routedApps: o.routedApps, enabled: o.enabled, guarded: () => guard?.guarded ?? true, micAccess: microphoneAccess });
+  const audio = new AudioClock();
+  bus.on('engine', (s: EngineState | null, stale: boolean) => audio.onEngine(!!s?.audioFlowing && !stale));
+  let guardTimer: ReturnType<typeof setInterval> | null = null;
+  let guardLaunched: Promise<void> = Promise.resolve();
+  if (helper) {
+    try {
+      mkdirSync(dirname(o.beatFile), { recursive: true });
+    } catch (e) {
+      console.warn('Guard: could not make the folder for the beat file:', e);
+    }
+    const g = new GuardClient(helperGuardDeps(helper, o.beatFile), {
+      pid: process.pid,
+      beatFile: o.beatFile,
+      healthy: () => beatHealthy(routing.state.cable, audio.sinceAudioMs()),
+      // A guard that has gone may have switched the cable off: the routing manager looks again.
+      onGone: () => routing.recheckCable(),
+      onGuarded: () => void routing.tick(),
+    });
+    guard = g;
+    // The beats run from the moment the launch starts, so a guard that has just come up hears one in time.
+    guardTimer = setInterval(() => void g.beat(), GUARD_BEAT_MS);
+    guardLaunched = g.start();
+  }
+  // A cable left on is switched off from launch; routing starts once a guard watches (or could
+  // not be launched) and the engine's audio flows, so the cable is never switched on for an
+  // engine that is not running yet. Without a guard it is not switched on at all.
+  void attachRouting(routing, bus, { startAfter: guardLaunched });
+  const routingTimer = setInterval(() => void routing.tick(), ROUTING_TICK_MS);
+  bus.on('command', (c: AppCommand) => { if (c.cmd === 'setRouting') void routing.tick(); });
+  return async () => {
+    clearInterval(routingTimer);
+    await routing.stop();
+    // The guard stands down only once the cable is known not to be on. Otherwise the beats end
+    // with the app, and the guard switches the cable off once MiniDJ's process has gone.
+    if (guard && routing.state.cable !== 'on') {
+      if (guardTimer !== null) clearInterval(guardTimer);
+      guard.stop();
+    }
+  };
 }
 
 // A helper still switching the cable on or routing an app when the app ends is stopped; one that
@@ -103,6 +140,10 @@ function start(): void {
     const settings = new SettingsStore(app.getPath('userData'));
     let current = settings.load();
     const bus = new Bus(settings);
+    // Whether Setup said MiniDJ may use the cable, read once: Setup closes MiniDJ before it changes its
+    // answer. Without a yes nothing that concerns the cable runs, and the routing state says so throughout.
+    const cableAllowed = mayUseCable({ env: process.env, packaged: app.isPackaged, resourcesPath: process.resourcesPath, exists: existsSync });
+    if (!cableAllowed) bus.setRouting({ cable: 'unavailable', holding: false, apps: [], problem: 'not-set-up' });
     handleAppProtocol(join(import.meta.dirname, '../renderer'));
     session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(true));
     session.defaultSession.setPermissionCheckHandler(() => true);
@@ -110,14 +151,13 @@ function start(): void {
       (globalThis as Record<string, unknown>).BrowserWindow = BrowserWindow;
       (await import('./testBridge')).installTestBridge(bus, settings, app.getPath('userData'));
     }
-    // The input that carries the music: from the settings, or the fake device in tests.
-    const inputMatch = testMode ? (process.env.MINIDJ_INPUT_MATCH ?? '') : current.musicInputMatch;
+    // The input that carries the music: from the settings, or in tests from MINIDJ_INPUT_MATCH (the fake
+    // device, or the cable on the build machine); without a yes from Setup, never the cable by default.
+    const inputMatch = engineInputMatch(testMode ? (process.env.MINIDJ_INPUT_MATCH ?? '') : current.musicInputMatch, cableAllowed);
     const engine = createEngineWindow({ inputMatch, feel: current.feel, testMode });
     bus.attachEngine(engine.webContents);
     const link = new UiLink(bus);
-    // The cable's setup program, shipped with the app on Windows.
-    const cableSetup = onWindows ? join(process.resourcesPath, 'vbcable', 'VBCABLE_Setup_x64.exe') : null;
-    const hud = new HudWindow(bus, link, current, quit, cableSetup !== null && existsSync(cableSetup));
+    const hud = new HudWindow(bus, link, current, quit);
     showHud = () => { if (!hud.visible) bus.command({ cmd: 'toggleHud' }); };
     createTray(bus, join(app.getAppPath(), 'resources/icon.png'), hud);
     const helper = resolveHelper(process.env, process.resourcesPath, app.getAppPath(), process.platform);
@@ -130,58 +170,20 @@ function start(): void {
     const keySource = wantHook && helper ? new HelperKeySource(makeSpawner(helper)) : new FocusedKeySource(link.keyChannel);
     const keys = new KeyService(keySource, bus, settings, { hookMissing: wantHook && !helper });
     keys.start();
-    // The chosen apps' sound goes through the cable into MiniDJ while MiniDJ can process it.
-    const ctl: AudioCtl = helper ? new HelperAudioCtl(helper) : new NullAudioCtl();
+    // The chosen apps' sound goes through the cable into MiniDJ while MiniDJ can process it, when
+    // MiniDJ may use the cable. Setup is the only thing that installs the cable.
     const testApps = testMode ? process.env.MINIDJ_ROUTED_APPS : undefined;
     const routedApps = () => (testApps !== undefined ? testApps.split(',').map((a) => a.trim()).filter((a) => a !== '') : current.routedApps);
-    // Beside the app runs a guard, which switches the cable off if MiniDJ dies or freezes. It is fed
-    // beats that are bad only while the cable may be on and no audio has flowed for a while.
-    // Without a helper there is no guard, and no routing either.
-    let guard: GuardClient | null = null;
-    const routing = new RoutingManager(ctl, { routedApps, enabled: () => current.routingOn, guarded: () => guard?.guarded ?? true, micAccess: microphoneAccess });
-    const audio = new AudioClock();
-    bus.on('engine', (s: EngineState | null, stale: boolean) => audio.onEngine(!!s?.audioFlowing && !stale));
-    let guardTimer: ReturnType<typeof setInterval> | null = null;
-    let guardLaunched: Promise<void> = Promise.resolve();
-    if (helper) {
-      const beatFile = join(app.getPath('userData'), 'guard.beat');
-      try {
-        mkdirSync(dirname(beatFile), { recursive: true });
-      } catch (e) {
-        console.warn('Guard: could not make the folder for the beat file:', e);
-      }
-      const g = new GuardClient(helperGuardDeps(helper, beatFile), {
-        pid: process.pid,
-        beatFile,
-        healthy: () => beatHealthy(routing.state.cable, audio.sinceAudioMs()),
-        // A guard that has gone may have switched the cable off: the routing manager looks again.
-        onGone: () => routing.recheckCable(),
-        onGuarded: () => void routing.tick(),
-      });
-      guard = g;
-      // The beats run from the moment the launch starts, so a guard that has just come up hears one in time.
-      guardTimer = setInterval(() => void g.beat(), GUARD_BEAT_MS);
-      guardLaunched = g.start();
-    }
-    // A cable left on is switched off from launch; routing starts once a guard watches (or could
-    // not be launched) and the engine's audio flows, so the cable is never switched on for an
-    // engine that is not running yet. Without a guard it is not switched on at all.
-    void attachRouting(routing, bus, { startAfter: guardLaunched });
-    const routingTimer = setInterval(() => void routing.tick(), ROUTING_TICK_MS);
-    let installing = false;
+    const giveBack = cableAllowed
+      ? routeThroughCable(bus, helper, { routedApps, enabled: () => current.routingOn, beatFile: join(app.getPath('userData'), 'guard.beat') })
+      : null;
     bus.on('command', (c: AppCommand) => {
-      if (c.cmd === 'setRouting') void routing.tick();
+      // Running Setup again is how MiniDJ comes to a cable it may use. Said on every platform.
+      if (c.cmd === 'cableSetupHelp') void hud.showMessage(CABLE_SETUP_HELP).catch((e: unknown) => console.warn('Could not say how to set up the cable:', e));
       if (!onWindows) return;
       const open = (page: string) => shell.openExternal(page).catch((e: unknown) => console.warn(`Could not open ${page}:`, e));
       if (c.cmd === 'openVolumeMixer') void open('ms-settings:apps-volume');
       if (c.cmd === 'openMicPrivacy') void open('ms-settings:privacy-microphone');
-      if (c.cmd === 'installCable' && cableSetup && existsSync(cableSetup) && !installing) {
-        installing = true;
-        void runElevated(cableSetup, ['-i', '-h']).finally(() => {
-          installing = false;
-          void routing.start();
-        });
-      }
     });
 
     // What happens before the app quits, however it was asked to. Later work adds its steps here
@@ -190,16 +192,7 @@ function start(): void {
     // First, however the app was asked to quit: the keys stop (the hook's helper ends as its input
     // closes), and whatever a held key was turning is let go.
     shutdown.add('stop the keys', () => keys.stop());
-    shutdown.add('give the music back to the speakers', async () => {
-      clearInterval(routingTimer);
-      await routing.stop();
-      // The guard stands down only once the cable is known not to be on. Otherwise the beats end
-      // with the app, and the guard switches the cable off once MiniDJ's process has gone.
-      if (guard && routing.state.cable !== 'on') {
-        if (guardTimer !== null) clearInterval(guardTimer);
-        guard.stop();
-      }
-    });
+    if (giveBack) shutdown.add('give the music back to the speakers', giveBack);
     let quitting = false;
     let stepsDone = false;
     const quitAfterSteps = () => {
@@ -222,7 +215,7 @@ function start(): void {
       const prev = current;
       current = next;
       if (JSON.stringify(next.feel) !== JSON.stringify(prev.feel)) bus.engineCommand({ cmd: 'feel', feel: next.feel });
-      if (next.musicInputMatch !== prev.musicInputMatch) bus.engineCommand({ cmd: 'inputMatch', match: next.musicInputMatch });
+      if (next.musicInputMatch !== prev.musicInputMatch) bus.engineCommand({ cmd: 'inputMatch', match: engineInputMatch(next.musicInputMatch, cableAllowed) });
     });
   });
 }

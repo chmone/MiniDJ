@@ -22,7 +22,7 @@ export type AppCommand =
   | { cmd: 'toggleHud' }
   | { cmd: 'setRouting'; on: boolean }
   | { cmd: 'openVolumeMixer' }
-  | { cmd: 'installCable' }
+  | { cmd: 'cableSetupHelp' }
   | { cmd: 'openMicPrivacy' }
   | { cmd: 'quit' };
 
@@ -224,7 +224,7 @@ function settingsPatch(c: AppCommand): ((s: Settings) => void) | null | 'ignore'
   switch (c.cmd) {
     case 'toggleHud':
     case 'openVolumeMixer':
-    case 'installCable':
+    case 'cableSetupHelp':
     case 'openMicPrivacy':
     case 'quit': return null;
     case 'setRouting': return isBool(c.on) ? (s) => { s.routingOn = c.on; } : 'ignore';

@@ -19,8 +19,8 @@ export interface EngineState {
   music: MusicState;
 }
 
-/** Why routing is not doing its job, if it is not. */
-export type RoutingProblem = null | 'helper-missing' | 'no-cable' | 'no-speakers' | 'not-following' | 'mic-blocked' | 'no-guard';
+/** Why routing is not doing its job, if it is not. `not-set-up`: Setup did not say MiniDJ may use the cable. */
+export type RoutingProblem = null | 'helper-missing' | 'no-cable' | 'no-speakers' | 'not-following' | 'mic-blocked' | 'no-guard' | 'not-set-up';
 
 /** Where the chosen apps' sound is going: the cable's switch, whether MiniDJ holds it, and the apps it moved. */
 export interface RoutingState { cable: 'on' | 'off' | 'absent' | 'unavailable'; holding: boolean; apps: string[]; problem: RoutingProblem }
