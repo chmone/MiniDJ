@@ -552,9 +552,9 @@ test('the declined leg: the app leaves the cable alone', async () => {
 // Recording from the cable needs Windows to let desktop apps use the microphone. With that switch off,
 // the music would go into a cable nobody can record from: the app must say so, never switch the cable
 // on, and leave the music on the speakers; once the switch is on again it must take hold by itself.
-// From before the launch until the checks end, the cable is read about every 200 ms in the background
-// and a routed tone is listened for on Scream, so that a cable switched on even for a moment would show.
-// In one managed leg.
+// From before the launch until the checks end, the cable is read about every 200 ms in the background,
+// and a routed tone is listened for on Scream in back-to-back two-second recordings, each of which
+// measures its last second. In one managed leg.
 test('with the microphone blocked for desktop apps the app never switches the cable on', async () => {
   test.skip(leg !== 'fresh', 'one managed leg only');
   test.setTimeout(150000);
@@ -603,9 +603,12 @@ test('with the microphone blocked for desktop apps the app never switches the ca
     const active = reads.filter((s) => s.states.includes('active'));
     const unread = reads.filter((s) => s.states.some((x) => x !== 'active' && x !== 'disabled'));
     say(`the cable, read ${reads.length} times from ${reads[0]?.atMs} to ${reads.at(-1)?.atMs} ms (the launch began at ${launchAt} ms, the checks ended at ${checksEndAt} ms; the longest gap ${longest} ms): an endpoint active in ${active.length} of them${active.length ? `, first at ${active[0]!.atMs} ms` : ''}; ${unread.length} without an answer${unread.length ? ` (${unread[0]!.states.join(', ')})` : ''}`);
-    // The reads cover the whole time, before the launch until the checks ended. Taking hold and letting
-    // go again takes at least one routing tick (500 ms), so a cable switched on even that briefly would
-    // fall between no two reads.
+    // The reads cover the whole time, from before the launch until the checks ended, so a switch-on that
+    // lasted longer than the longest gap plus one read (gaps are measured between the ends of reads)
+    // would have been seen. A shorter one could slip between reads: at launch MiniDJ would take hold at
+    // once, and the next routing tick could let go again 0.1 to 0.3 s later. That the cable is never
+    // switched on while access is denied is pinned by the routing unit tests; a tighter bound here would
+    // only make the test flaky on a slow runner.
     expect(reads.length).toBeGreaterThanOrEqual(10);
     expect(reads[0]!.atMs).toBeLessThanOrEqual(launchAt);
     expect(reads.at(-1)!.atMs).toBeGreaterThan(checksEndAt - 500);

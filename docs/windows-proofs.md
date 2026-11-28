@@ -189,8 +189,8 @@ This was checked in all three legs, with MiniDJ running, the keypad armed and No
 ### The declined leg
 
 - MiniDJ showed `NOT SET UP`. It was given no input at all, although it was told to listen to "CABLE Output", as in the other legs. After 8 s its input was still missing, and its routing state was "not set up".
-- The cable stayed switched on, on every endpoint, while MiniDJ ran and after it quit. The tone stayed on Scream: -12.0 dB before MiniDJ started, while it ran, and after it quit.
-- MiniDJ's data folder held Chromium's usual files and no heartbeat file: no guard was started.
+- The cable was switched on, on every endpoint, each time it was checked: before MiniDJ started, while it ran, and after it quit. The tone was heard on Scream at -12.0 dB at each of those times.
+- MiniDJ's data folder was not empty (20 entries, among them `Local State`, `Preferences` and `Cache`), and it held no heartbeat file: no guard was started.
 
 ### The microphone switch
 
@@ -201,8 +201,8 @@ Recording from the cable needs Windows' switch **Let desktop apps access your mi
   - The tone played on Scream (-12.0 dB) before MiniDJ started.
   - Electron (the framework MiniDJ is built on) reported the microphone as denied.
   - MiniDJ reported the microphone as blocked, and the HUD showed `MIC BLOCKED`.
-  - From before MiniDJ started until the checks ended, the cable was read 35 times, at most 212 ms apart, over 5.7 s: no endpoint was on in any of them. Reads that close together would have caught the cable on even for one of MiniDJ's half-second routing steps.
-  - Over the same time the tone stayed on Scream, at -12.0 dB in each of three recordings.
+  - From before MiniDJ started until the checks ended, the cable was read 35 times over 5.7 s, with the ends of the reads at most 0.21 s apart: no endpoint was on in any of them. So a switch-on lasting longer than about 0.3 s (that gap plus a read's length) would have been seen. A shorter one, which the reads could miss, is covered by the routing unit tests: they pin down that MiniDJ never switches the cable on while access is denied.
+  - Over the same time the tone was heard on Scream at -12.0 dB in the last second of each of three back-to-back recordings.
   - When the switch went on, Electron reported the microphone as granted the first time it was asked. MiniDJ held the cable 394 ms after the switch and was recording from it.
 - **Off while MiniDJ plays.**
   - The setup: the tone was routed through MiniDJ (probe -14.1 dB), and MiniDJ was muted, so that Scream played only what came straight from the tone (-200.0 dB while it went through MiniDJ).
@@ -226,9 +226,9 @@ Recording from the cable needs Windows' switch **Let desktop apps access your mi
   - **How it runs:** Windows lists the uninstaller as `"C:\Users\runneradmin\AppData\Local\Programs\minidj\Uninstall MiniDJ.exe" /currentuser /S`. That program only copies itself to the temporary folder (`C:\Users\RUNNER~1\AppData\Local\Temp\~nsuA.tmp\Un_A.exe`), starts the copy and exits; the copy does the work.
   - **Exit codes:** the listed uninstaller exited with 0 in every leg. The copy exited with 0 after 1.3 s (fresh), 1.4 s (preinstalled) and 1.7 s (declined).
   - **What stays:** the cable driver, in every leg, and the record (fresh: 1 and 1; preinstalled: `ManageCable` 1; declined: nothing).
-  - **The cable:** in the managed legs it had been switched on before the uninstall, and it was off on every endpoint after it. In declined it stayed on.
+  - **The cable:** in the managed legs it had been switched on before the uninstall, and it was off on every endpoint after it. In declined it was still on after it.
   - **What goes:** `MiniDJ.exe`, MiniDJ's install folder, the sign-in check and the shortcut.
-  - **The defaults:** playback stayed on Scream, with the id from before Setup, in every leg. Recording was unchanged in declined. In the managed legs there was no recording default, since the cable was off.
+  - **The defaults:** playback was on Scream, with the id from before Setup, in every leg. Recording was unchanged in declined. In the managed legs there was no recording default, since the cable was off.
 
 ## What this does not prove
 
