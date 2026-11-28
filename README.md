@@ -14,22 +14,22 @@ The preview is for Windows 10 and 11. It is not signed and does not update itsel
 2. Run the `.exe`. Windows will say **Windows protected your PC**, because the installer is not signed. Choose **More info**, then **Run anyway**.
 3. Setup then does one of two things.
    - **VB-CABLE is not on your PC.** Setup tells you it is about to install VB-CABLE, and Windows asks for permission once. Say yes. The driver installs without further windows.
-   - **VB-CABLE is already on your PC.** Setup asks whether MiniDJ may use it. The answer is No unless you choose Yes. MiniDJ keeps VB-CABLE switched off whenever MiniDJ is closed, so anything else that uses VB-CABLE would stop working in that time. If you answer No, MiniDJ leaves the cable alone and Spotify does not play through MiniDJ. To change your answer, run Setup again.
+   - **VB-CABLE is already on your PC.** Setup asks whether MiniDJ may use it. The answer is No unless you choose Yes. MiniDJ keeps VB-CABLE switched off whenever MiniDJ is closed, so anything else that uses VB-CABLE would stop working in that time. If you answer No, MiniDJ leaves the cable alone and Spotify does not play through MiniDJ. To change a No, run Setup again. A Yes stays on record until you uninstall MiniDJ; to undo it, uninstall MiniDJ, install it again and answer No.
 4. MiniDJ starts when Setup finishes. The HUD appears at the bottom right of your screen.
 
 Installing does not change your default speakers or microphone.
 
-If you answered No, or refused the Windows permission prompt, MiniDJ still installs and runs. The HUD says `NOT SET UP` or `NO CABLE`, and the right-click menu has "Set up the audio cable…", which explains that you need to run Setup again.
+If you answered No, or refused the Windows permission prompt, MiniDJ still installs and runs. The HUD says `NOT SET UP` (after a No or a refused prompt) or, if the cable later disappears, `NO CABLE`. The right-click menu has "Set up the audio cable…", which explains that you need to run Setup again.
 
 ### Allow desktop apps to use the microphone
 
-MiniDJ records Spotify's sound from the cable's recording side, and Windows treats that as a microphone. In Windows settings, under Privacy & security, then Microphone, the switch **Let desktop apps access your microphone** must be on. If it is off, the HUD shows `MIC BLOCKED` and Spotify keeps playing through your speakers. Right-click the HUD and choose "Allow microphone access…" to open that page. Once it is on, MiniDJ takes Spotify back within about ten seconds.
+MiniDJ records Spotify's sound from the cable's recording side, and Windows treats that as a microphone. In Windows settings, under Privacy & security, then Microphone, the switch **Let desktop apps access your microphone** must be on. If it is off, the HUD shows `MIC BLOCKED` and Spotify keeps playing through your speakers. Right-click the HUD and choose "Allow microphone access…" to open that page. This is checked when MiniDJ starts to take Spotify. If you switch the setting off while MiniDJ already plays, the HUD may say `NO SOUND` instead, and the preview does not promise what Spotify does then (the checklist asks you to note it). Once the setting is on, MiniDJ takes Spotify back within a few seconds, at most about ten.
 
 ## Using it
 
 Start Spotify and play something. After a brief pause the music continues, now through MiniDJ, and the HUD meter moves. In the large view (the default) the HUD shows SPOTIFY and, under it, PLAYING.
 
-Turn **Num Lock off** to arm the keypad. With Num Lock on, the keypad types numbers as usual and MiniDJ ignores it. The HUD badge says `KEYPAD ARMED` when the keys are live.
+The keys are on the numeric keypad. If your keyboard has none, you can still try everything else in this preview (the HUD, the tray, closing and restarting), but not the mixing. Turn **Num Lock off** to arm the keypad. With Num Lock on, the keypad types numbers as usual and MiniDJ ignores it. The HUD badge says `KEYPAD ARMED` when the keys are live.
 
 | Key (Num Lock off) | What it does |
 | --- | --- |
@@ -37,7 +37,7 @@ Turn **Num Lock off** to arm the keypad. With Num Lock on, the keypad types numb
 | `5` / `6` | Mid EQ down / up (1.92 dB a step) |
 | `2` / `3` | Low EQ down / up (1.92 dB a step) |
 | `0` / `.` | Filter darker / brighter |
-| `Enter` | Turn the filter on or off |
+| `Enter` | Turn the filter on or off. Tap it quickly (under half a second); holding it, or holding it with another key, does nothing |
 | `1` / `4` | Volume down / up (2 dB a step) |
 | `7` | Mute |
 | `+` | Clutch: fades the music right down, press again to bring it back |
@@ -46,7 +46,7 @@ Turn **Num Lock off** to arm the keypad. With Num Lock on, the keypad types numb
 
 A tap is a quick, smooth step. Holding a key turns the control slowly, and it stays where it stops when you let go. While MiniDJ is armed it keeps these keys from reaching a game or any other app. Every other key passes through untouched.
 
-Right-click the HUD for its menu: switching the keypad on and off, compact or large view, which corner and monitor it sits on, its opacity, and showing or hiding the key guide that sits beside it. The tray icon (bottom right of the taskbar) shows and hides the HUD and has the keypad switch and Quit.
+Right-click the HUD for its menu: switching the keypad on and off, compact or large view, which corner and monitor it sits on, its opacity, and showing or hiding the key guide, and the ones named below. The key guide is a second small window that opens beside the HUD at first; it lists the keys. Other items: "Macro keys: Ctrl + keypad", "Send apps through MiniDJ" (on by default; it is off and greyed out when `NOT SET UP`), "Open Windows volume mixer", and "Hide to tray". The tray icon sits at the bottom right of the taskbar (click the small arrow there if it is hidden). Clicking it shows and hides the HUD, and its menu has Hide/Show HUD, the keypad switch, Show keybinds and Quit.
 
 ### What the HUD tells you
 
@@ -61,7 +61,7 @@ The line under the music name shows what the music is doing:
 | `NO SOUND` | MiniDJ is ready but nothing is playing. Press play in Spotify. |
 | `NO INPUT` | MiniDJ cannot find the cable's recording side. Restart MiniDJ; if it stays, run Setup again. |
 | `NO CABLE` | VB-CABLE is not available to MiniDJ. Run Setup again. |
-| `NOT SET UP` | Setup did not record a yes for the cable, so MiniDJ is leaving it alone. Run Setup again and answer Yes. |
+| `NOT SET UP` | Setup has not finished setting up the cable. Run Setup again; if it asks whether MiniDJ may use VB-CABLE, answer Yes. |
 | `NO SPEAKERS` | MiniDJ found no real speakers to fall back on, so it did not switch the cable on. Check that your speakers or headphones are plugged in and enabled in Windows sound settings. |
 | `MIC BLOCKED` | The Windows microphone privacy switch for desktop apps is off. See above. |
 | `NO GUARD` | The safety program that gives Spotify its sound back if MiniDJ stops could not start, so MiniDJ did not take Spotify. Spotify plays normally. Restart MiniDJ; if it stays, tell whoever gave you the preview. |
@@ -81,7 +81,7 @@ The badge at the top of the HUD shows the keypad:
 Spotify should never be silent because MiniDJ is closed or has crashed. If it is, try these in order:
 
 1. Start MiniDJ. It takes Spotify back.
-2. Or open the Start menu and run **Restore normal sound (MiniDJ)**. It switches the cable off and a message tells you so.
+2. Or open the Start menu and run **Restore normal sound (MiniDJ)**. It switches the cable off and a box says "Normal sound restored." A MiniDJ that is running may not take Spotify back by itself; to carry on, quit MiniDJ and start it again.
 3. Or open Windows sound settings, make sure your speakers are on, and in the volume mixer set Spotify's output to Default.
 4. Or uninstall MiniDJ (below).
 

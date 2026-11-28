@@ -8,10 +8,10 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 
 ## Installing
 
-- [ ] **1. Install.** Run the installer (see the README). Windows says "Windows protected your PC": choose More info, then Run anyway. If VB-CABLE was not on your PC, a message says Windows will ask for permission, and then Windows asks: say yes. Both windows should appear in front of everything else, with readable text. When Setup ends, MiniDJ starts and the HUD appears at the bottom right. Then open Windows sound settings: your default speakers and microphone are the same as you wrote down.
+- [ ] **1. Install.** Run the installer (see the README). Windows says "Windows protected your PC": choose More info, then Run anyway. If VB-CABLE was not on your PC, a message says Windows will ask for permission, and then Windows asks: say yes. Both windows should appear in front of everything else, with readable text. When Setup ends, MiniDJ starts and the HUD appears at the bottom right, with a second small window beside it, the key guide. Then open Windows sound settings: your default speakers and microphone are the same as you wrote down.
   Note: ____________________
 
-- [ ] **2. Setup when VB-CABLE was already installed (if you have it, or on a second PC).** Setup asks "Let MiniDJ use VB-CABLE?". The default button is No. Try No first: MiniDJ should install, the HUD should say `NOT SET UP`, and Spotify should keep playing normally through your speakers. Right-click the HUD: "Set up the audio cable…" explains that you should run Setup again. Run Setup again and answer Yes: the HUD should now work as in item 3. Your default speakers and microphone should still be unchanged.
+- [ ] **2. Setup when VB-CABLE was already installed (if you have it, or on a second PC).** Setup asks "Let MiniDJ use VB-CABLE?". The default button is No. Try No first: MiniDJ should install, the HUD should say `NOT SET UP`, and Spotify should keep playing normally through your speakers. Right-click the HUD: "Set up the audio cable…" explains that you should run Setup again. Run Setup again and answer Yes (a Yes stays on record until you uninstall MiniDJ): the HUD should now work as in item 3. Your default speakers and microphone should still be unchanged.
   Note: ____________________
 
 ## First play
@@ -24,13 +24,13 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 
 ## The keys
 
-- [ ] **5. Mix with the keypad.** Turn Num Lock off; the HUD badge says `KEYPAD ARMED`. `8` and `9` move HIGH, `5` and `6` MID, `2` and `3` LOW, `0` and `.` the filter, `1` and `4` the volume, `7` mutes, `+` is the clutch, `-` resets the bass, and `Enter` turns the filter on and off. A tap is a quick, smooth step. Holding turns the control slowly and it stays where it stopped. You hear each change, and the HUD numbers follow. There should be no clicks when you change anything.
+- [ ] **5. Mix with the keypad (if your keyboard has a numeric keypad).** Turn Num Lock off; the HUD badge says `KEYPAD ARMED`. `8` and `9` move HIGH, `5` and `6` MID, `2` and `3` LOW, `0` and `.` the filter, `1` and `4` the volume, `7` mutes, `+` is the clutch, `-` resets the bass, and a quick tap of `Enter` (under half a second) turns the filter on and off. Holding `Enter`, or holding it with another key, does nothing. A tap is a quick, smooth step. Holding turns the control slowly and it stays where it stopped. You hear each change, and the HUD numbers follow. There should be no clicks when you change anything.
   Note: ____________________
 
-- [ ] **6. Keys with a game or another app in front.** Put a game or any other app in front. The keypad keys still work, and the game or app does not receive them. Turn Num Lock on: the keypad types numbers normally and the HUD badge says `NUM LOCK ON`.
+- [ ] **6. Keys with a game or another app in front (keypad needed).** Put a game or any other app in front. The keypad keys still work, and the game or app does not receive them. Turn Num Lock on: the keypad types numbers normally and the HUD badge says `NUM LOCK ON`.
   Note: ____________________
 
-- [ ] **7. Shift with the keypad.** Open Notepad (or any text editor) with some text in it, and use a real keyboard. With Num Lock **on**, hold Shift and press keypad `8`: the cursor moves up, MiniDJ does not react, and the HUD badge still says `NUM LOCK ON`. With Num Lock **off**, hold Shift and press keypad `8`: text is selected, MiniDJ does not react, and the next plain keypad `8` still moves MiniDJ's HIGH.
+- [ ] **7. Shift with the keypad (keypad needed).** Open Notepad (or any text editor) with some text in it, and use a real keyboard. With Num Lock **on**, hold Shift and press keypad `8`: the cursor moves up, MiniDJ does not react, and the HUD badge still says `NUM LOCK ON`. With Num Lock **off**, hold Shift and press keypad `8`: text is selected, MiniDJ does not react, and the next plain keypad `8` still moves MiniDJ's HIGH.
   Note: ____________________
 
 ## The HUD and the tray
@@ -38,7 +38,7 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 - [ ] **8. The HUD stays on top.** Run a game in borderless-windowed mode (or any full-screen-sized window). The HUD stays above it, and clicking or dragging it does not take focus from the game.
   Note: ____________________
 
-- [ ] **9. The tray icon.** The MiniDJ icon is in the tray (check the hidden icons arrow). Clicking it hides the HUD, clicking again shows it. Its menu has Hide HUD / Show HUD, Keypad keys, Show keybinds and Quit MiniDJ, and each works. Hiding the HUD does not stop the music.
+- [ ] **9. The tray icon.** The MiniDJ icon is in the tray (check the hidden icons arrow). Clicking it hides the HUD, clicking again shows it. Its menu has Hide HUD / Show HUD, Keypad keys, Show keybinds and Quit MiniDJ, and each works. Show keybinds shows or hides the key guide window. Hiding the HUD does not stop the music.
   Note: ____________________
 
 - [ ] **10. Opacity, size and position.** Right-click the HUD. Try several Opacity choices, Compact view and Large view, and the two corners. The HUD changes each time. Quit and start MiniDJ again from the Start menu: it comes back as you left it.
@@ -58,16 +58,17 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 - [ ] **14. End MiniDJ from Task Manager.** Open Task Manager and end MiniDJ (end every MiniDJ entry). Spotify carries on through your speakers within a few seconds. Count roughly how many seconds it was silent: ______ s. (The test machine could not show anything faster than about two seconds; real-world silence should be a few seconds at most.)
   Note: ____________________
 
-- [ ] **15. Start MiniDJ again while Spotify plays.** Right after item 14, start MiniDJ from the Start menu. Spotify goes quiet for about a second while MiniDJ takes it back, then plays through MiniDJ again. How long was the silence? ______ s
+- [ ] **15. Start MiniDJ again while Spotify plays.** Right after item 14, start MiniDJ from the Start menu. Spotify goes quiet for a short silence while MiniDJ takes it back, then plays through MiniDJ again. How long was the silence? ______ s
   Note: ____________________
 
-- [ ] **16. Windows' microphone switch.** While MiniDJ runs and Spotify plays through it, open Windows settings, Privacy & security, Microphone, and switch off **Let desktop apps access your microphone**. The HUD shows `MIC BLOCKED`, and Spotify plays through your speakers within a few seconds. Right-click the HUD: "Allow microphone access…" opens that same page. Switch it back on: MiniDJ takes Spotify back within about ten seconds and the HUD says `PLAYING`.
+- [ ] **16. Windows' microphone switch.** While MiniDJ runs and Spotify plays through it, open Windows settings, Privacy & security, Microphone, and switch off **Let desktop apps access your microphone**. The design promises that Spotify is not silent for more than a few seconds, and that the HUD says `MIC BLOCKED`. Watch and write down what the HUD says and how long Spotify was silent (it may be silent for a moment, or longer if something is wrong). Right-click the HUD: if it says `MIC BLOCKED`, "Allow microphone access…" opens that same page. Switch the setting back on: MiniDJ takes Spotify back within a few seconds, at most about ten, and the HUD says `PLAYING`.
+  What the HUD said: ____________  Seconds of silence: ______ s
   Note: ____________________
 
 - [ ] **17. If you can: freeze MiniDJ.** Open Resource Monitor (search for it in the Start menu), find the MiniDJ.exe entries on the CPU tab, right-click each and choose Suspend Process. Within about five seconds Spotify should play through your speakers. Then Resume Process on each (or end MiniDJ and start it again). This checks that a frozen MiniDJ, not only a closed one, gives the sound back.
   Note: ____________________
 
-- [ ] **18. The "Restore normal sound" shortcut.** With MiniDJ running and Spotify playing through it, open the Start menu and run **Restore normal sound (MiniDJ)**. A message says the cable was switched off, it appears in front, and Spotify plays through your speakers. Start MiniDJ again to carry on.
+- [ ] **18. The "Restore normal sound" shortcut.** With MiniDJ running and Spotify playing through it, open the Start menu and run **Restore normal sound (MiniDJ)**. A box that says "Normal sound restored." appears in front, and Spotify plays through your speakers. Then watch for a minute: does MiniDJ take Spotify back by itself, and what does the HUD say? If it does not, quit MiniDJ and start it again.
   Note: ____________________
 
 - [ ] **19. Sleep and wake.** With MiniDJ running and Spotify playing, put the PC to sleep and wake it. Spotify plays, either directly or through MiniDJ, and it comes back through MiniDJ within a few seconds with the HUD saying `PLAYING`.
@@ -78,7 +79,7 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 - [ ] **20. Restart without MiniDJ.** Restart the PC and do not start MiniDJ (MiniDJ does not start with Windows). Sign in and start Spotify. Spotify plays normally through your speakers.
   Note: ____________________
 
-- [ ] **21. After a power cut (if you can).** With MiniDJ running and Spotify playing, press and hold the power button, or pull the plug (only if you are happy to do that; a forced restart is a fair stand-in). After signing in, do not start MiniDJ: Spotify plays normally through your speakers.
+- [ ] **21. After a power cut (if you can).** With MiniDJ running and Spotify playing, hold the power button until the PC powers off, or pull the plug. Only do this if you are happy to: save your work in other apps first, because unsaved work will be lost. After signing in, do not start MiniDJ: Spotify plays normally through your speakers.
   Note: ____________________
 
 ## A long session
@@ -104,15 +105,15 @@ If anything did not match what an item says, tell whoever gave you this preview.
 
 ## Differences from the Corner HUD you used before
 
-- Normalize and Bass reset both reset the bass drop and bass boost toggles, so the next press starts from the same place.
+- Normalize and the bass drop and boost toggles have no keys in this preview, so the Corner HUD's change to them is not visible yet. It matters for a later preview.
 - The large HUD keeps the footer: the input's name on the left, and "DRAG • RIGHT-CLICK SETTINGS" on the right.
-- Right-click on the HUD opens a menu (keypad switch, macro keys, size, corner, monitor, opacity, key guide, Quit), not a settings window. There is no settings window in the preview. Which apps go through MiniDJ (Spotify only) is not something you can change from the HUD yet.
+- Right-click on the HUD opens a menu (keypad switch, macro keys, size, corner, monitor, opacity, send apps through MiniDJ, open the Windows volume mixer, key guide, hide to tray, Quit), not a settings window. The key guide opens beside the HUD at first. There is no settings window in the preview. Which apps go through MiniDJ (Spotify only) is not something you can change from the HUD yet.
 - The tray menu has Hide HUD / Show HUD, Keypad keys, Show keybinds and Quit. There is no mode switch, Go Live or settings entry, because there is only Music mode.
 - If you ran the Corner HUD at the same time, both would grab the keypad. Do not arm both at once.
 
 ## What was proven, and what only your PC can show
 
-On GitHub's Windows machine (Windows Server 2025, not a home PC), automated runs showed that a real VB-CABLE could be switched off and on without administrator rights; that an app's sound could be moved onto the cable and, when the cable was switched off, came back on the speakers in about two to four seconds, within the five-second promise, whether the MiniDJ stand-in was killed, frozen or its whole process tree was killed; that Windows moved a remembered app back onto the cable by itself; and that the installed app and the installer installed, upgraded and uninstalled correctly with no cable beforehand, with a cable and a yes recorded, and with a cable and no yes, without changing the default devices. Those runs used a test tone, injected keys, a stand-in process in MiniDJ's place for the killed and frozen cases, and recordings of two seconds, so they could not show anything faster than about two seconds. Only your PC can show how Spotify itself sounds, how a real keyboard and Windows' own Shift-with-keypad behaviour work, whether MiniDJ itself being ended gives the sound back, and how it holds up over a long session. That is what this checklist is for. The full record is in `docs/windows-proofs.md`.
+On GitHub's Windows machine (not a home PC), automated runs showed that a real VB-CABLE could be switched off, that an app's sound moved onto the cable and came back to the speakers in about two to four seconds when the cable went off, and that the installer installed, upgraded and uninstalled correctly without changing your default devices. Those runs used a test tone and injected keys, so they say little about real use. Only your PC can show how Spotify itself sounds, how a real keyboard behaves, what happens when MiniDJ itself is ended, and how it holds up over a long session. That is what this checklist is for. The full record is in `docs/windows-proofs.md`.
 
 ## Known limits of the preview
 
