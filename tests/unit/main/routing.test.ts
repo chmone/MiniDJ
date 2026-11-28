@@ -515,6 +515,24 @@ test('a default moved back from the cable while holding is told each time', asyn
   expect(events.filter((e) => e.startsWith('the cable had become'))).toHaveLength(2);
 });
 
+// What the Windows machine showed in run 30: the log could not tell whether the remembered default
+// had come back when the cable was switched on. A default moved back while taking hold is told too.
+test('a remembered default moved back as the cable is switched on is told, before the take-hold', async () => {
+  const f = new Fake(); f.defaultIsCable = true; const { m, events } = told(f); await m.start();
+  expect(events).toEqual([
+    'the cable had become a default device (render.console, render.multimedia, render.communications) as it was switched on; it was moved back',
+    'took hold of the cable: MiniDJ started',
+  ]);
+});
+
+test('a cable left switched on as the default is told moved back too', async () => {
+  const f = new Fake(); f.cable = 'on'; f.defaultIsCable = true; const { m, events } = told(f); await m.start();
+  expect(events).toEqual([
+    'the cable had become a default device (render.console, render.multimedia, render.communications) while it was left switched on; it was moved back',
+    'took hold of the cable: MiniDJ started',
+  ]);
+});
+
 // The final review, M2: at the end of the Windows session the cable is switched off if it may be on.
 
 test('the cable may be on from the moment it is being switched on until it is known to be off', async () => {

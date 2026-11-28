@@ -342,10 +342,12 @@ export class RoutingManager extends EventEmitter {
       // A cable left on (by an earlier run, say) is switched off if it is not taken now.
       if (this.cable === 'on') this.needOff = true;
       // With no other playback device, the cable would be the default as soon as it is on.
-      if ((await this.ctl.avoidCableDefaults()).fallback === null) {
+      const before = await this.ctl.avoidCableDefaults();
+      if (before.fallback === null) {
         refused('no-speakers', 'there is no playback device but the cable');
         return;
       }
+      this.movedBack(before.changed, ' while it was left switched on');
       this.needOff = true;
       const on = this.noteCable(await this.ctl.cableOn());
       if (!on.present) {
@@ -356,11 +358,13 @@ export class RoutingManager extends EventEmitter {
       }
       // Switched on, the cable is the default again if Windows remembers it as one: the defaults are
       // put right before anything is routed. If the other device went meanwhile, it goes off again.
-      if ((await this.ctl.avoidCableDefaults()).fallback === null) {
+      const after = await this.ctl.avoidCableDefaults();
+      if (after.fallback === null) {
         refused('no-speakers', 'there is no playback device but the cable');
         await this.switchOff();
         return;
       }
+      this.movedBack(after.changed, ' as it was switched on');
       await this.ctl.cableVolumeFull();
     } catch (e) {
       // Whatever failed, the cable may be on: the next tick switches it off.
@@ -400,8 +404,13 @@ export class RoutingManager extends EventEmitter {
       this.problem = 'no-speakers';
       return false;
     }
-    if (defaults.changed.length > 0) this.event(`the cable had become a default device (${defaults.changed.join(', ')}); it was moved back`);
+    this.movedBack(defaults.changed);
     return true;
+  }
+
+  /** Tells the defaults moved back from the cable, if any; `when` says when, if it was while taking hold. */
+  private movedBack(changed: string[], when = ''): void {
+    if (changed.length > 0) this.event(`the cable had become a default device (${changed.join(', ')})${when}; it was moved back`);
   }
 
   /** Clears the routes of the running routed apps (best effort), then switches the cable off. `reason` is told. */
