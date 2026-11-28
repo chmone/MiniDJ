@@ -9,7 +9,10 @@ Called once per step of the job with -Action:
                     cable on) and saves the default playback and recording devices to -DefaultsFile
   Install           runs -Setup with /S, waits for it (time limit -TimeoutSeconds), and prints the state;
                     with -Upgrade (Setup run over the installed app) it first puts a file of its own in
-                    the install folder and then requires it gone: the old version was uninstalled first
+                    the install folder and then requires it gone: the old version was uninstalled first.
+                    It prints "MINIDJ-E2E-STARTED <ms since 1970> <file>" as it starts Setup (Uninstall
+                    does the same for the uninstaller), for the spec that times the music coming back
+                    while MiniDJ runs
   CheckDefaults     the managed legs, right after Setup: switches the cable on and requires the default
                     playback device (and in preinstalled the recording one) to be the one from before
                     Setup, then switches it off. It also shows that this check can fail here: a cable
@@ -214,9 +217,16 @@ function Wait-Until([scriptblock] $Done, [int] $Seconds, [string] $What) {
     return $true
 }
 
+# The moment a program of the install is started, for the spec that times the music coming back from it
+# (milliseconds since 1970, as JavaScript's Date.now()).
+function Write-Started([string] $File) {
+    Write-Host "MINIDJ-E2E-STARTED $([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) $File"
+}
+
 # Runs a program and waits for it within the time limit; returns its exit code ($null on timeout).
 function Invoke-Waited([string] $File, [string[]] $Arguments) {
     Write-Host "> $File $($Arguments -join ' ')"
+    Write-Started $File
     $t0 = Get-Date
     $p = if ($Arguments.Count -gt 0) { Start-Process -FilePath $File -ArgumentList $Arguments -PassThru } else { Start-Process -FilePath $File -PassThru }
     # Without a handle taken now, a process started this way may report no exit code.
@@ -381,6 +391,7 @@ try {
             $earlier = @(Get-Process -Name $copyNames -ErrorAction SilentlyContinue | ForEach-Object Id)
             if ($earlier) { Write-Host "  already running before the uninstall, and not counted: $($earlier -join ', ')" }
             Write-Host "> $file $($uninstallArgs -join ' ')"
+            Write-Started $file
             $t0 = Get-Date
             $launcher = Start-Process -FilePath $file -ArgumentList $uninstallArgs -PassThru
             $null = $launcher.Handle
