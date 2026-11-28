@@ -44,9 +44,10 @@ const MAX_LOGGED = 50;
  * Sends the chosen apps' sound through the virtual cable into MiniDJ while MiniDJ can process it,
  * and gives it back to the speakers whenever it cannot. Holding means: the cable is on, and the
  * chosen apps are routed to it once MiniDJ hears the cable. It lets go (clears the routes, then
- * switches the cable off) when the engine stops flowing, the input goes missing, routing is
- * switched off, no guard is watching, the cable is found switched off by someone else (see
- * `recheckCable()`), or `stop()` is called. All decisions happen in `tick()`; `onEngine()` only records.
+ * switches the cable off) when the engine stops flowing, Windows stops letting MiniDJ record (the
+ * microphone is blocked), the input goes missing, routing is switched off, no guard is watching, the
+ * cable is found switched off by someone else (see `recheckCable()`), or `stop()` is called. All
+ * decisions happen in `tick()`; `onEngine()` only records.
  * Neither throws: helper failures are logged once per distinct message. A helper call that fails
  * while the cable may be on leaves the manager switching it off on every tick until that succeeds.
  * Emits 'state' with each new RoutingState.
@@ -230,6 +231,13 @@ export class RoutingManager extends EventEmitter {
     if (this.problem === 'no-guard') this.problem = null;
     if (this.holding) {
       if (this.engineLost || (!this.flowing && now - this.flowSince >= RELEASE_AFTER_MS)) return this.letGo('engine');
+      // Windows may go on delivering silence once it stops letting MiniDJ record, and silence alone
+      // is a paused app: only asking tells. Taking hold again then waits for the answer to change.
+      if (this.micAccess() === 'denied') {
+        await this.letGo('retry');
+        this.problem = 'mic-blocked';
+        return;
+      }
       if (this.recheck) {
         this.noteCable(await this.ctl.cableStatus());
         this.recheck = false;

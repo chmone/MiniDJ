@@ -248,3 +248,42 @@ test('the wiring starts routing only once the guard has been launched', async ()
   launched();
   await vi.waitFor(() => expect(f.calls).toEqual(['on', 'full']));
 });
+
+// The microphone blocked while holding: Windows may go on delivering silence, which alone reads as a paused app.
+
+test('a microphone blocked while holding lets go (route cleared, then cable off), stays off while denied, and takes hold once allowed', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; let access: Access = 'granted';
+  const { m, at } = makeWith(f, { mic: () => access }); await m.start(); await at(0, eng(true));
+  expect(f.calls).toContain('set 10'); expect(m.state.holding).toBe(true);
+  f.calls.length = 0; access = 'denied'; await at(500, eng(true));
+  expect(f.calls).toEqual(['clear 10', 'off']); expect(m.state).toMatchObject({ cable: 'off', holding: false, apps: [], problem: 'mic-blocked' });
+  for (let t = 1000; t <= 100000; t += 500) await at(t, eng(true));
+  expect(f.calls).not.toContain('on'); expect(f.cable).toBe('off'); expect(m.state).toMatchObject({ holding: false, problem: 'mic-blocked' });
+  access = 'granted'; await at(100500, eng(true));
+  expect(f.cable).toBe('on'); expect(m.state).toMatchObject({ holding: true, problem: null });
+});
+
+test('a cable that fails to switch off after a microphone block is tried again on the next tick, and the block stays named', async () => {
+  class Stubborn extends Fake { failOff = 1; override async cableOff() { if (this.failOff-- > 0) { this.calls.push('off'); throw new Error('off failed'); } return super.cableOff(); } }
+  const f = new Stubborn(); f.sessionsNow = [spotify()]; let access: Access = 'granted';
+  const { m, at } = makeWith(f, { mic: () => access }); await m.start(); await at(0, eng(true));
+  f.calls.length = 0; access = 'denied'; await at(500, eng(true));
+  expect(f.calls).toEqual(['clear 10', 'off']); expect(f.cable).toBe('on'); expect(m.state).toMatchObject({ cable: 'on', holding: false, problem: 'mic-blocked' });
+  await at(1000, eng(true));
+  expect(f.calls).toEqual(['clear 10', 'off', 'off']); expect(f.cable).toBe('off'); expect(m.state).toMatchObject({ cable: 'off', holding: false, problem: 'mic-blocked' });
+});
+
+test('a long silence with microphone access granted throughout never lets go', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; const { m, at } = makeWith(f, { mic: () => 'granted' }); await m.start(); await at(0, eng(true));
+  for (let t = 500; t <= 120000; t += 500) await at(t, eng(true, 'silent'));
+  expect(f.calls).toEqual(['on', 'full', 'set 10']); expect(m.state).toMatchObject({ cable: 'on', holding: true, apps: ['Spotify.exe'], problem: null });
+});
+
+test('an unknown microphone answer while holding does not let go, whether the input is ok or silent', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; let access: Access = 'granted';
+  const { m, at } = makeWith(f, { mic: () => access }); await m.start(); await at(0, eng(true));
+  access = 'unknown';
+  for (let t = 500; t <= 30000; t += 500) await at(t, eng(true));
+  for (let t = 30500; t <= 60000; t += 500) await at(t, eng(true, 'silent'));
+  expect(f.calls).toEqual(['on', 'full', 'set 10']); expect(m.state).toMatchObject({ cable: 'on', holding: true, apps: ['Spotify.exe'], problem: null });
+});
