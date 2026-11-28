@@ -81,7 +81,7 @@ The badge at the top of the HUD shows the keypad:
 Spotify should never be silent because MiniDJ is closed or has crashed. If it is, try these in order:
 
 1. Start MiniDJ. It takes Spotify back.
-2. Or open the Start menu and run **Restore normal sound (MiniDJ)**. It switches the cable off and a box says "Normal sound restored." A MiniDJ that is running may not take Spotify back by itself; to carry on, quit MiniDJ and start it again.
+2. Or open the Start menu and run **Restore normal sound (MiniDJ)**. It switches the cable off and a box says "Normal sound restored." If MiniDJ is running, the HUD then says `NO INPUT`, and about 35 seconds later MiniDJ switches the cable on again and takes Spotify back, after a short silence. If you do not want that, quit MiniDJ.
 3. Or open Windows sound settings, make sure your speakers are on, and in the volume mixer set Spotify's output to Default.
 4. Or uninstall MiniDJ (below).
 

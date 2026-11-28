@@ -68,7 +68,7 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 - [ ] **17. If you can: freeze MiniDJ.** Open Resource Monitor (search for it in the Start menu), find the MiniDJ.exe entries on the CPU tab, right-click each and choose Suspend Process. Within about five seconds Spotify should play through your speakers. Then Resume Process on each (or end MiniDJ and start it again). This checks that a frozen MiniDJ, not only a closed one, gives the sound back.
   Note: ____________________
 
-- [ ] **18. The "Restore normal sound" shortcut.** With MiniDJ running and Spotify playing through it, open the Start menu and run **Restore normal sound (MiniDJ)**. A box that says "Normal sound restored." appears in front, and Spotify plays through your speakers. Then watch for a minute: does MiniDJ take Spotify back by itself, and what does the HUD say? If it does not, quit MiniDJ and start it again.
+- [ ] **18. The "Restore normal sound" shortcut.** With MiniDJ running and Spotify playing through it, open the Start menu and run **Restore normal sound (MiniDJ)**. A box that says "Normal sound restored." appears in front, and Spotify plays through your speakers. Then watch for a minute: does MiniDJ take Spotify back by itself, and what does the HUD say? (It should say `NO INPUT`, and MiniDJ should take Spotify back about 35 seconds later, after a short silence.) If it does not, quit MiniDJ and start it again.
   Note: ____________________
 
 - [ ] **19. Sleep and wake.** With MiniDJ running and Spotify playing, put the PC to sleep and wake it. Spotify plays, either directly or through MiniDJ, and it comes back through MiniDJ within a few seconds with the HUD saying `PLAYING`.
