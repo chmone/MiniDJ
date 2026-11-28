@@ -4,6 +4,8 @@
 ; VB-CABLE driver (a VB-Audio product, donationware: www.vb-cable.com) if the PC has none, registers the
 ; sign-in check, and leaves the user's default playback and recording devices as it found them.
 ; customUnInstall runs at the start of the uninstall, before the files are removed.
+; customCheckAppRunning runs, in Setup and in the uninstaller, before anything of a running MiniDJ is
+; ended: it gives the music back to the speakers first (see below).
 ;
 ; Nothing here fails the install: each helper command's exit code is read, a failure is noted with
 ; DetailPrint (the installer's log, where the build offers one), and the install carries on.
@@ -90,6 +92,68 @@
   ${Else}
     FileClose $miniDJFile
   ${EndIf}
+!macroend
+
+; ---------------------------------------------------------------------------------------------------
+; A MiniDJ that is running, in Setup (run over the installed app) and in the uninstaller
+; ---------------------------------------------------------------------------------------------------
+
+; electron-builder includes these only when no customCheckAppRunning is defined; the one below ends
+; with electron-builder's own check, which needs them.
+!include "getProcessInfo.nsh"
+Var pid
+
+; electron-builder's own check (_CHECK_APP_RUNNING) ends every process in $INSTDIR at the same moment:
+; MiniDJ, its guard and its keyboard helper together. None of MiniDJ's shutdown steps would run, and
+; with the guard gone too, the cable would stay on and Spotify silent. So, first:
+;   1. When MiniDJ manages the cable (its own cable, a yes on record, or the marker the installed
+;      version left), the installed helper switches it off: Spotify plays on the speakers again at
+;      once, whichever version of MiniDJ is running and whether or not it answers. (Without a yes,
+;      as everywhere here, no cable command is run.)
+;   2. A running MiniDJ is asked to quit cleanly: a second launch with --quit, which the running copy
+;      hears and answers with its shutdown steps (routes cleared, the cable off, the guard told to
+;      stand down), then exits. This waits for MiniDJ to be gone, for 10 s at most. (A MiniDJ that
+;      does not know --quit, or does not answer, is ended by step 3.)
+;   3. electron-builder's own check ends whatever is left.
+; Nothing here waits for ever on MiniDJ.
+!macro customCheckAppRunning
+  Var /GLOBAL miniDJQuitExit         ; exit code of "audio cable off"
+  Var /GLOBAL miniDJQuitRunning      ; 0 while a MiniDJ.exe is found (nsProcess)
+  Var /GLOBAL miniDJQuitTries
+  Var /GLOBAL miniDJQuitInstalledBy
+  Var /GLOBAL miniDJQuitManage
+
+  ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    ; 1.
+    ReadRegDWORD $miniDJQuitInstalledBy HKCU "${MINIDJ_RECORD_KEY}" "CableInstalledByMiniDJ"
+    ReadRegDWORD $miniDJQuitManage HKCU "${MINIDJ_RECORD_KEY}" "ManageCable"
+    ${If} $miniDJQuitInstalledBy == 1
+    ${OrIf} $miniDJQuitManage == 1
+    ${OrIf} ${FileExists} "${MINIDJ_CABLE_DIR}\managed-by-minidj"
+      ; Whether or not MiniDJ is found running: off is right whenever MiniDJ is about to stop.
+      !insertmacro MiniDJ_Helper $miniDJQuitExit "audio cable off"
+    ${EndIf}
+    ; 2.
+    ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $miniDJQuitRunning
+    ${If} $miniDJQuitRunning == 0
+      DetailPrint "MiniDJ: asking the running MiniDJ to quit"
+      ClearErrors
+      Exec `"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --quit`
+      StrCpy $miniDJQuitTries 0
+      ${Do}
+        Sleep 250
+        ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $miniDJQuitRunning
+        ${If} $miniDJQuitRunning != 0
+          ${ExitDo}
+        ${EndIf}
+        IntOp $miniDJQuitTries $miniDJQuitTries + 1
+      ${LoopUntil} $miniDJQuitTries >= 40
+      DetailPrint "MiniDJ: after the request to quit, MiniDJ is $\"$miniDJQuitRunning$\" (0: still running)"
+    ${EndIf}
+  ${EndIf}
+  ; 3.
+  !insertmacro IS_POWERSHELL_AVAILABLE
+  !insertmacro _CHECK_APP_RUNNING
 !macroend
 
 ; ---------------------------------------------------------------------------------------------------

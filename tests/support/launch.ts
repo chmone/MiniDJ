@@ -166,6 +166,8 @@ export type LaunchOptions = {
   executablePath?: string;
   /** The folder the app's data folder is made in (it must exist); the system's temporary folder by default. */
   dataParent?: string;
+  /** More command-line arguments for the app (such as `--quit`). */
+  args?: string[];
 };
 
 /**
@@ -179,7 +181,7 @@ export async function launchApp(opts?: LaunchOptions & { expectExit?: false }): 
 export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } = {}): Promise<AppHandle | { exitCode: number }> {
   // The built app is run by Electron from the source tree; an installed one is run as it is.
   const command = opts.executablePath ?? electronPath;
-  const args = opts.executablePath ? [] : ['.', '--no-sandbox'];
+  const args = [...(opts.executablePath ? [] : ['.', '--no-sandbox']), ...(opts.args ?? [])];
   const cwd = opts.executablePath ? dirname(opts.executablePath) : root;
   const defaults: Record<string, string> = opts.executablePath
     ? { MINIDJ_TEST: '1', MINIDJ_REAL_DEVICES: '1' }

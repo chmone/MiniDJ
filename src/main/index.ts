@@ -18,6 +18,7 @@ import { KeyService } from './keys/keyService';
 import { captureConsole, LogFile } from './logFile';
 import { allowPermissionCheck, allowPermissionRequest } from './permissions';
 import { QuitState } from './quitState';
+import { asksToQuit } from './secondLaunch';
 import { attachRouting, giveBackForQuit, RoutingManager, type MicAccess } from './routing';
 import { SettingsStore } from './settingsStore';
 import { ShutdownSteps } from './shutdown';
@@ -102,12 +103,21 @@ const userDataForTest = testUserData(process.env);
 if (userDataForTest) app.setPath('userData', userDataForTest);
 
 // One copy only, decided before anything is read or created. A second copy exits at once and
-// leaves the settings alone; the first one hears of it and shows its HUD.
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) app.exit(0);
+// leaves the settings alone; the first one hears of it and shows its HUD, or, when the second was
+// started with --quit (MiniDJ Setup and its uninstaller do that before they end anything), quits
+// cleanly. A copy started with --quit while none runs ends at once and does nothing at all.
+const quitAsked = asksToQuit(process.argv);
+const gotLock = app.requestSingleInstanceLock({ quit: quitAsked });
+if (!gotLock || quitAsked) app.exit(0);
 
 let showHud = (): void => {};
-app.on('second-instance', () => showHud());
+/** A quit asked for by a second launch, kept until the app can run its shutdown steps. */
+let quitAskedEarly = false;
+let quitAsSecondLaunchAsks = (): void => { quitAskedEarly = true; };
+app.on('second-instance', (_e, argv, _cwd, data) => {
+  if (asksToQuit(argv, data)) quitAsSecondLaunchAsks();
+  else showHud();
+});
 
 /**
  * Resolves once a test driver may watch the app start. With MINIDJ_TEST_HOLD=1 (test mode only) the
@@ -250,6 +260,12 @@ function start(): void {
       });
     };
     bus.on('command', (c: AppCommand) => { if (c.cmd === 'quit') quitAfterSteps(); });
+    // A second launch with --quit (MiniDJ Setup or its uninstaller): the shutdown steps, as for any quit.
+    quitAsSecondLaunchAsks = () => {
+      log.write('info', 'A second launch asked MiniDJ to quit (--quit)');
+      quitAfterSteps();
+    };
+    if (quitAskedEarly) quitAsSecondLaunchAsks();
     // A quit from anywhere else (a signal, the last window, app.quit()) is held once for the steps.
     app.on('before-quit', (e) => {
       if (stepsDone) return;
@@ -266,4 +282,4 @@ function start(): void {
   });
 }
 
-if (gotLock) start();
+if (gotLock && !quitAsked) start();
