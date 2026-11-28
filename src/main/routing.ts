@@ -9,7 +9,10 @@ export type { RoutingProblem, RoutingState } from '../shared/state';
 export const ROUTE_POLL_MS = 2000;
 /** The engine not flowing for this long lets go of the cable. */
 export const RELEASE_AFTER_MS = 3000;
-/** The input missing for this long while holding lets go of the cable. */
+/**
+ * The input not heard for this long while holding (missing, or still starting: an app whose route
+ * Windows remembers is on the cable as soon as it is on, heard or not) lets go of the cable.
+ */
 export const INPUT_MISSING_AFTER_MS = 5000;
 /** After letting go for the engine, it flowing again for this long takes hold again. */
 export const RETAKE_AFTER_MS = 1000;
@@ -82,7 +85,9 @@ export class RoutingManager extends EventEmitter {
   private engineLost = false;
   private flowSince: number;
   private input: InputStatus = 'starting';
-  private inputSince: number;
+  /** Whether the engine hears the input (`ok` or `silent`), and since when that has been so. */
+  private heard = false;
+  private heardSince: number;
   private holdSince = 0;
   private lastPoll = -Infinity;
   /** When the default devices were last checked while holding. */
@@ -104,7 +109,7 @@ export class RoutingManager extends EventEmitter {
     this.micAccess = o.micAccess ?? (() => 'granted');
     this.log = o.log ?? ((m) => console.warn(m));
     this.flowSince = this.now();
-    this.inputSince = this.now();
+    this.heardSince = this.now();
   }
 
   get state(): RoutingState {
@@ -166,10 +171,11 @@ export class RoutingManager extends EventEmitter {
       this.flowing = flowing;
       this.flowSince = now;
     }
-    const input: InputStatus = s?.input?.status ?? 'starting';
-    if (input !== this.input) {
-      this.input = input;
-      this.inputSince = now;
+    this.input = s?.input?.status ?? 'starting';
+    const heard = this.input === 'ok' || this.input === 'silent';
+    if (heard !== this.heard) {
+      this.heard = heard;
+      this.heardSince = now;
     }
   }
 
@@ -253,14 +259,14 @@ export class RoutingManager extends EventEmitter {
           return;
         }
       }
-      if (this.input === 'missing' && now - Math.max(this.inputSince, this.holdSince) >= INPUT_MISSING_AFTER_MS) return this.letGo('retry');
+      // Missing and starting count alike: either way nothing is heard. Silence is heard (a paused app).
+      if (!this.heard && now - Math.max(this.heardSince, this.holdSince) >= INPUT_MISSING_AFTER_MS) return this.letGo('retry');
       if (now - this.lastDefaults >= ROUTE_POLL_MS) {
         this.lastDefaults = now;
         if (!(await this.defaultsWhileHolding())) return;
       }
       // Music is moved only onto a cable that MiniDJ can hear.
-      const hears = this.input === 'ok' || this.input === 'silent';
-      if (hears && now - this.lastPoll >= ROUTE_POLL_MS) await this.poll(now);
+      if (this.heard && now - this.lastPoll >= ROUTE_POLL_MS) await this.poll(now);
       return;
     }
     if (this.needOff) {

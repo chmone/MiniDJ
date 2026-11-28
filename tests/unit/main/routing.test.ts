@@ -349,6 +349,38 @@ test('the only other playback device going away while holding lets go with no-sp
   expect(f.cable).toBe('on'); expect(m.state).toMatchObject({ holding: true, problem: null });
 });
 
+// The final review, I1: an input that never starts while the cable is held. Windows puts an app whose
+// route it remembers on the cable as soon as the cable is on, before MiniDJ hears anything.
+
+test('an input stuck starting while holding lets go after five seconds, and clears a route Windows remembered', async () => {
+  const f = new Fake(); f.sessionsNow = [{ ...spotify(), deviceId: 'cable', device: 'CABLE Input' }];
+  const { m, at } = make(f); await m.start();
+  for (let t = 0; t <= 4500; t += 500) await at(t, eng(true, 'starting'));
+  expect(m.state.holding).toBe(true); expect(f.calls).toEqual(['on', 'full']);
+  await at(5000, eng(true, 'starting'));
+  expect(f.calls).toEqual(['on', 'full', 'clear 10', 'off']); expect(m.state).toMatchObject({ cable: 'off', holding: false, apps: [] });
+  // Tried again every thirty seconds, as for a missing input.
+  await at(34900, eng(true, 'starting')); expect(f.cable).toBe('off');
+  await at(35100, eng(true, 'starting')); expect(f.cable).toBe('on');
+});
+
+test('starting and missing in turn count together towards the five seconds', async () => {
+  const f = new Fake(); const { m, at } = make(f); await m.start();
+  await at(0, eng(true, 'starting')); await at(2000, eng(true, 'missing')); await at(2500, eng(true, 'starting')); await at(4500, eng(true, 'missing'));
+  expect(m.state.holding).toBe(true);
+  await at(5000, eng(true, 'starting'));
+  expect(f.cable).toBe('off'); expect(m.state.holding).toBe(false);
+});
+
+test('an input heard in between starts the five seconds again', async () => {
+  const f = new Fake(); const { m, at } = make(f); await m.start();
+  await at(0, eng(true, 'starting')); await at(4000, eng(true, 'ok'));
+  // Not heard again from 4500: the five seconds end at 9500.
+  for (let t = 4500; t <= 9000; t += 500) await at(t, eng(true, 'starting'));
+  expect(m.state.holding).toBe(true);
+  await at(9500, eng(true, 'starting')); expect(m.state.holding).toBe(false);
+});
+
 test('a device that goes away while the cable is being switched on leaves the cable off, with no-speakers', async () => {
   class Vanishing extends Fake { override async cableOn() { const s = await super.cableOn(); this.fallback = null; return s; } }
   const f = new Vanishing(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start();

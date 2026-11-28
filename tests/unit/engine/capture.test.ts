@@ -108,3 +108,61 @@ test('a fresh core makes the input start over', async () => {
   c.update(core(true), 0);
   expect(c.status(0)).toBe('ok');
 });
+
+// The final review, I1: a capture that stops delivering frames. The core's `running` is its reader
+// playing: it falls back to filling when the ring runs dry, that is when no frames arrive. Silence
+// that arrives as frames (VB-CABLE delivers it while nothing plays) keeps it running.
+
+const coreState = (running: boolean, levelDb = -20) => ({ attached: true, running, fillMs: running ? 80 : 0, underruns: 0, levelDb });
+
+/** An input that has opened and flows, with its device opened once. */
+async function flowing() {
+  const worker = { terminate() {}, postMessage() {} };
+  const r = capture(() => worker as unknown as Worker);
+  r.c.start();
+  await vi.advanceTimersByTimeAsync(10);
+  r.c.update(coreState(false), 0);
+  r.c.update(coreState(true), 0);
+  expect(r.c.status(0)).toBe('ok');
+  return r;
+}
+
+test('an input whose frames stop arriving for three seconds is reported missing and opened again', async () => {
+  const { c, tracks } = await flowing();
+  for (let t = 100; t <= 2900; t += 100) c.update(coreState(false, -200), t);
+  expect(c.status(2900)).not.toBe('missing'); expect(tracks).toHaveLength(1); expect(tracks[0]!.stopped).toBe(false);
+  c.update(coreState(false, -200), 3100);
+  expect(c.status(3100)).toBe('missing'); expect(tracks[0]!.stopped).toBe(true);
+  await vi.advanceTimersByTimeAsync(10);
+  expect(tracks).toHaveLength(2); expect(tracks[1]!.stopped).toBe(false);
+  // Still missing until the device opened again delivers frames.
+  expect(c.status(3200)).toBe('missing');
+  c.update(coreState(false), 3300); expect(c.status(3300)).toBe('missing');
+  c.update(coreState(true), 3400); expect(c.status(3400)).toBe('ok');
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('opening it again'));
+});
+
+test('frames that arrive now and then keep the input open', async () => {
+  const { c, tracks } = await flowing();
+  for (let t = 100; t <= 20000; t += 100) c.update(coreState(t % 2000 === 0, -20), t);
+  expect(c.status(20000)).toBe('ok'); expect(tracks).toHaveLength(1); expect(tracks[0]!.stopped).toBe(false);
+});
+
+test('a paused app, whose silence still arrives as frames, reads silent and is never opened again', async () => {
+  const { c, tracks } = await flowing();
+  for (let t = 100; t <= 60000; t += 100) c.update(coreState(true, -200), t);
+  expect(c.status(60000)).toBe('silent'); expect(tracks).toHaveLength(1); expect(tracks[0]!.stopped).toBe(false);
+});
+
+test('an input opened again after it stalled is opened once more if its frames still do not come', async () => {
+  const { c, tracks } = await flowing();
+  for (let t = 100; t <= 3100; t += 100) c.update(coreState(false, -200), t);
+  await vi.advanceTimersByTimeAsync(10);
+  expect(tracks).toHaveLength(2);
+  for (let t = 3200; t <= 6100; t += 100) c.update(coreState(false, -200), t);
+  expect(c.status(6100)).toBe('missing'); expect(tracks).toHaveLength(2);
+  c.update(coreState(false, -200), 6300);
+  await vi.advanceTimersByTimeAsync(10);
+  expect(tracks).toHaveLength(3); expect(tracks[1]!.stopped).toBe(true); expect(c.status(6400)).toBe('missing');
+  expect(warn.mock.calls.filter((a: unknown[]) => String(a[0]).includes('opening it again'))).toHaveLength(1);
+});

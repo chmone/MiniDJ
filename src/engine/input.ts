@@ -24,6 +24,12 @@ declare class MediaStreamTrackProcessor {
 /** Below this input level for SILENT_AFTER_MS the input counts as silent. */
 const SILENT_DB = -70;
 const SILENT_AFTER_MS = 3000;
+/**
+ * An open input that has delivered no frames for this long is closed and opened again. The core's
+ * reader stops running (it goes back to filling) when its ring runs dry, that is when no frames are
+ * arriving. A capture that delivers silence (VB-CABLE does while nothing plays) keeps it running.
+ */
+const STALLED_AFTER_MS = 3000;
 /** While no device is open, the device list is checked at least this often. */
 const RETRY_MS = 5000;
 
@@ -49,7 +55,9 @@ export interface InputCaptureOptions {
 /**
  * Keeps the first input device matching a label open and streams it into a ring for the core.
  * Opens on start and whenever the device list changes (checked on `devicechange` and every
- * RETRY_MS), closes when the track ends or the device leaves the list.
+ * RETRY_MS), closes when the track ends or the device leaves the list. An input whose frames stop
+ * arriving for STALLED_AFTER_MS is closed and opened again, and is missing until frames arrive; one
+ * opened again that still delivers none for as long is opened once more.
  */
 export class InputCapture {
   private readonly o: InputCaptureOptions;
@@ -67,6 +75,12 @@ export class InputCapture {
   private sawIdle = false;
   private flowing = false;
   private quietSince: number | null = null;
+  /** Since when no frames have arrived (the core's reader is not running) on an input that was flowing. */
+  private dryAt: number | null = null;
+  /** The input stopped delivering frames and was opened again: missing until its frames arrive. */
+  private stalled = false;
+  /** When the core first reported on the input opened again after a stall. */
+  private reopenedAt: number | null = null;
 
   constructor(o: InputCaptureOptions) {
     this.o = o;
@@ -82,6 +96,7 @@ export class InputCapture {
 
   setMatch(match: string): void {
     this.match = match;
+    this.stalled = false;
     this.reconcile();
   }
 
@@ -118,6 +133,8 @@ export class InputCapture {
     this.sawIdle = sawIdle;
     this.flowing = false;
     this.quietSince = null;
+    this.dryAt = null;
+    this.reopenedAt = null;
   }
 
   /** Feeds the core's latest input state. */
@@ -128,16 +145,40 @@ export class InputCapture {
       // frames count as flowing only once the new reader has been seen idle first.
       if (!core.running) this.sawIdle = true;
       else if (this.sawIdle) this.flowing = true;
-      if (!this.flowing) return;
+      if (!this.flowing) {
+        if (this.stalled) {
+          this.reopenedAt ??= now;
+          if (now - this.reopenedAt >= STALLED_AFTER_MS) this.reopenStalled();
+        }
+        return;
+      }
+      this.stalled = false;
+    }
+    if (core.running) {
+      this.dryAt = null;
+    } else {
+      this.dryAt ??= now;
+      if (now - this.dryAt >= STALLED_AFTER_MS) {
+        this.reopenStalled();
+        return;
+      }
     }
     if (core.levelDb < SILENT_DB) this.quietSince ??= now;
     else this.quietSince = null;
   }
 
   status(now: number): InputStatus {
-    if (!this.current) return this.searching ? 'starting' : 'missing';
-    if (!this.flowing) return 'starting';
+    if (!this.current) return this.searching && !this.stalled ? 'starting' : 'missing';
+    if (!this.flowing) return this.stalled ? 'missing' : 'starting';
     return this.quietSince !== null && now - this.quietSince >= SILENT_AFTER_MS ? 'silent' : 'ok';
+  }
+
+  /** The open input delivers no frames: closes it, and opens it again if it is still listed. */
+  private reopenStalled(): void {
+    if (!this.stalled) console.warn(`input: "${this.current?.label ?? ''}" has delivered no sound for ${STALLED_AFTER_MS / 1000} s; opening it again`);
+    this.stalled = true;
+    this.close();
+    this.reconcile();
   }
 
   private reconcile(): void {
@@ -175,6 +216,8 @@ export class InputCapture {
       // Keep the open device while it is still listed and still matches.
       if (devices.some((d) => d.kind === 'audioinput' && d.deviceId === cur.deviceId && matches(d.label, this.match))) return;
       this.close();
+      // A device that has left is not one that stalled.
+      this.stalled = false;
     }
     const id = pickInput(devices, this.match);
     if (id !== null) {
