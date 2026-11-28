@@ -87,12 +87,31 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 - [ ] **22. An hour of music.** Leave Spotify playing through MiniDJ for an hour, some of it with a game running. Listen for clicks, crackle, short dropouts or the sound going away. The HUD should stay on `PLAYING` throughout. Note any time it was not, and what you were doing.
   Note: ____________________
 
-## Uninstalling
+## While MiniDJ plays
 
-- [ ] **23. Uninstall.** Open Windows Settings, Apps, and uninstall MiniDJ. Messages appear in front. If MiniDJ installed VB-CABLE, you are asked whether to remove it as well (the default is No). If VB-CABLE was already there and you let MiniDJ use it, a message tells you it stays installed and is switched off, and how to switch it on again. Afterwards your default speakers and microphone are still as before (unless VB-CABLE was one of them, as in item 2), and Spotify plays normally.
+- [ ] **23. Unplug your only speakers or headset (if you can).** This is for a PC whose only sound device is a headset or USB speakers (no other speakers switched on). While Spotify plays through MiniDJ, unplug the headset, or the speakers' USB cable. Within a few seconds the HUD should say `NO SPEAKERS`. Plug it back in: there must be no howl, echo or loud noise, and Spotify plays on it again (press play if Spotify paused). Within about half a minute MiniDJ takes Spotify back, and the HUD says `PLAYING`. (If your PC has other sound devices too, the music should simply move to one of them.)
+  What the HUD said: ____________
   Note: ____________________
 
-- [ ] **24. Uninstall after an existing cable (if you did item 2).** Do the same uninstall for a PC that had VB-CABLE before MiniDJ. Spotify plays normally, and the message about how to switch VB-CABLE back on is clear.
+- [ ] **24. Windows' main microphone switch.** As in item 16, but switch off **Microphone access**, the main switch at the top of the same page (Privacy & security, Microphone), instead of the one for desktop apps. Spotify should play through your speakers again within a few seconds, and the HUD should say `MIC BLOCKED`. Switch it back on: MiniDJ should take the music back within a few seconds, and the HUD should say `PLAYING`. A real PC may differ from what is expected here, so watch and write down what happens.
+  What the HUD said: ____________  Seconds of silence: ______ s
+  Note: ____________________
+
+- [ ] **25. A menu held open.** While Spotify plays through MiniDJ, right-click the tray icon and leave its menu open for ten seconds without choosing anything. Then do the same with the HUD's right-click menu. The music should keep playing all the time, through MiniDJ or straight from your speakers, and never go silent for more than a few seconds. Close each menu with Esc: within a minute at most the HUD says `PLAYING`. Write down whether the sound changed while a menu was open.
+  Note: ____________________
+
+- [ ] **26. Spotify's own output device (if your Spotify lets you choose one).** In Spotify's own settings, choose your speakers by name as its output device, instead of the default. Play something. Spotify should keep playing through your speakers, never silent, and within about ten seconds the HUD should say `CHECK OUTPUT`. Then set Spotify's output device back to the default, and restart Spotify if it does not move: within a few seconds it plays through MiniDJ again, and the HUD says `PLAYING`.
+  Note: ____________________
+
+- [ ] **27. Install over a running MiniDJ (with a newer preview, or with the same installer again).** While Spotify plays through MiniDJ, run Setup (after Windows' "Windows protected your PC", choose More info, then Run anyway). Within a few seconds Spotify plays through your speakers: Setup asks MiniDJ to quit first. When Setup ends, MiniDJ starts again, takes Spotify back, and the HUD says `PLAYING`. If Setup says that MiniDJ is still running and offers to close it, write that down. How long was Spotify silent after you chose Run anyway? ______ s
+  Note: ____________________
+
+## Uninstalling
+
+- [ ] **28. Uninstall.** Open Windows Settings, Apps, and uninstall MiniDJ. Messages appear in front. If MiniDJ installed VB-CABLE, you are asked whether to remove it as well (the default is No). If VB-CABLE was already there and you let MiniDJ use it, a message tells you it stays installed and is switched off, and how to switch it on again. Afterwards your default speakers and microphone are still as before (unless VB-CABLE was one of them, as in item 2), and Spotify plays normally.
+  Note: ____________________
+
+- [ ] **29. Uninstall after an existing cable (if you did item 2).** Do the same uninstall for a PC that had VB-CABLE before MiniDJ. Spotify plays normally, and the message about how to switch VB-CABLE back on is clear.
   Note: ____________________
 
 ## Please report what differs
