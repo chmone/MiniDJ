@@ -55,6 +55,8 @@ export class Bus extends EventEmitter {
   private routing: RoutingState = initialRouting();
   /** What the key service last heard from its source; until it speaks, keys are taken as available with Num Lock off. */
   private keys: KeypadSource = { numLockOff: true, available: true };
+  /** The engine has stopped again and again (see `setEngineStopped`). */
+  private engineStopped = false;
 
   constructor(private readonly settings: SettingsStore) {
     super();
@@ -123,6 +125,7 @@ export class Bus extends EventEmitter {
     const { numLockOff, available } = this.keys;
     return {
       engine: this.engineState,
+      ...(this.engineStopped ? { engineStopped: true as const } : {}),
       mode: 'music',
       keypad: { switchOn: s.keypadSwitchOn, numLockOff, armed: s.keypadSwitchOn && numLockOff, available },
       hud: { view: s.hud.view, opacity: s.hud.opacity },
@@ -135,6 +138,13 @@ export class Bus extends EventEmitter {
   setRouting(r: RoutingState): void {
     if (isDeepStrictEqual(r, this.routing)) return;
     this.routing = structuredClone(r);
+    this.emit('app', this.appState);
+  }
+
+  /** Whether the engine has stopped again and again, so that MiniDJ should be restarted; emits 'app' when it changed. */
+  setEngineStopped(stopped: boolean): void {
+    if (stopped === this.engineStopped) return;
+    this.engineStopped = stopped;
     this.emit('app', this.appState);
   }
 

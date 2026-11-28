@@ -113,3 +113,13 @@ test('the app\'s before-quit and will-quit mark it as quitting', () => {
     expect(q.quitting).toBe(true); expect(q.seen).toEqual([event]);
   }
 });
+
+// The final review, I5: a dead engine window is replaced, except when the app or the session is ending.
+test('only a signal that cannot be withdrawn means the app is ending: a shutdown request alone does not', () => {
+  const q = new QuitState(() => 0);
+  expect(q.ending).toBe(false);
+  q.note('query-session-end'); expect(q.ending).toBe(false); expect(q.quitting).toBe(true);
+  for (const signal of ['before-quit', 'will-quit', 'session-end'] as const) {
+    const r = new QuitState(() => 0); r.note(signal); expect(r.ending).toBe(true);
+  }
+});

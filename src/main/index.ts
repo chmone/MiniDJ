@@ -19,7 +19,8 @@ import { attachRouting, giveBackForQuit, RoutingManager, type MicAccess } from '
 import { SettingsStore } from './settingsStore';
 import { ShutdownSteps } from './shutdown';
 import { createTray } from './tray';
-import { createEngineWindow } from './windows/engineWindow';
+import { EngineKeeper } from './engineKeeper';
+import { keptEngineWindow } from './windows/engineWindow';
 import { HudWindow } from './windows/hudWindow';
 import { guardWebContents, UiLink } from './windows/uiLink';
 
@@ -150,9 +151,19 @@ function start(): void {
     }
     // The input that carries the music: from the settings, or in tests from MINIDJ_INPUT_MATCH (the fake
     // device, or the cable on the build machine); without a yes from Setup, never the cable by default.
-    const inputMatch = engineInputMatch(testMode ? (process.env.MINIDJ_INPUT_MATCH ?? '') : current.musicInputMatch, cableAllowed);
-    const engine = createEngineWindow({ inputMatch, feel: current.feel, testMode });
-    bus.attachEngine(engine.webContents);
+    const inputMatch = () => engineInputMatch(testMode ? (process.env.MINIDJ_INPUT_MATCH ?? '') : current.musicInputMatch, cableAllowed);
+    // Set once the app has begun to quit (see quitAfterSteps below).
+    let quitting = false;
+    // The engine window, made again after a growing wait whenever its page process dies or the
+    // window is destroyed, other than while the app is ending. Its configuration is the one of the
+    // moment. Routing takes the apps back by its own rules once audio flows again.
+    const keeper = new EngineKeeper({
+      make: () => keptEngineWindow({ inputMatch: inputMatch(), feel: current.feel, testMode }, (wc) => bus.attachEngine(wc)),
+      quitting: () => quitting || quit.ending,
+      setStopped: (stopped) => bus.setEngineStopped(stopped),
+    });
+    bus.on('engine', (s: EngineState | null) => { if (s?.audioFlowing) keeper.flowing(); });
+    keeper.start();
     const link = new UiLink(bus);
     const hud = new HudWindow(bus, link, current, quit);
     showHud = () => { if (!hud.visible) bus.command({ cmd: 'toggleHud' }); };
@@ -191,7 +202,6 @@ function start(): void {
     // closes), and whatever a held key was turning is let go.
     shutdown.add('stop the keys', () => keys.stop());
     if (giveBack) shutdown.add('give the music back to the speakers', giveBack);
-    let quitting = false;
     let stepsDone = false;
     const quitAfterSteps = () => {
       if (quitting) return;

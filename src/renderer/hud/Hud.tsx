@@ -2,7 +2,7 @@ import { useEffect, useRef, type CSSProperties, type PointerEvent, type ReactNod
 import type { UiBridge } from '../../preload/ui';
 import { FILTER_POS_LIMIT, MUSIC_EQ_LIMIT_DB } from '../../shared/music';
 import type { AppState, EngineState } from '../../shared/state';
-import { BADGE_COLOUR, badgeText, formatDb, formatFilter, formatGain, meterFraction, statusText, type StatusText } from './format';
+import { BADGE_COLOUR, badgeText, ENGINE_STOPPED_TEXT, formatDb, formatFilter, formatGain, meterFraction, statusText, type StatusText } from './format';
 
 type View = 'compact' | 'large';
 
@@ -40,7 +40,7 @@ const SOURCE = { labelX: 20, y: 58, gainSize: 15, statusY: 84, meterLeft: 132, m
 const STATUS_COLOUR: Record<StatusText, string> = {
   PLAYING: 'var(--green)', CLUTCH: 'var(--orange)', MUTED: 'var(--red)', 'NO SOUND': 'var(--orange)', 'NO INPUT': 'var(--red)', STARTING: 'var(--muted)',
   'CHECK OUTPUT': 'var(--orange)', 'NO CABLE': 'var(--red)', 'NO SPEAKERS': 'var(--red)', 'MIC BLOCKED': 'var(--red)', 'NO GUARD': 'var(--red)', 'NOT SET UP': 'var(--red)',
-  'HELPER BLOCKED': 'var(--red)',
+  'HELPER BLOCKED': 'var(--red)', [ENGINE_STOPPED_TEXT]: 'var(--red)',
 };
 
 /** The level meter falls by this factor every 100 ms… */
@@ -227,7 +227,8 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
             {music ? formatGain(music.gainDb) : '—'}
           </Text>
           <Text x={SOURCE.labelX} y={SOURCE.statusY} size={12} colour={STATUS_COLOUR[status]} testId="status-text">{status}</Text>
-          <Meter engine={engine} />
+          {/* An engine that stopped has no level to show, and its message needs the whole line. */}
+          {!s?.engineStopped && <Meter engine={engine} />}
           <Text x={SOURCE.labelX} y={SOURCE.sectionY} size={12} colour="var(--muted)" bold>3-BAND EQ</Text>
         </>
       )}

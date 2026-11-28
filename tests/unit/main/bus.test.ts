@@ -122,6 +122,15 @@ test('the app state is built from the settings and the engine state', () => {
   expect(bus.appState.keypad).toEqual({ switchOn: false, numLockOff: true, armed: false, available: true });
 });
 
+test('an engine that stopped is in the app state while it is so, and each change is broadcast once', () => {
+  const { bus, apps } = appBus();
+  expect(bus.appState.engineStopped).toBeUndefined();
+  bus.setEngineStopped(true); bus.setEngineStopped(true);
+  expect(bus.appState.engineStopped).toBe(true); expect(apps).toHaveLength(1); expect(apps[0]!.engineStopped).toBe(true);
+  bus.setEngineStopped(false);
+  expect(bus.appState.engineStopped).toBeUndefined(); expect(apps).toHaveLength(2);
+});
+
 test('settings commands update the store and emit command, settings and app', () => {
   const { store, bus, commands, settings, apps } = appBus();
   bus.command({ cmd: 'toggleKeypadSwitch' });

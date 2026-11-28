@@ -66,6 +66,13 @@ test('a helper that cannot be started is named, apart from a missing one, and ra
   expect(statusText(withProblem(app(engine()), 'helper-missing'))).toBe('PLAYING');
 });
 
+test('an audio engine that stopped and could not be started again is said before anything else', () => {
+  const stopped = (s: AppState): AppState => ({ ...s, engineStopped: true });
+  expect(statusText(stopped(app(null)))).toBe('AUDIO STOPPED · RESTART MINIDJ');
+  expect(statusText(stopped(withProblem(app(engine({ audioFlowing: false })), 'no-guard')))).toBe('AUDIO STOPPED · RESTART MINIDJ');
+  expect(statusText(app(null))).toBe('STARTING');
+});
+
 test('the status says what matters most first', () => {
   expect(statusText(app(null))).toBe('STARTING');
   expect(statusText(app(engine({ audioFlowing: false }, { muted: true }, { status: 'missing' })))).toBe('STARTING');

@@ -67,6 +67,11 @@ export class QuitState {
     return !this.mayPreventClose();
   }
 
+  /** Whether the app or the session is ending for good: any signal but a shutdown request, which may be withdrawn. */
+  get ending(): boolean {
+    return this.signals.some((s) => s.signal !== 'query-session-end');
+  }
+
   mayPreventClose(): boolean {
     return mayPreventClose(this.signals, this.now());
   }

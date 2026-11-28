@@ -23,6 +23,49 @@ test('the input can vanish and return', async () => {
   await h.engineCommand({ cmd: 'test:restoreInput' }); await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 5000 }).toBe('ok'); expect((await h.probe([1000], 0.5)).toneDb[0][0]).toBeGreaterThan(-22);
   await h.close();
 });
+// The final review, I5: an engine window whose page process dies is replaced.
+const ENGINE = 'BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes("/engine/"))';
+/**
+ * Kills the page process of the engine window that is up, once one other than window `notId` (the one
+ * killed last, which reads as crashed only a moment later) has loaded: the window's id, or null when
+ * there is none such yet.
+ */
+const killEngine = (h: Awaited<ReturnType<typeof launchApp>>, notId = -1) => h.main<number | null>(`(() => { const w = ${ENGINE}; if (!w || w.id === ${notId} || w.webContents.isLoading() || w.webContents.isCrashed()) return null; w.webContents.forcefullyCrashRenderer(); return w.id; })()`);
+
+test('an engine whose page process is killed is replaced, and audio flows again', async () => {
+  const h = await launchApp({ fakeCapture: wav });
+  try {
+    await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 10000 }).toBe('ok');
+    const first = await h.main<number>(`${ENGINE}.id`);
+    expect(await killEngine(h)).toBe(first);
+    await expect.poll(async () => (await h.engineState())?.audioFlowing ?? false, { timeout: 5000 }).toBe(false);
+    await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 20000 }).toBe('ok');
+    expect((await h.engineState())!.audioFlowing).toBe(true);
+    expect(await h.main<number>(`${ENGINE}.id`)).not.toBe(first);
+    expect(await h.main<number>('BrowserWindow.getAllWindows().filter((w) => w.webContents.getURL().includes("/engine/")).length')).toBe(1);
+    expect((await h.probe([1000], 0.5)).toneDb[0][0]).toBeGreaterThan(-22);
+  } finally {
+    await h.close();
+  }
+});
+
+test('an engine that dies again and again: the HUD says the audio stopped, and once one runs the message goes', async () => {
+  const h = await launchApp({ fakeCapture: wav }); const hud = await h.windowByPath('/hud/');
+  try {
+    await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 10000 }).toBe('ok');
+    // Three windows in a row, each killed as soon as it has loaded.
+    let last = -1;
+    for (let i = 0; i < 3; i++) await expect.poll(async () => { const id = await killEngine(h, last); if (id !== null) last = id; return id !== null; }, { timeout: 20000 }).toBe(true);
+    await expect(hud.getByTestId('status-text')).toHaveText('AUDIO STOPPED · RESTART MINIDJ', { timeout: 15000 });
+    await hud.screenshot({ path: 'test-results/hud-engine-stopped.png' });
+    // The next one is left to run: once it passes audio, the message goes.
+    await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 30000 }).toBe('ok');
+    await expect(hud.getByTestId('status-text')).toHaveText('PLAYING', { timeout: 10000 });
+  } finally {
+    await h.close();
+  }
+});
+
 test('an engine whose window stops responding is not reported as flowing', async () => {
   const h = await launchApp({ fakeCapture: wav }); await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 10000 }).toBe('ok');
   // Block the engine window's main thread for about five seconds, without waiting for it.

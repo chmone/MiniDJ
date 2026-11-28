@@ -34,6 +34,11 @@ export const initialRouting = (): RoutingState => ({ cable: 'off', holding: fals
 
 export interface AppState {
   engine: EngineState | null;
+  /**
+   * There (true) only while the audio engine has stopped again and again soon after being started
+   * anew (see src/main/engineKeeper.ts): MiniDJ should be restarted. Absent otherwise.
+   */
+  engineStopped?: true;
   mode: 'music';
   keypad: { switchOn: boolean; numLockOff: boolean; armed: boolean; available: boolean };
   hud: { view: 'compact' | 'large'; opacity: number };

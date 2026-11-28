@@ -32,7 +32,11 @@ export function formatFilter(pos: number): string {
   return `${f.mode === 'lp' ? 'LP' : 'HP'} ${formatHz(f.hz)}`;
 }
 
-export type StatusText = 'PLAYING' | 'CLUTCH' | 'MUTED' | 'NO SOUND' | 'NO INPUT' | 'STARTING' | 'CHECK OUTPUT' | 'NO CABLE' | 'NO SPEAKERS' | 'MIC BLOCKED' | 'NO GUARD' | 'NOT SET UP' | 'HELPER BLOCKED';
+export type StatusText = 'PLAYING' | 'CLUTCH' | 'MUTED' | 'NO SOUND' | 'NO INPUT' | 'STARTING' | 'CHECK OUTPUT' | 'NO CABLE' | 'NO SPEAKERS' | 'MIC BLOCKED' | 'NO GUARD' | 'NOT SET UP' | 'HELPER BLOCKED'
+  | typeof ENGINE_STOPPED_TEXT;
+
+/** What the HUD says when the audio engine has stopped and could not be started again (it is still tried). */
+export const ENGINE_STOPPED_TEXT = 'AUDIO STOPPED · RESTART MINIDJ';
 
 /**
  * The routing problems the HUD names. A missing helper is not one: machines without it simply do not
@@ -42,8 +46,12 @@ const ROUTING_TEXT: Partial<Record<NonNullable<AppState['routing']['problem']>, 
   'not-following': 'CHECK OUTPUT', 'no-cable': 'NO CABLE', 'no-speakers': 'NO SPEAKERS', 'mic-blocked': 'MIC BLOCKED', 'no-guard': 'NO GUARD', 'not-set-up': 'NOT SET UP', 'helper-blocked': 'HELPER BLOCKED',
 };
 
-/** What the music is doing, most important first. A routing problem, which explains a missing input, comes right after STARTING. */
+/**
+ * What the music is doing, most important first: an engine that stopped for good comes before all
+ * else, and a routing problem, which explains a missing input, comes right after STARTING.
+ */
 export function statusText(s: AppState): StatusText {
+  if (s.engineStopped) return ENGINE_STOPPED_TEXT;
   const e = s.engine;
   if (!e || !e.audioFlowing || e.input.status === 'starting') return 'STARTING';
   const routing = s.routing?.problem ? ROUTING_TEXT[s.routing.problem] : undefined;
