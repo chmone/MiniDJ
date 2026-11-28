@@ -20,6 +20,7 @@ import { QuitState } from './quitState';
 import { attachRouting, giveBackForQuit, RoutingManager, type MicAccess } from './routing';
 import { SettingsStore } from './settingsStore';
 import { ShutdownSteps } from './shutdown';
+import { helperLookupEnv, testUserData } from './testHooks';
 import { createTray } from './tray';
 import { EngineKeeper } from './engineKeeper';
 import { keptEngineWindow } from './windows/engineWindow';
@@ -95,7 +96,9 @@ function routeThroughCable(bus: Bus, helper: HelperCommand | null, o: { routedAp
 app.once('quit', () => endRunsForExit());
 process.once('exit', () => endRunsForExit());
 
-if (process.env.MINIDJ_USER_DATA) app.setPath('userData', process.env.MINIDJ_USER_DATA);
+// A test run's own data folder (only in a test run).
+const userDataForTest = testUserData(process.env);
+if (userDataForTest) app.setPath('userData', userDataForTest);
 
 // One copy only, decided before anything is read or created. A second copy exits at once and
 // leaves the settings alone; the first one hears of it and shows its HUD.
@@ -168,7 +171,8 @@ function start(): void {
     // Set once the app has begun to quit (see quitAfterSteps below).
     let quitting = false;
     // A helper that is not there now was never found; one that is there but cannot be started later is tried again.
-    const helper = foundHelper(resolveHelper(process.env, process.resourcesPath, app.getAppPath(), process.platform));
+    // A stand-in helper (MINIDJ_HELPER) is taken only in a test run.
+    const helper = foundHelper(resolveHelper(helperLookupEnv(process.env), process.resourcesPath, app.getAppPath(), process.platform));
     // When Windows ends the session (shutdown, restart, sign-out) no shutdown step runs, and the app is
     // ended soon after: a cable MiniDJ may use and that may be on is switched off at once, waiting at
     // most SESSION_END_LIMIT_MS for the helper. Every window hears the end of the session; once is enough.
