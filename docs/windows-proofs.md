@@ -289,4 +289,4 @@ Setup and the uninstaller end every program in MiniDJ's install folder, the guar
 - The cable becoming the default while MiniDJ holds it, for example when the only headset is unplugged, was not tried on the machine. The routing unit tests cover it, and the preview checklist asks for it.
 - Times come from two-second recordings, so they cannot show anything faster than about two seconds.
 
-These points are checked by hand in the preview checklist (`docs/preview-checklist.md`), which is written when the preview is handed over.
+These points are checked by hand in the preview checklist (`docs/preview-checklist.md`).

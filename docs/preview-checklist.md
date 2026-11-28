@@ -132,7 +132,18 @@ If anything did not match what an item says, tell whoever gave you this preview.
 
 ## What was proven, and what only your PC can show
 
-On GitHub's Windows machine (not a home PC), automated runs showed that a real VB-CABLE could be switched off, that an app's sound moved onto the cable and came back to the speakers in about two to four seconds when the cable went off, and that the installer installed, upgraded and uninstalled correctly without changing your default devices. Those runs used a test tone and injected keys, so they say little about real use. Only your PC can show how Spotify itself sounds, how a real keyboard behaves, what happens when MiniDJ itself is ended, and how it holds up over a long session. That is what this checklist is for. The full record is in `docs/windows-proofs.md`.
+On GitHub's Windows machine, automated runs showed the following:
+
+- The helper could switch a real VB-CABLE on and off, and move an app's sound onto it and back.
+- Setup installed, upgraded and uninstalled MiniDJ in the three situations tested: no VB-CABLE before; VB-CABLE already there and a yes to using it; and VB-CABLE already there with no yes, where MiniDJ never touched it.
+- The installed MiniDJ played a routed test tone through itself, muted and unmuted it, and quit normally.
+- When MiniDJ was killed outright, the cable was off within about half a second and the sound was back on the other speakers within about two and a half seconds.
+- With the keypad armed, its keys were kept from Notepad in front. With Num Lock on, they were passed through.
+- MiniDJ coped with Windows' microphone switch being turned off and on.
+- Setup and the uninstaller, run while MiniDJ played, put the sound back on the speakers within about one and a half seconds.
+- A VB-CABLE that Windows remembered as the default playback device was moved off again.
+
+Those runs used a test tone, a virtual sound device and keys sent by a program, on Windows Server, with the app in its test mode. Only your PC can show how MiniDJ behaves on Windows 10 or 11 at home: Spotify itself and your own speakers or headphones, a real keyboard (including Shift with the keypad), and a game in front. It can also show the questions and messages of an ordinary install and uninstall, including Windows' permission prompt, and MiniDJ started from the Start menu. A frozen MiniDJ, sleep, long sessions and anything faster than the two-second recordings could show are also yours to check. That is what this checklist is for. The full record is in `docs/windows-proofs.md`.
 
 ## Known limits of the preview
 
