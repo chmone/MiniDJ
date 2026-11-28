@@ -7,7 +7,8 @@
 //   MINIDJ_E2E_CABLE     the leg: fresh (Setup installed the cable), preinstalled (a cable was there and
 //                        a yes is on record), declined (a cable was there and nothing is on record)
 //   MINIDJ_E2E_DEFAULTS  a JSON file with the default playback and recording devices from before Setup
-//   MINIDJ_ROUTED_APPS   minidj-helper.exe, so the helper's test tone stands in for Spotify
+//   MINIDJ_ROUTED_APPS   minidj-helper.exe, so the helper's test tone stands in for Spotify (the
+//                        remembered-default test routes a copy of the helper under a name of its own)
 //   MINIDJ_INPUT_MATCH   CABLE Output
 //   MINIDJ_E2E_HELPER    the helper built in the job, outside the install folder (an upgrade or an
 //                        uninstall replaces or removes the installed one)
@@ -16,9 +17,9 @@
 //                        in the main run, unset, those two tests skip themselves
 import { expect, test } from '@playwright/test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import type { ExposedEngineBridge } from '../../src/preload/engine';
 import type { AppState, EngineState } from '../../src/shared/state';
 import { launchApp, type AppHandle } from '../support/launch';
@@ -46,7 +47,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 function runHelper(a: string[], exe = helper): { status: number | null; json: any } {
   const r = spawnSync(exe, a, { encoding: 'utf8', timeout: 30000, windowsHide: true });
   const lines = (r.stdout ?? '').trim().split('\n').filter((l) => l.trim());
-  say(`${exe === helper ? 'helper' : "the job's helper"} ${a.join(' ')} -> ${r.error ? `could not run (${r.error.message})` : `exit ${r.status}`}: ${clip(lines.at(-1) ?? '(no output)')}`);
+  say(`${exe === helper ? 'helper' : exe === jobHelper ? "the job's helper" : basename(exe)} ${a.join(' ')} -> ${r.error ? `could not run (${r.error.message})` : `exit ${r.status}`}: ${clip(lines.at(-1) ?? '(no output)')}`);
   if (lines.length === 0) return { status: r.status, json: null };
   return { status: r.status, json: JSON.parse(lines.at(-1)!) };
 }
@@ -422,17 +423,36 @@ test('a routed app plays through MiniDJ', async () => {
   }
 });
 
+/** The routed tone player of the test below: a copy of the job's helper under a name of its own. */
+const TONE_EXE = 'minidj-e2e-tone.exe';
+function tonePlayerCopy(): string {
+  const dir = join(tmpdir(), 'minidj-e2e-tone');
+  mkdirSync(dir, { recursive: true });
+  const copy = join(dir, TONE_EXE);
+  copyFileSync(jobHelper, copy);
+  return copy;
+}
+
 // The final review, C1: switched on, a cable that Windows remembers as the default playback device is
 // the default again, and MiniDJ's engine plays on the default device: it would play into the cable and
 // record itself while the speakers stayed silent. MiniDJ must have the default back on Scream before it
 // routes anything. The machine is set up with the job's helper: CABLE Input made the default, then the
 // cable switched off (Windows remembers it, and a switched-off device is never a default).
+//
+// The routed app is a program of its own, as Spotify is. What run 30 showed: with the installed
+// helper's own tone routed, that helper (the one MiniDJ and this test read the defaults with) reported
+// CABLE Input as the default while MiniDJ's engine played on Scream. Windows' per-app output setting
+// applies to every process of the routed program, so the routed program must not be MiniDJ's helper.
+// The routed player's own view is printed beside MiniDJ's. MiniDJ's log must show the default it
+// moved back from the cable: without that line, nothing here would tell a remembered default put
+// right from one that never came back.
 test('a cable remembered as the default is not left the default: Scream is the default once MiniDJ holds, and the tone plays through MiniDJ', async () => {
   test.skip(!managed, 'the declined leg: MiniDJ may not use the cable');
   test.setTimeout(150000);
   let tone: ChildProcess | null = null;
   let h: AppHandle | null = null;
   try {
+    const tonePlayer = tonePlayerCopy();
     runJob('audio', 'cable', 'on'); await expect.poll(cableStateJob, { timeout: 15000 }).toBe('active');
     expect(runHelper(['audio', 'default-set', '--match', 'CABLE Input'], jobHelper).status).toBe(0);
     const set = defaultsNow(); say(`the default playback device, made so: ${set.renderName}`);
@@ -440,11 +460,11 @@ test('a cable remembered as the default is not left the default: Scream is the d
     runJob('audio', 'cable', 'off'); await expect.poll(cableStateJob, { timeout: 15000 }).toBe('disabled');
     const off = defaultsNow(); say(`with the cable off, the default playback device: ${off.renderName}`);
     expect(off.renderName).toContain('Scream');
-    tone = spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '120'], { windowsHide: true });
-    say(`test tone started: ${await toneStarted(tone)}`);
+    tone = spawn(tonePlayer, ['test', 'tone', '--hz', '440', '--seconds', '120'], { windowsHide: true });
+    say(`test tone (${tonePlayer}) started: ${await toneStarted(tone)}`);
     expect(onScream(440)).toBeGreaterThan(-45);
     const launchedAt = Date.now();
-    h = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: 'minidj-helper.exe', MINIDJ_INPUT_MATCH: 'CABLE Output' } });
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: TONE_EXE, MINIDJ_INPUT_MATCH: 'CABLE Output' } });
     const app = h;
     await expect.poll(async () => (await routingNow(app)).holding, { timeout: 30000 }).toBe(true);
     const held = defaultsNow(); say(`MiniDJ held the cable ${Date.now() - launchedAt} ms after the launch began; the default playback device then: ${held.renderName}`);
@@ -455,9 +475,15 @@ test('a cable remembered as the default is not left the default: Scream is the d
     await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeLessThan(-70);
     await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeGreaterThan(-45);
     const after = defaultsNow(); say(`at the end, the default playback device: ${after.renderName}`);
+    const routed = runHelper(['audio', 'devices'], tonePlayer).json as { render: Device[] } | null;
+    say(`the routed tone player is told the default playback device is ${routed?.render.find((e) => e.default)?.name ?? '(none)'}; MiniDJ's helper reads ${after.renderName}`);
     expect(after.renderName).toContain('Scream');
     const exited = app.waitForExit(); await app.main('__minidj.bus.command({ cmd: "quit" })'); await exited;
     expect(cableState()).toBe('disabled');
+    const logFile = join(app.userData, 'minidj.log');
+    const log = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
+    say(`MiniDJ's log (${logFile}):\n${log.trim() || '(none)'}`);
+    expect(log, 'MiniDJ moved the remembered default back from the cable').toMatch(/Routing: the cable had become a default device \(render\./);
     h = null; await app.close();
   } finally {
     await closeLeftOpen(h);
