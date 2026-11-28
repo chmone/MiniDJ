@@ -170,6 +170,8 @@ function listenOnScream(t0: number) {
     }
   })();
   return {
+    /** Every recording so far, with when it ended (ms after `t0`) and the tone's level in it. */
+    results,
     async first(accepts: (db: number) => boolean, limitMs: number): Promise<number | null> {
       for (;;) {
         const hit = results.find((r) => accepts(r.toneDb));
@@ -181,6 +183,37 @@ function listenOnScream(t0: number) {
     /** Stops after the recording under way; at once if already stopped. */
     async stop(): Promise<void> { stopped = true; await loop; },
   };
+}
+
+/**
+ * Reads `audio cable status` again and again from now on, starting each read 150 ms after the last one
+ * ended (about every 200 ms), until stopped: every endpoint's state in each, with when it was read (ms
+ * after `t0`). A read that gave no answer records that instead of a state.
+ */
+function sampleCable(t0: number) {
+  const samples: { atMs: number; states: string[] }[] = [];
+  let stopped = false;
+  const loop = (async () => {
+    while (!stopped) {
+      const r = await runHelperAsync(['audio', 'cable', 'status']);
+      const j = r.json as { render?: { state: string } | null; capture?: { state: string } | null; extra?: { state: string }[] } | null;
+      const states = j?.render || j?.capture ? [j.render?.state ?? 'missing', j.capture?.state ?? 'missing', ...(j.extra ?? []).map((e) => e.state)] : [`no answer (exit ${r.status}: ${clip(JSON.stringify(r.json))})`];
+      samples.push({ atMs: Date.now() - t0, states });
+      await sleep(150);
+    }
+  })();
+  return {
+    samples,
+    /** Stops after the read under way; at once if already stopped. */
+    async stop(): Promise<void> { stopped = true; await loop; },
+  };
+}
+
+/** The HUD's status line (in its large view, the one it opens in), printed. */
+async function hudStatus(app: AppHandle): Promise<string> {
+  const text = (await (await app.windowByPath('/hud/')).getByTestId('status-text').textContent()) ?? '(no status line)';
+  say(`the HUD's status line: ${text}`);
+  return text;
 }
 
 const MIC_STORE = 'SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone';
@@ -396,11 +429,14 @@ test('a routed app plays through MiniDJ, and survives MiniDJ being killed', asyn
     const beating = existsSync(join(app.userData, 'guard.beat'));
     say(`guard.beat in the app's data folder: ${beating ? 'there' : 'MISSING'}`);
     expect(beating).toBe(true);
-    // Its exit code is printed after the timed checks: an error for a process that had already gone
-    // with its parent's tree is no failure. That the app was ended is checked below.
-    const killedAt = Date.now(); const kill = spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { encoding: 'utf8', timeout: 15000, windowsHide: true }); await expect.poll(() => run('audio', 'cable', 'status').render.state, { timeout: 5000 }).toBe('disabled'); const offMs = Date.now() - killedAt; await expect.poll(() => onScream(440), { timeout: 6000 }).toBeGreaterThan(-45); const backMs = Date.now() - killedAt; expect(Date.now() - killedAt).toBeLessThan(9000); tone.kill();
+    // taskkill's output is printed, and its exit code checked, after the timed checks.
+    const killedAt = Date.now(); const kill = spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { encoding: 'utf8', timeout: 15000, windowsHide: true }); await expect.poll(() => run('audio', 'cable', 'status').render.state, { timeout: 5000 }).toBe('disabled'); const offMs = Date.now() - killedAt; await expect.poll(() => onScream(440), { timeout: 6000 }).toBeGreaterThan(-45); const backMs = Date.now() - killedAt;
     say(`after the kill: the cable read disabled at ${offMs} ms, and the tone was heard on Scream again in a recording that ended at ${backMs} ms`);
+    expect(Date.now() - killedAt).toBeLessThan(9000); tone.kill();
+    // The plan's limit, from the kill: the cable off and the music back on the speakers within five seconds.
+    expect(offMs).toBeLessThan(5000); expect(backMs).toBeLessThan(5000);
     say(`taskkill /F /T /IM MiniDJ.exe: ${kill.error ? `could not run (${kill.error.message})` : `exit ${kill.status}`}: ${clip(`${kill.stdout ?? ''}${kill.stderr ?? ''}`.trim(), 2000)}`);
+    expect(kill.error).toBeUndefined(); expect(kill.status).toBe(0);
     // MiniDJ itself was ended, and the guard, which had been watching its process, switched the cable off.
     const ended = await Promise.race([app.waitForExit().then((code) => `exit code ${code}`), sleep(10000).then(() => null)]);
     say(`the app's process: ${ended ?? 'still running 10 s after the kill'}`);
@@ -514,13 +550,18 @@ test('the declined leg: the app leaves the cable alone', async () => {
 });
 
 // Recording from the cable needs Windows to let desktop apps use the microphone. With that switch off,
-// the music would go into a cable nobody can record from: the app must say so and leave the cable off,
-// and once the switch is on again take hold by itself. In one managed leg.
+// the music would go into a cable nobody can record from: the app must say so, never switch the cable
+// on, and leave the music on the speakers; once the switch is on again it must take hold by itself.
+// From before the launch until the checks end, the cable is read about every 200 ms in the background
+// and a routed tone is listened for on Scream, so that a cable switched on even for a moment would show.
+// In one managed leg.
 test('with the microphone blocked for desktop apps the app never switches the cable on', async () => {
   test.skip(leg !== 'fresh', 'one managed leg only');
   test.setTimeout(150000);
   const mic = micSwitchesNow();
   const listenToCable = () => runHelper(['test', 'listen', '--capture', 'CABLE Output', '--hz', '440', '--seconds', '1']);
+  const background: { stop(): Promise<void> }[] = [];
+  let tone: ChildProcess | null = null;
   let h: AppHandle | null = null;
   let cableOnHere = false;
   try {
@@ -538,12 +579,42 @@ test('with the microphone blocked for desktop apps the app never switches the ca
     expect(String(denied.json?.error ?? '')).toContain('0x80070005');
     micSwitches();
 
-    h = await launchApp({ executablePath: exe });
+    // The tone starts only now, with the cable off: Windows may still remember it on the cable from the
+    // kill test, and the check above had the cable on.
+    tone = spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '120'], { windowsHide: true });
+    say(`test tone started: ${await toneStarted(tone)}`);
+    expect(onScream(440)).toBeGreaterThan(-45);
+    const t0 = Date.now();
+    const cable = sampleCable(t0); background.push(cable);
+    const scream = listenOnScream(t0); background.push(scream);
+    for (const until = Date.now() + 5000; cable.samples.length === 0 && Date.now() < until;) await sleep(20);
+    const launchAt = Date.now() - t0;
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: 'minidj-helper.exe', MINIDJ_INPUT_MATCH: 'CABLE Output' } });
     const app = h;
     await expect.poll(async () => (await routingNow(app)).problem, { timeout: 15000 }).toBe('mic-blocked');
-    await expect((await app.windowByPath('/hud/')).getByText('MIC BLOCKED')).toBeVisible({ timeout: 10000 });
+    await expect.poll(() => hudStatus(app), { timeout: 10000 }).toBe('MIC BLOCKED');
     for (let i = 0; i < 5; i++) { expect(cableState()).toBe('disabled'); await sleep(1000); }
     expect((await routingNow(app)).problem).toBe('mic-blocked');
+    const checksEndAt = Date.now() - t0;
+    await cable.stop(); await scream.stop();
+    const reads = cable.samples;
+    const gaps = reads.slice(1).map((s, i) => s.atMs - reads[i]!.atMs);
+    const longest = gaps.length ? Math.max(...gaps) : Number.POSITIVE_INFINITY;
+    const active = reads.filter((s) => s.states.includes('active'));
+    const unread = reads.filter((s) => s.states.some((x) => x !== 'active' && x !== 'disabled'));
+    say(`the cable, read ${reads.length} times from ${reads[0]?.atMs} to ${reads.at(-1)?.atMs} ms (the launch began at ${launchAt} ms, the checks ended at ${checksEndAt} ms; the longest gap ${longest} ms): an endpoint active in ${active.length} of them${active.length ? `, first at ${active[0]!.atMs} ms` : ''}; ${unread.length} without an answer${unread.length ? ` (${unread[0]!.states.join(', ')})` : ''}`);
+    // The reads cover the whole time, before the launch until the checks ended. Taking hold and letting
+    // go again takes at least one routing tick (500 ms), so a cable switched on even that briefly would
+    // fall between no two reads.
+    expect(reads.length).toBeGreaterThanOrEqual(10);
+    expect(reads[0]!.atMs).toBeLessThanOrEqual(launchAt);
+    expect(reads.at(-1)!.atMs).toBeGreaterThan(checksEndAt - 500);
+    expect(longest).toBeLessThan(500);
+    expect(active).toEqual([]);
+    expect(unread).toEqual([]);
+    say(`Scream over the same time: ${scream.results.map((r) => `${r.toneDb.toFixed(1)} dB (ending ${r.endMs} ms)`).join(', ')}`);
+    expect(scream.results.length).toBeGreaterThanOrEqual(3);
+    expect(scream.results.filter((r) => !(r.toneDb > -45))).toEqual([]);
     const onAt = Date.now(); setDesktopApps('Allow');
     await expect.poll(async () => (await routingNow(app)).holding, { timeout: 10000 }).toBe(true);
     say(`switched on: holding by ${Date.now() - onAt} ms`);
@@ -554,7 +625,9 @@ test('with the microphone blocked for desktop apps the app never switches the ca
     expect(cableState()).toBe('disabled');
     h = null; await app.close();
   } finally {
+    for (const b of background) await b.stop();
     mic.restore();
+    tone?.kill();
     await closeLeftOpen(h);
     if (cableOnHere) run('audio', 'cable', 'off');
   }
@@ -595,6 +668,8 @@ test('with the microphone blocked while the app holds the cable, the app lets go
     expect(backMs).not.toBeNull(); expect(backMs!).toBeLessThan(5000);
     expectEveryEndpoint('disabled');
     expect((await routingNow(app)).holding).toBe(false);
+    // What the HUD says about it.
+    await expect.poll(() => hudStatus(app), { timeout: 5000 }).toBe('MIC BLOCKED');
 
     const onAt = Date.now(); setDesktopApps('Allow');
     const on = listenOnScream(onAt); listening.push(on);

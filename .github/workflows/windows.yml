@@ -214,10 +214,12 @@ jobs:
         if: matrix.cable != 'declined'
         timeout-minutes: 3
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckDefaults -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'defaults with the cable on'
+      # Above the sum of the tests' own time limits (about 16.5 minutes in the fresh leg), so that a hung
+      # test ends by its own limit and the results are still written.
       - name: Test the installed app
         id: spec
         if: always() && steps.install.outcome != 'skipped'
-        timeout-minutes: 15
+        timeout-minutes: 25
         env:
           MINIDJ_E2E_RESULTS: windows-e2e-results.json
         run: npx playwright test --config playwright.e2e.config.ts

@@ -446,6 +446,7 @@ try {
             Check ($null -eq $state.run) "the Run value MiniDJGuard is gone ($(if ($null -ne $state.run) { $state.run } else { 'absent' }))"
             Check (-not $state.files.shortcut) 'the shortcut is gone'
             Check (-not $state.files.appExe) 'MiniDJ.exe is gone'
+            Check (-not $state.files.installDir) "MiniDJ's install folder is gone ($InstallDir)"
             # A silent uninstall keeps the record.
             $wantInstalledBy = if ($Leg -eq 'fresh') { 1 } else { $null }
             $wantManage = if ($Managed) { 1 } else { $null }
