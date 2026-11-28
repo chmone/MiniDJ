@@ -32,7 +32,7 @@ export function formatFilter(pos: number): string {
   return `${f.mode === 'lp' ? 'LP' : 'HP'} ${formatHz(f.hz)}`;
 }
 
-export type StatusText = 'PLAYING' | 'CLUTCH' | 'MUTED' | 'NO SOUND' | 'NO INPUT' | 'STARTING' | 'CHECK OUTPUT' | 'NO CABLE' | 'NO SPEAKERS' | 'MIC BLOCKED' | 'NO GUARD' | 'NOT SET UP' | 'HELPER BLOCKED'
+export type StatusText = 'PLAYING' | 'CLUTCH' | 'MUTED' | 'NO SOUND' | 'NO INPUT' | 'STARTING' | 'CHECK OUTPUT' | 'NO CABLE' | 'NO SPEAKERS' | 'MIC BLOCKED' | 'NO GUARD' | 'NOT SET UP' | 'HELPER LOST'
   | typeof ENGINE_STOPPED_TEXT;
 
 /** What the HUD says when the audio engine has stopped and could not be started again (it is still tried). */
@@ -40,10 +40,10 @@ export const ENGINE_STOPPED_TEXT = 'AUDIO STOPPED · RESTART MINIDJ';
 
 /**
  * The routing problems the HUD names. A missing helper is not one: machines without it simply do not
- * route. A helper that is there but could not be started is (`HELPER BLOCKED`).
+ * route. A helper that is there but could not be started is (`HELPER LOST`).
  */
 const ROUTING_TEXT: Partial<Record<NonNullable<AppState['routing']['problem']>, StatusText>> = {
-  'not-following': 'CHECK OUTPUT', 'no-cable': 'NO CABLE', 'no-speakers': 'NO SPEAKERS', 'mic-blocked': 'MIC BLOCKED', 'no-guard': 'NO GUARD', 'not-set-up': 'NOT SET UP', 'helper-blocked': 'HELPER BLOCKED',
+  'not-following': 'CHECK OUTPUT', 'no-cable': 'NO CABLE', 'no-speakers': 'NO SPEAKERS', 'mic-blocked': 'MIC BLOCKED', 'no-guard': 'NO GUARD', 'not-set-up': 'NOT SET UP', 'helper-blocked': 'HELPER LOST',
 };
 
 /**

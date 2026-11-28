@@ -37,7 +37,7 @@ test('a cable remembered as the default is moved back once it is on, before Spot
 
 // The final review, I2: a helper that cannot be started in the middle of a session (an antivirus taking
 // it away, say). The app says so, still counts the cable as on, and at quit leaves it to the guard.
-test('a helper taken away mid-session: the HUD says HELPER BLOCKED, and the quit leaves the guard to switch the cable off', async () => {
+test('a helper taken away mid-session: the HUD says HELPER LOST, and the quit leaves the guard to switch the cable off', async () => {
   const f = fake(); const dir = mkdtempSync(join(tmpdir(), 'minidj-blocked-'));
   const wrapper = join(dir, 'minidj-helper'); const away = join(dir, 'minidj-helper.quarantined');
   const electron = createRequire(import.meta.url)('electron') as string;
@@ -47,7 +47,7 @@ test('a helper taken away mid-session: the HUD says HELPER BLOCKED, and the quit
     await expect.poll(() => f.read().calls.some((c: string[]) => c.join(' ') === 'audio route set --pid 10'), { timeout: 10000 }).toBe(true);
     renameSync(wrapper, away);
     const hud = await h.windowByPath('/hud/');
-    await expect(hud.getByTestId('status-text')).toHaveText('HELPER BLOCKED', { timeout: 10000 });
+    await expect(hud.getByTestId('status-text')).toHaveText('HELPER LOST', { timeout: 10000 });
     expect((await h.main<{ routing: { cable: string; problem: string } }>('__minidj.bus.appState')).routing).toMatchObject({ cable: 'on', problem: 'helper-blocked' });
     expect(f.read().cable).toBe('on');
     const exited = h.waitForExit(); await h.main('__minidj.bus.command({ cmd: "quit" })'); await exited;
