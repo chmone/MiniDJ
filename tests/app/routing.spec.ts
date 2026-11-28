@@ -58,6 +58,21 @@ test('a helper taken away mid-session: the HUD says HELPER BLOCKED, and the quit
   }
 });
 
+// The final review, I6: a log file in the app's data folder, for testers to send.
+test('minidj.log has the start, each take-hold and let-go with its reason, and the warnings, without the home folder', async () => {
+  const f = fake(); const data = mkdtempSync(join(tmpdir(), 'minidj-log-data-'));
+  const h = await launchApp({ env: { ...f.env, MINIDJ_USER_DATA: data } });
+  await expect.poll(() => f.read().calls.some((c: string[]) => c.join(' ') === 'audio route set --pid 10'), { timeout: 10000 }).toBe(true);
+  await h.main('console.warn("could not open " + process.env.HOME + "/MiniDJ/x")');
+  const exited = h.waitForExit(); await h.main('__minidj.bus.command({ cmd: "quit" })'); await exited;
+  const text = readFileSync(join(data, 'minidj.log'), 'utf8');
+  expect(text).toMatch(/^\S+Z INFO MiniDJ \d+\.\d+\.\d+ started on linux /);
+  expect(text).toContain(' INFO Routing: took hold of the cable: MiniDJ started\n');
+  expect(text).toContain(' WARN could not open ~/MiniDJ/x\n');
+  expect(text).toContain(' INFO Routing: let go of the cable: MiniDJ is quitting\n');
+  expect(text).not.toContain(`${process.env.HOME}/MiniDJ`);
+});
+
 test('a helper that never answers does not keep the app from quitting', async () => {
   const hang = join(mkdtempSync(join(tmpdir(), 'minidj-hang-')), 'hang.mjs'); writeFileSync(hang, 'setTimeout(() => {}, 8000);\n');
   const h = await launchApp({ env: { MINIDJ_HELPER: hang } });

@@ -33,6 +33,11 @@ export interface RoutingOptions {
   now?: () => number;
   micAccess?: () => MicAccess;
   log?: (message: string) => void;
+  /**
+   * Told what routing does, in a line for the log: each take-hold and let-go with its reason, a
+   * take-hold refused (once while the reason stays the same), and a default moved back from the cable.
+   */
+  events?: (text: string) => void;
 }
 
 /**
@@ -102,6 +107,8 @@ export class RoutingManager extends EventEmitter {
   private started = false;
   private stopped = false;
   private readonly logged = new Set<string>();
+  /** The last line told to `events`, so that a refusal is not told again while it stays the same. */
+  private lastEvent = '';
 
   constructor(private readonly ctl: AudioCtl, private readonly o: RoutingOptions) {
     super();
@@ -149,7 +156,7 @@ export class RoutingManager extends EventEmitter {
         await this.offIfOn();
         return;
       }
-      await this.takeHold();
+      await this.takeHold('MiniDJ started');
     });
   }
 
@@ -203,7 +210,7 @@ export class RoutingManager extends EventEmitter {
     this.stopped = true;
     await this.exclusive(async () => {
       if (this.noHelper()) return;
-      if (this.holding) await this.letGo('stopped');
+      if (this.holding) await this.letGo('stopped', 'MiniDJ is quitting');
       else if (this.needOff || this.cable === 'on') await this.switchOff();
       this.released = 'stopped';
     });
@@ -234,7 +241,7 @@ export class RoutingManager extends EventEmitter {
     // once until it is time to try the helper again), and what may be on is still taken as on.
     if (this.noHelper()) return this.unavailable();
     if (!this.o.enabled()) {
-      if (this.holding) await this.letGo('disabled');
+      if (this.holding) await this.letGo('disabled', 'routing was switched off');
       else if (this.needOff) await this.switchOff();
       this.released = 'disabled';
       this.problem = null;
@@ -242,7 +249,7 @@ export class RoutingManager extends EventEmitter {
     }
     // No guard, no hold: if MiniDJ died now, nothing would give the music back to the speakers.
     if (!this.guarded()) {
-      if (this.holding) await this.letGo('unguarded');
+      if (this.holding) await this.letGo('unguarded', 'no guard is watching');
       else if (this.needOff) await this.switchOff();
       this.released = 'unguarded';
       this.problem = 'no-guard';
@@ -250,11 +257,12 @@ export class RoutingManager extends EventEmitter {
     }
     if (this.problem === 'no-guard') this.problem = null;
     if (this.holding) {
-      if (this.engineLost || (!this.flowing && now - this.flowSince >= RELEASE_AFTER_MS)) return this.letGo('engine');
+      if (this.engineLost) return this.letGo('engine', 'the engine is gone or stopped answering');
+      if (!this.flowing && now - this.flowSince >= RELEASE_AFTER_MS) return this.letGo('engine', `the engine has passed no audio for ${RELEASE_AFTER_MS / 1000} s`);
       // Windows may go on delivering silence once it stops letting MiniDJ record, and silence alone
       // is a paused app: only asking tells. Taking hold again then waits for the answer to change.
       if (this.micAccess() === 'denied') {
-        await this.letGo('retry');
+        await this.letGo('retry', 'Windows no longer lets MiniDJ record (microphone access)');
         this.problem = 'mic-blocked';
         return;
       }
@@ -262,13 +270,15 @@ export class RoutingManager extends EventEmitter {
         this.noteCable(await this.ctl.cableStatus());
         this.recheck = false;
         if (this.cable !== 'on') {
-          await this.letGo('engine');
+          await this.letGo('engine', 'the cable was found switched off');
           this.retakeNotBefore = now + RETAKE_AFTER_MS;
           return;
         }
       }
       // Missing and starting count alike: either way nothing is heard. Silence is heard (a paused app).
-      if (!this.heard && now - Math.max(this.heardSince, this.holdSince) >= INPUT_MISSING_AFTER_MS) return this.letGo('retry');
+      if (!this.heard && now - Math.max(this.heardSince, this.holdSince) >= INPUT_MISSING_AFTER_MS) {
+        return this.letGo('retry', `nothing heard from the cable for ${INPUT_MISSING_AFTER_MS / 1000} s (input ${this.input})`);
+      }
       if (now - this.lastDefaults >= ROUTE_POLL_MS) {
         this.lastDefaults = now;
         if (!(await this.defaultsWhileHolding())) return;
@@ -288,31 +298,44 @@ export class RoutingManager extends EventEmitter {
       || (this.released === 'engine' && now - this.flowSince >= RETAKE_AFTER_MS && now >= this.retakeNotBefore)
       || (this.released === 'retry' && now >= this.retryAt)
       || (this.released === 'retry' && this.problem === 'mic-blocked' && this.micAccess() !== 'denied'));
-    if (due) await this.takeHold();
+    if (!due) return;
+    const why = this.released === 'disabled' ? 'routing was switched on'
+      : this.released === 'unguarded' ? 'a guard is watching again'
+      : this.released === 'engine' ? 'the engine passes audio again'
+      : this.problem === 'mic-blocked' ? 'the microphone may be used again'
+      : 'trying again';
+    await this.takeHold(why);
   }
 
-  /** Switches the cable on (when the microphone, the cable and the speakers allow it) and holds it. */
-  private async takeHold(): Promise<void> {
+  /**
+   * Switches the cable on (when the microphone, the cable and the speakers allow it) and holds it.
+   * `why` is told with the take-hold; a take-hold refused is told with its own reason.
+   */
+  private async takeHold(why: string): Promise<void> {
     if (this.noHelper()) return this.unavailable();
     const now = this.now();
     this.released = 'retry';
     this.retryAt = now + RETRY_INPUT_MS;
+    const refused = (problem: RoutingProblem, reason: string) => {
+      this.problem = problem;
+      this.event(`did not take hold of the cable: ${reason}`, false);
+    };
     if (this.micAccess() === 'denied') {
-      this.problem = 'mic-blocked';
+      refused('mic-blocked', 'the microphone is blocked');
       await this.offIfOn();
       return;
     }
     try {
       const status = this.noteCable(await this.ctl.cableStatus());
       if (!status.present) {
-        this.problem = 'no-cable';
+        refused('no-cable', 'there is no cable');
         return;
       }
       // A cable left on (by an earlier run, say) is switched off if it is not taken now.
       if (this.cable === 'on') this.needOff = true;
       // With no other playback device, the cable would be the default as soon as it is on.
       if ((await this.ctl.avoidCableDefaults()).fallback === null) {
-        this.problem = 'no-speakers';
+        refused('no-speakers', 'there is no playback device but the cable');
         return;
       }
       this.needOff = true;
@@ -320,13 +343,13 @@ export class RoutingManager extends EventEmitter {
       if (!on.present) {
         // `cable on` switched on every side there was before it found one missing: one may still be
         // on. `needOff` stays, and the next `off` (harmless if the cable is really gone) clears it.
-        this.problem = 'no-cable';
+        refused('no-cable', 'there is no cable');
         return;
       }
       // Switched on, the cable is the default again if Windows remembers it as one: the defaults are
       // put right before anything is routed. If the other device went meanwhile, it goes off again.
       if ((await this.ctl.avoidCableDefaults()).fallback === null) {
-        this.problem = 'no-speakers';
+        refused('no-speakers', 'there is no playback device but the cable');
         await this.switchOff();
         return;
       }
@@ -337,8 +360,10 @@ export class RoutingManager extends EventEmitter {
       this.cable = 'on';
       if (this.noHelper()) return this.unavailable();
       this.problem = null;
+      this.event('did not take hold of the cable: a helper call failed', false);
       throw e;
     }
+    this.event(`took hold of the cable: ${why}`);
     this.holding = true;
     this.released = 'retry';
     this.retryAt = Infinity;
@@ -363,16 +388,17 @@ export class RoutingManager extends EventEmitter {
       return true;
     }
     if (defaults.fallback === null) {
-      await this.letGo('retry');
+      await this.letGo('retry', 'there is no playback device but the cable');
       this.problem = 'no-speakers';
       return false;
     }
-    if (defaults.changed.length > 0) this.report(`the cable had become a default device (${defaults.changed.join(', ')}); it was moved back`);
+    if (defaults.changed.length > 0) this.event(`the cable had become a default device (${defaults.changed.join(', ')}); it was moved back`);
     return true;
   }
 
-  /** Clears the routes of the running routed apps (best effort), then switches the cable off. */
-  private async letGo(why: Released): Promise<void> {
+  /** Clears the routes of the running routed apps (best effort), then switches the cable off. `reason` is told. */
+  private async letGo(why: Released, reason: string): Promise<void> {
+    this.event(`let go of the cable: ${reason}`);
     this.holding = false;
     this.recheck = false;
     this.released = why;
@@ -502,6 +528,17 @@ export class RoutingManager extends EventEmitter {
     if (this.logged.size >= MAX_LOGGED) this.logged.clear();
     this.logged.add(message);
     this.log(message);
+  }
+
+  /** Tells `events` what routing did; with `again` false, not when it is the same as the last thing told. */
+  private event(text: string, again = true): void {
+    if (!again && text === this.lastEvent) return;
+    this.lastEvent = text;
+    try {
+      this.o.events?.(text);
+    } catch {
+      // Telling must never stop routing.
+    }
   }
 }
 

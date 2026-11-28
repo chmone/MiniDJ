@@ -470,6 +470,51 @@ test('a helper blocked is named apart from a missing one', async () => {
   expect(m.state.problem).toBe('helper-blocked'); expect(m.state.cable).not.toBe('unavailable');
 });
 
+// The final review, I6: every take-hold and let-go is told, with its reason, for the log.
+
+const told = (f: Fake, o: { mic?: () => Access; enabled?: () => boolean } = {}) => {
+  const clock = { t: 0 }; const events: string[] = [];
+  const m = new RoutingManager(f, { routedApps: () => ['spotify.exe'], enabled: o.enabled ?? (() => true), now: () => clock.t, log: () => {}, events: (e) => events.push(e), ...(o.mic ? { micAccess: o.mic } : {}) });
+  return { m, clock, events };
+};
+
+test('each take-hold and let-go is told with its reason', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; const { m, clock, events } = told(f);
+  await m.start(); m.onEngine(eng(true)); await m.tick();
+  clock.t = 500; m.onEngine(eng(false)); await m.tick(); clock.t = 3600; await m.tick();
+  clock.t = 4000; m.onEngine(eng(true)); await m.tick(); clock.t = 5100; await m.tick();
+  clock.t = 5600; m.onEngine(null); await m.tick();
+  clock.t = 6000; m.onEngine(eng(true)); await m.tick(); clock.t = 7100; await m.tick();
+  await m.stop();
+  expect(events).toEqual([
+    'took hold of the cable: MiniDJ started', 'let go of the cable: the engine has passed no audio for 3 s',
+    'took hold of the cable: the engine passes audio again', 'let go of the cable: the engine is gone or stopped answering',
+    'took hold of the cable: the engine passes audio again', 'let go of the cable: MiniDJ is quitting',
+  ]);
+});
+
+test('the other reasons to let go are told too, and a refusal is told once while it stays the same', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; let access: Access = 'granted'; let on = true;
+  const { m, clock, events } = told(f, { mic: () => access, enabled: () => on }); await m.start(); m.onEngine(eng(true));
+  access = 'denied'; clock.t = 500; await m.tick();
+  for (clock.t = 1000; clock.t <= 70000; clock.t += 500) await m.tick();
+  access = 'granted'; clock.t = 70500; await m.tick();
+  on = false; clock.t = 71000; await m.tick(); on = true; clock.t = 71500; await m.tick();
+  clock.t = 72000; m.onEngine(eng(true, 'missing')); await m.tick(); clock.t = 77000; await m.tick();
+  expect(events).toEqual([
+    'took hold of the cable: MiniDJ started', 'let go of the cable: Windows no longer lets MiniDJ record (microphone access)',
+    'did not take hold of the cable: the microphone is blocked',
+    'took hold of the cable: the microphone may be used again', 'let go of the cable: routing was switched off',
+    'took hold of the cable: routing was switched on', 'let go of the cable: nothing heard from the cable for 5 s (input missing)',
+  ]);
+});
+
+test('a default moved back from the cable while holding is told each time', async () => {
+  const f = new Fake(); const { m, clock, events } = told(f); await m.start(); m.onEngine(eng(true));
+  for (const at of [2000, 4000]) { f.defaultIsCable = true; clock.t = at; await m.tick(); }
+  expect(events.filter((e) => e.startsWith('the cable had become'))).toHaveLength(2);
+});
+
 // The final review, M1: the manager's own clock is one that cannot jump, as the guard's AudioClock is.
 
 test('a system clock set back as the engine stops does not keep the cable held', async () => {

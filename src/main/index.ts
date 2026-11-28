@@ -1,5 +1,6 @@
 import { app, BrowserWindow, session, shell, systemPreferences } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
+import { release } from 'node:os';
 import { dirname, join } from 'node:path';
 import { handleAppProtocol, registerAppScheme } from './appProtocol';
 import type { Settings } from '../shared/settings';
@@ -14,6 +15,7 @@ import { endRunsForExit, makeSpawner } from './helper/jsonProcess';
 import { FocusedKeySource } from './keys/focusedKeySource';
 import { HelperKeySource } from './keys/helperKeySource';
 import { KeyService } from './keys/keyService';
+import { captureConsole, LogFile } from './logFile';
 import { QuitState } from './quitState';
 import { attachRouting, giveBackForQuit, RoutingManager, type MicAccess } from './routing';
 import { SettingsStore } from './settingsStore';
@@ -43,11 +45,11 @@ function microphoneAccess(): MicAccess {
  * app runs a guard, which switches the cable off if MiniDJ dies or freezes; without a helper there is
  * no guard, and no routing either. Returns the shutdown step that gives the music back to the speakers.
  */
-function routeThroughCable(bus: Bus, helper: HelperCommand | null, o: { routedApps: () => string[]; enabled: () => boolean; beatFile: string }): () => Promise<void> {
+function routeThroughCable(bus: Bus, helper: HelperCommand | null, o: { routedApps: () => string[]; enabled: () => boolean; beatFile: string; events: (text: string) => void }): () => Promise<void> {
   const ctl: AudioCtl = helper ? new HelperAudioCtl(helper) : new NullAudioCtl();
   // The guard is fed beats that are bad only while the cable may be on and no audio has flowed for a while.
   let guard: GuardClient | null = null;
-  const routing = new RoutingManager(ctl, { routedApps: o.routedApps, enabled: o.enabled, guarded: () => guard?.guarded ?? true, micAccess: microphoneAccess });
+  const routing = new RoutingManager(ctl, { routedApps: o.routedApps, enabled: o.enabled, guarded: () => guard?.guarded ?? true, micAccess: microphoneAccess, events: o.events });
   const audio = new AudioClock();
   bus.on('engine', (s: EngineState | null, stale: boolean) => audio.onEngine(!!s?.audioFlowing && !stale));
   let guardTimer: ReturnType<typeof setInterval> | null = null;
@@ -113,6 +115,15 @@ const attached: Promise<void> = testMode && process.env.MINIDJ_TEST_HOLD === '1'
   : Promise.resolve();
 
 function start(): void {
+  // The log testers send: minidj.log in the app's data folder (%APPDATA%\MiniDJ on Windows). The main
+  // process's warnings and errors go there (the engine's reach the console here too), with a line at
+  // start and one for each take-hold and let-go of the cable. Written in the background, never in the
+  // way of the audio or the keys; what is still waiting at the very end is written then.
+  const log = new LogFile({ dir: app.getPath('userData') });
+  captureConsole(log);
+  process.once('exit', () => log.flushSync());
+  log.write('info', `MiniDJ ${app.getVersion()} started on ${process.platform} ${release()} ${process.arch}, Electron ${process.versions.electron}${testMode ? ', in test mode' : ''}`);
+
   app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
   app.commandLine.appendSwitch('disable-renderer-backgrounding');
   // Tests use Chromium's fake microphone, except with MINIDJ_REAL_DEVICES=1: the installed app on the
@@ -184,7 +195,7 @@ function start(): void {
     const testApps = testMode ? process.env.MINIDJ_ROUTED_APPS : undefined;
     const routedApps = () => (testApps !== undefined ? testApps.split(',').map((a) => a.trim()).filter((a) => a !== '') : current.routedApps);
     const giveBack = cableAllowed
-      ? routeThroughCable(bus, helper, { routedApps, enabled: () => current.routingOn, beatFile: join(app.getPath('userData'), 'guard.beat') })
+      ? routeThroughCable(bus, helper, { routedApps, enabled: () => current.routingOn, beatFile: join(app.getPath('userData'), 'guard.beat'), events: (text) => log.write('info', `Routing: ${text}`) })
       : null;
     bus.on('command', (c: AppCommand) => {
       // Running Setup again is how MiniDJ comes to a cable it may use. Said on every platform.
@@ -202,6 +213,8 @@ function start(): void {
     // closes), and whatever a held key was turning is let go.
     shutdown.add('stop the keys', () => keys.stop());
     if (giveBack) shutdown.add('give the music back to the speakers', giveBack);
+    // Last: what the steps above told the log is in the file before the app ends.
+    shutdown.add('write the log', () => log.flush());
     let stepsDone = false;
     const quitAfterSteps = () => {
       if (quitting) return;
