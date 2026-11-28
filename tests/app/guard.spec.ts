@@ -49,3 +49,23 @@ test('after the app is killed outright the guard ended because its parent was go
   const exited = h.waitForExit(); h.app.process().kill('SIGKILL'); await exited;
   expect(ends(f.state)).toEqual(['parent']); expect(f.cable()).toBe('off');
 });
+
+// Fix round 2: the test launcher reports a fake guard that outlives its app, and leaves none running.
+
+const stuck = () => { const f = setup(); writeFileSync(f.state, JSON.stringify({ ...JSON.parse(readFileSync(f.state, 'utf8')), guardStuck: true })); return f; };
+const guardsRunning = (state: string) => ((JSON.parse(readFileSync(state, 'utf8')).guards ?? []) as number[]).filter((pid) => { try { process.kill(pid, 0); return !readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1]!.startsWith('Z'); } catch { return false; } });
+
+test('a fake guard that outlives its app makes close() fail, and is ended', async () => {
+  const f = stuck(); const h = await launchApp({ env: f.env });
+  await expect.poll(f.cable, { timeout: 10000 }).toBe('on');
+  await expect(h.close()).rejects.toThrow(/fake guard\(s\) \d+ still running/);
+  expect(guardsRunning(f.state)).toEqual([]);
+});
+
+test('a fake guard that outlives its app makes waitForExit() fail, and is ended', async () => {
+  const f = stuck(); const h = await launchApp({ env: f.env });
+  await expect.poll(f.cable, { timeout: 10000 }).toBe('on');
+  const exited = h.waitForExit(); h.app.process().kill('SIGKILL');
+  await expect(exited).rejects.toThrow(/fake guard\(s\) \d+ still running/);
+  expect(guardsRunning(f.state)).toEqual([]);
+});

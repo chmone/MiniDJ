@@ -1,7 +1,7 @@
 import { _electron, type ElectronApplication, type Page } from '@playwright/test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -10,6 +10,7 @@ import type { Bus } from '../../src/main/bus';
 import type { EngineCommand } from '../../src/preload/engine';
 import type { ActionEvent } from '../../src/shared/actions';
 import type { EngineState } from '../../src/shared/state';
+import { removeDir, REMOVE_LIMIT_MS } from './removeDir';
 
 export type AppHandle = {
   app: ElectronApplication;
@@ -20,11 +21,15 @@ export type AppHandle = {
   engineState(): Promise<EngineState | null>;
   probe(freqs: number[], seconds: number): Promise<ProbeResult>;
   engineCommand(c: EngineCommand): Promise<void>;
-  /** Resolves with the exit code once the app's process, and any fake guard it started, has ended (at once if they have). */
+  /**
+   * Resolves with the exit code once the app's process, and any fake guard it started, has ended (at
+   * once if they have). Rejects if a fake guard is still running 5 s after the app ended (it is killed).
+   */
   waitForExit(): Promise<number>;
   /**
    * Closes the app and removes its data folder (`keepData` leaves it, for `guardLog()`). An installed
-   * app that has not quit 15 s after being asked is ended by force, and then close() rejects.
+   * app that has not quit 15 s after being asked is ended by force, and then close() rejects. It
+   * also rejects if a fake guard is still running 5 s after the app ended (it is killed).
    */
   close(opts?: { keepData?: boolean }): Promise<void>;
   /** The app's data folder. An installed app's is kept after it ends, until close() or removeData(). */
@@ -135,6 +140,9 @@ async function guardsEnded(stateFile: string | undefined, timeoutMs = 5000): Pro
       // It ended by itself just now; the error below still says it was late.
     }
   }
+  // A killed process takes a moment to end: the error comes once none is left running.
+  const killedBy = Date.now() + 5000;
+  while (left.some(running) && Date.now() < killedBy) await new Promise((r) => setTimeout(r, 50));
   throw new Error(`fake guard(s) ${left.join(', ')} still running ${timeoutMs} ms after the app ended`);
 }
 
@@ -206,10 +214,13 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
   const log = (text: string) => { if (installed) console.log(`[launch +${((Date.now() - t0) / 1000).toFixed(1)}s] ${text}`); };
   // The app's own child processes (Chromium's, and on Windows its helpers) can still write to or
   // hold files in its data directory for a moment after it has ended, above all when it was killed
-  // outright. So, for every kind of launch and on every path, the directory is removed with retries
-  // for about five seconds, and a failure is only reported: it never fails a test.
-  const removeUserData = () => rm(userData, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 })
-    .catch((e: unknown) => console.warn(`could not remove ${userData}: ${(e as Error).message}`));
+  // outright. So, for every kind of launch and on every path, the whole directory is tried again
+  // every 250 ms for at most five seconds (see removeDir), and a failure is only reported: it never
+  // fails a test, and never holds one up for longer than that.
+  const removeUserData = async () => {
+    const e = await removeDir(userData);
+    if (e) console.warn(`could not remove ${userData} within ${REMOVE_LIMIT_MS} ms: ${e.message}`);
+  };
   log(`starting ${command}`);
   let app: ElectronApplication;
   try {
@@ -243,6 +254,10 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
     throw e;
   }
 
+  // Once per launch: the app's process has ended, and then so have its fake guards. Everything that
+  // needs that awaits this one wait, so that a guard that outlives its app is reported, not raced.
+  const gone = exitCodeOf(child).then(() => guardsEnded(stateFile));
+  let goneAwaited = false;
   const handle: AppHandle = {
     app,
     engine,
@@ -254,16 +269,18 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
     engineCommand: (c) => app.evaluate((_, c) => (globalThis as MainGlobal).__minidj!.bus.engineCommand(c), c),
     waitForExit: async () => {
       const code = await exitCodeOf(child);
-      await guardsEnded(stateFile);
+      goneAwaited = true;
+      await gone;
       return code;
     },
     close: async ({ keepData = false } = {}) => {
       if (open?.handle === handle) open = null;
       let forced = false;
       try {
+        goneAwaited = true;
         forced = await closeApp(app, child, installed, log);
         // A guard that outlives its app is a fault, and is reported after the directory has gone.
-        await guardsEnded(stateFile);
+        await gone;
       } finally {
         if (!keepData) await removeUserData();
       }
@@ -288,11 +305,11 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
   open = { handle, child };
   // An app that ends by itself is no leftover; its data directory goes with it, once its guards
   // (which write their log beside the beat file there) have ended. A guard that lingers is
-  // reported by waitForExit() or close().
-  // An installed app's folder is kept until the test has read the guard's log there.
+  // reported by waitForExit() or close(), which await the same wait; if neither is called, it is
+  // only logged. An installed app's folder is kept until the test has read the guard's log there.
+  void gone.catch((e: unknown) => { if (!goneAwaited) console.warn((e as Error).message); }).then(() => { if (!installed) void removeUserData(); });
   child.once('exit', () => {
     if (open?.handle === handle) open = null;
-    if (!installed) void guardsEnded(stateFile).catch(() => {}).then(() => removeUserData());
   });
   return handle;
 }

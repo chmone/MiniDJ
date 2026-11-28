@@ -3,7 +3,7 @@
 // MINIDJ_FAKE_HELPER_STATE:
 //   { "cable": "on" | "off" | "absent", "sessions": [{ pid, exe, device, deviceId, active }],
 //     "calls": [[...args]], "defaultIsCable": false, "fallback"?: string | null,
-//     "guardFails"?: boolean, "guards"?: [pid], "guardEnds"?: ['stopped' | 'parent' | 'heartbeat'] }
+//     "guardFails"?: boolean, "guardStuck"?: boolean, "guards"?: [pid], "guardEnds"?: ['stopped' | 'parent' | 'heartbeat'] }
 // Every run appends its arguments to `calls`; each watching guard adds its process id to `guards`,
 // and how it ended to `guardEnds`. Like Windows, it remembers a routed app's route: a
 // routed session plays on the cable while the cable is on, and on the speakers while it is off.
@@ -231,6 +231,8 @@ function guardOptions(rest) {
 
 /** How often the watching copy looks at the beat file and the parent. */
 const GUARD_POLL_MS = 100;
+/** How long a `guardStuck` copy lives on after its parent has gone. */
+const STUCK_OUTLIVES_MS = 15000;
 
 /** Whether `pid` is running; a process that has ended but not been reaped yet is not. */
 function running(pid) {
@@ -241,13 +243,16 @@ function running(pid) {
 
 /**
  * `guard watch`, as the real one (`native/helper/src/win/guard.rs`): without `--foreground` it
- * starts a detached copy of itself with `--foreground` added, prints its process id and exits.
- * The copy records its process id in the state's `guards`, then polls the beat file and the parent
+ * starts a detached copy of itself with `--foreground` added, lists the copy's process id in the
+ * state's `guards`, prints it and exits. The copy (which lists itself too, if it is not listed
+ * yet, as when it is run directly) then polls the beat file and the parent
  * without holding the lock. Only a changed text starting `ok ` is news; `stop` ends it quietly. It
  * acts once, when the parent is gone or no news came for longer than the timeout (counted from its
  * start): it switches the cable off (through the same locked path), appends a line to
  * `<beat file>.log`, and exits. However it ends, it adds why to the state's `guardEnds` ('stopped',
- * 'parent' or 'heartbeat'). A state with `"guardFails": true` makes the launch fail.
+ * 'parent' or 'heartbeat'). A state with `"guardFails": true` makes the launch fail; one with
+ * `"guardStuck": true` makes the copy ignore `stop` and its parent's end, and live on for 15 s
+ * after its parent has gone (to test the launcher).
  */
 function guardWatch() {
   const o = guardOptions(args.slice(2));
@@ -257,20 +262,39 @@ function guardWatch() {
     return EXIT_FAILED;
   }
   if (!o.foreground) {
-    if (withState((state) => state.guardFails === true)) {
+    // The copy is started and listed in `guards` in one locked step, before its id is printed: by
+    // the time the app hears of a guard, anyone reading the state knows which process to wait for.
+    const pid = withState((state) => {
+      if (state.guardFails === true) return undefined;
+      const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...args, '--foreground'], { detached: true, stdio: 'ignore', env: process.env });
+      if (child.pid === undefined) return undefined;
+      child.unref();
+      (state.guards ??= []).push(child.pid);
+      return child.pid;
+    });
+    if (pid === undefined) {
       print({ error: 'CreateProcessW: the guard could not be started' });
       return EXIT_FAILED;
     }
-    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...args, '--foreground'], { detached: true, stdio: 'ignore', env: process.env });
-    if (child.pid === undefined) {
-      print({ error: 'CreateProcessW: the guard could not be started' });
-      return EXIT_FAILED;
-    }
-    child.unref();
-    print({ started: true, pid: child.pid });
+    print({ started: true, pid });
     return EXIT_OK;
   }
-  withState((state) => { (state.guards ??= []).push(process.pid); });
+  const stuck = withState((state) => {
+    const guards = (state.guards ??= []);
+    if (!guards.includes(process.pid)) guards.push(process.pid);
+    return state.guardStuck === true;
+  });
+  // For the launcher's own tests only: a guard that ignores `stop` and its parent's end, and so
+  // outlives its app, but never by more than STUCK_OUTLIVES_MS (well beyond the launcher's
+  // five-second wait), so that even a test that dies early cannot leave it running for good.
+  if (stuck) {
+    let goneAt = null;
+    for (;;) {
+      if (goneAt === null && !running(o.parent)) goneAt = performance.now();
+      if (goneAt !== null && performance.now() - goneAt > STUCK_OUTLIVES_MS) return EXIT_OK;
+      sleep(GUARD_POLL_MS);
+    }
+  }
   const start = performance.now();
   let lastAlive = 0;
   let lastText = null;

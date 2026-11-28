@@ -185,13 +185,29 @@ test('the fake guard switches the cable off at once when its parent is gone, log
   expect(readFileSync(`${f.beatFile}.log`, 'utf8')).toContain('"reason":"parent"');
 });
 
-test('the fake guard acts on stale beats: bad is no news, nor is an ok that does not change', async () => {
+test('the fake guard acts on an ok that does not change: only a changed ok is news', async () => {
   const f = fakeGuard(); f.deps.writeBeat('ok 1');
-  // The timeout counts from the copy's own start, which is after this launch began.
+  // `ok 1` stays as it is for the whole wait; the copy reads it every 100 ms. The timeout counts
+  // from the copy's own start, which is after this launch began.
   const r = await f.launch(process.pid, 4000);
   expect(f.read().cable).toBe('on');
-  f.deps.writeBeat('bad 2');
   await vi.waitFor(() => expect(f.read().cable).toBe('off'), PROCESS_WAIT);
+  expect(readFileSync(f.beatFile, 'utf8')).toBe('ok 1');
+  await vi.waitFor(() => expect(running(r!.pid)).toBe(false), PROCESS_WAIT);
+  expect(f.read().guardEnds).toEqual(['heartbeat']);
+  expect(readFileSync(`${f.beatFile}.log`, 'utf8')).toContain('"reason":"heartbeat"');
+});
+
+test('the fake guard acts on bad beats: bad is no news, however often it changes', async () => {
+  const f = fakeGuard(); f.deps.writeBeat('bad 0');
+  const r = await f.launch(process.pid, 4000);
+  expect(f.read().cable).toBe('on');
+  let n = 0; const beating = setInterval(() => f.deps.writeBeat(`bad ${++n}`), 100);
+  try {
+    await vi.waitFor(() => expect(f.read().cable).toBe('off'), PROCESS_WAIT);
+  } finally {
+    clearInterval(beating);
+  }
   await vi.waitFor(() => expect(running(r!.pid)).toBe(false), PROCESS_WAIT);
   expect(f.read().guardEnds).toEqual(['heartbeat']);
   expect(readFileSync(`${f.beatFile}.log`, 'utf8')).toContain('"reason":"heartbeat"');
