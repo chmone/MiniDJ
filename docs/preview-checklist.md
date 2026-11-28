@@ -55,7 +55,7 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 - [ ] **13. Quit normally.** Choose "Quit MiniDJ" from the HUD or tray menu while Spotify plays. Spotify keeps playing through your speakers within a few seconds.
   Note: ____________________
 
-- [ ] **14. End MiniDJ from Task Manager.** Open Task Manager and end MiniDJ (end every MiniDJ entry). Spotify carries on through your speakers within a few seconds. Count roughly how many seconds it was silent: ______ s. (The test machine could not show anything faster than about two seconds; real-world silence should be a few seconds at most.)
+- [ ] **14. End MiniDJ from Task Manager.** Open Task Manager (Ctrl+Shift+Esc). On the Processes tab, under Apps, right-click MiniDJ and choose End task. If you see `minidj-helper.exe` listed on its own (under Background processes), leave it running: it is MiniDJ's safety program, and it is what gives Spotify its sound back. Spotify carries on through your speakers within a few seconds. Count roughly how many seconds it was silent: ______ s. (The test machine could not show anything faster than about two seconds; real-world silence should be a few seconds at most.)
   Note: ____________________
 
 - [ ] **15. Start MiniDJ again while Spotify plays.** Right after item 14, start MiniDJ from the Start menu. Spotify goes quiet for a short silence while MiniDJ takes it back, then plays through MiniDJ again. How long was the silence? ______ s
