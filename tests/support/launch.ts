@@ -208,8 +208,16 @@ export async function launchApp(opts: LaunchOptions & { expectExit?: boolean } =
     await removeUserData();
   };
   const installed = opts.executablePath !== undefined;
-  // An installed app cannot load Playwright's loader, so it is told to wait for Playwright itself.
-  if (installed) env.MINIDJ_TEST_HOLD = '1';
+  // Every launch through Playwright is held until Playwright has attached, the built app as much as
+  // an installed one: with MINIDJ_TEST_HOLD=1 the app creates nothing until Playwright calls
+  // `__playwright_run()` as it attaches (see src/main/index.ts). Playwright puts in its own start-up
+  // loader, which holds the app the same way, only when it starts Electron itself; given an
+  // `executablePath`, as both launches here are, it does not. Unheld, the app loads its windows
+  // before Playwright has attached, and Playwright then waits for a page load it has already
+  // missed: about one launch in 25 hung until the test's time limit, which looked like Electron
+  // taking over a minute to start. Not set for the plain spawns of `expectExit` above: nothing
+  // attaches to them, so a first copy would wait for ever (a second copy exits before `ready`).
+  env.MINIDJ_TEST_HOLD = '1';
   const t0 = Date.now();
   const log = (text: string) => { if (installed) console.log(`[launch +${((Date.now() - t0) / 1000).toFixed(1)}s] ${text}`); };
   // The app's own child processes (Chromium's, and on Windows its helpers) can still write to or

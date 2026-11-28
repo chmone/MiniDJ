@@ -68,9 +68,10 @@ app.on('second-instance', () => showHud());
 
 /**
  * Resolves once a test driver may watch the app start. With MINIDJ_TEST_HOLD=1 (test mode only) the
- * app creates nothing until Playwright, having attached, calls `__playwright_run()`: what Playwright's
- * own loader does for a development build, which an installed app cannot load. Otherwise at once.
- * Defined as the app loads, so that it is there before Playwright calls it.
+ * app creates nothing until Playwright, having attached, calls `__playwright_run()`. Every test launch
+ * sets it, of the built app and of an installed one (see tests/support/launch.ts): given an
+ * `executablePath`, Playwright does not put in its own start-up loader, which would hold the app the
+ * same way. Otherwise at once. Defined as the app loads, so that it is there before Playwright calls it.
  */
 const attached: Promise<void> = testMode && process.env.MINIDJ_TEST_HOLD === '1'
   ? new Promise((resolve) => { (globalThis as Record<string, unknown>).__playwright_run = () => resolve(); })
