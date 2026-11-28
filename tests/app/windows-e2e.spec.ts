@@ -393,7 +393,9 @@ test('a routed app plays through MiniDJ, and survives MiniDJ being killed', asyn
     await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeLessThan(-70); await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeGreaterThan(-45);
     // The guard watching beside it, its beat file in that folder.
     helperProcesses();
-    expect(existsSync(join(app.userData, 'guard.beat')), `guard.beat in ${app.userData}`).toBe(true);
+    const beating = existsSync(join(app.userData, 'guard.beat'));
+    say(`guard.beat in the app's data folder: ${beating ? 'there' : 'MISSING'}`);
+    expect(beating).toBe(true);
     // Its exit code is printed after the timed checks: an error for a process that had already gone
     // with its parent's tree is no failure. That the app was ended is checked below.
     const killedAt = Date.now(); const kill = spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { encoding: 'utf8', timeout: 15000, windowsHide: true }); await expect.poll(() => run('audio', 'cable', 'status').render.state, { timeout: 5000 }).toBe('disabled'); const offMs = Date.now() - killedAt; await expect.poll(() => onScream(440), { timeout: 6000 }).toBeGreaterThan(-45); const backMs = Date.now() - killedAt; expect(Date.now() - killedAt).toBeLessThan(9000); tone.kill();
@@ -424,19 +426,23 @@ test('keypad keys work with another window in front, and only when armed', async
   let pad: ChildProcess | null = null;
   try {
     expect(await witness.ready(10000)).toBe(true);
-    h = await launchApp({ executablePath: exe }); const app = h; await expect.poll(async () => (await app.main<{ keypad: { available: boolean } }>('__minidj.bus.appState')).keypad.available, { timeout: 15000 }).toBe(true);
+    h = await launchApp({ executablePath: exe }); const app = h;
+    // The keypad's state and the treble, printed each time they are looked at.
+    const keypad = async () => { const k = (await app.main<AppState>('__minidj.bus.appState')).keypad; say(`keypad: ${JSON.stringify(k)}`); return k; };
+    const treble = async () => { const v = (await app.engineState())!.music.eqHighDb; say(`eqHighDb: ${v}`); return v; };
+    await expect.poll(async () => (await keypad()).available, { timeout: 15000 }).toBe(true);
     pad = spawn('notepad.exe'); pad.once('error', (e) => say(`notepad.exe could not run: ${e.message}`)); await sleep(2000);
     await expect.poll(() => inFront().split(':')[0]!.toLowerCase(), { timeout: 15000 }).toBe('notepad');
-    const armed = async () => (await app.main<{ keypad: { numLockOff: boolean } }>('__minidj.bus.appState')).keypad.numLockOff; if (!(await armed())) sendKeys('numlock');
+    const armed = async () => (await keypad()).numLockOff; if (!(await armed())) sendKeys('numlock');
     let from = witness.events.length;
-    sendKeys('kp9'); await expect.poll(async () => (await app.engineState())!.music.eqHighDb).toBeCloseTo(1.92, 1);
+    sendKeys('kp9'); await expect.poll(() => treble()).toBeCloseTo(1.92, 1);
     // Anything that did get through has reached the witness by now.
     await sleep(500);
     const whileArmed = witness.events.slice(from);
     say(`the witness saw, with the keypad armed: ${keysText(whileArmed)}`);
     expect(whileArmed.filter(isKp9)).toEqual([]);
     from = witness.events.length;
-    sendKeys('numlock', 'kp9'); await sleep(800); expect((await app.engineState())!.music.eqHighDb).toBeCloseTo(1.92, 1);
+    sendKeys('numlock', 'kp9'); await sleep(800); expect(await treble()).toBeCloseTo(1.92, 1);
     // With Num Lock on the keypad types again: the same key now reaches the window in front.
     const withNumLock = witness.events.slice(from);
     say(`the witness saw, with Num Lock on: ${keysText(withNumLock)}`);
@@ -528,6 +534,8 @@ test('with the microphone blocked for desktop apps the app never switches the ca
     run('audio', 'cable', 'off'); await expect.poll(cableState, { timeout: 15000 }).toBe('disabled'); cableOnHere = false;
     expect(allowed.status, 'recording from the cable with the switch on').toBe(0);
     expect(denied.status, 'recording from the cable with the switch off').not.toBe(0);
+    // Refused for want of access (E_ACCESSDENIED), not for any other reason a recording can fail.
+    expect(String(denied.json?.error ?? '')).toContain('0x80070005');
     micSwitches();
 
     h = await launchApp({ executablePath: exe });
