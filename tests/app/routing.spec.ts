@@ -73,6 +73,35 @@ test('minidj.log has the start, each take-hold and let-go with its reason, and t
   expect(text).not.toContain(`${process.env.HOME}/MiniDJ`);
 });
 
+// The final review, M2: Windows ending the session runs no shutdown steps; the cable goes off at once.
+const HUD_WINDOW = 'BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes("/hud/"))';
+test('the session ending switches the cable off at once, before Windows ends the app', async () => {
+  const f = fake(); const h = await launchApp({ env: f.env });
+  try {
+    await expect.poll(() => f.read().cable, { timeout: 10000 }).toBe('on');
+    // Windows sends every window the end of the session; the cable is off when the handler returns.
+    await h.main(`${HUD_WINDOW}.emit("session-end", { reasons: ["logoff"] })`);
+    expect(f.read().cable).toBe('off');
+    expect((f.read().calls as string[][]).map((c) => c.join(' ')).at(-1)).toBe('audio cable off');
+  } finally {
+    await h.close();
+  }
+});
+
+test('the session ending with the cable already off runs no helper command', async () => {
+  const f = fake(); writeFileSync(f.state, JSON.stringify({ ...f.read(), cable: 'absent' }));
+  const h = await launchApp({ env: f.env });
+  try {
+    await expect.poll(async () => (await h.main<{ routing: { problem: string } }>('__minidj.bus.appState')).routing.problem, { timeout: 10000 }).toBe('no-cable');
+    const before = f.read().calls.length;
+    await h.main(`${HUD_WINDOW}.emit("session-end", { reasons: ["shutdown"] })`);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(f.read().calls.length).toBe(before);
+  } finally {
+    await h.close();
+  }
+});
+
 test('a helper that never answers does not keep the app from quitting', async () => {
   const hang = join(mkdtempSync(join(tmpdir(), 'minidj-hang-')), 'hang.mjs'); writeFileSync(hang, 'setTimeout(() => {}, 8000);\n');
   const h = await launchApp({ env: { MINIDJ_HELPER: hang } });

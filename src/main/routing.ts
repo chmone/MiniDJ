@@ -127,6 +127,14 @@ export class RoutingManager extends EventEmitter {
   }
 
   /**
+   * Whether the cable may be on at this moment: known to be on, or to be switched off (which covers a
+   * cable being switched on now, before `state` says so). For the end of the Windows session.
+   */
+  get cableMayBeOn(): boolean {
+    return this.cable === 'on' || this.needOff;
+  }
+
+  /**
    * For the app's launch, before audio flows and whether or not `start()` ever comes: finds out
    * whether the cable is on and, as it is not held, switches it off. Until `start()`, ticks do
    * nothing but retry a switch-off that failed. A missing helper is not named before `start()`.

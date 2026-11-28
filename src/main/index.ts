@@ -8,7 +8,7 @@ import type { EngineState } from '../shared/state';
 import type { AppCommand } from './bus';
 import { Bus } from './bus';
 import { CABLE_SETUP_HELP, engineInputMatch, mayUseCable } from './cableConsent';
-import { HelperAudioCtl, NullAudioCtl, type AudioCtl } from './helper/audioCtl';
+import { HelperAudioCtl, NullAudioCtl, switchCableOffNow, type AudioCtl } from './helper/audioCtl';
 import { AudioClock, beatHealthy, GUARD_BEAT_MS, GuardClient, helperGuardDeps } from './helper/guardClient';
 import { foundHelper, resolveHelper, type HelperCommand } from './helper/helperPath';
 import { endRunsForExit, makeSpawner } from './helper/jsonProcess';
@@ -43,9 +43,10 @@ function microphoneAccess(): MicAccess {
 /**
  * Sends the chosen apps' sound through the cable into MiniDJ while MiniDJ can process it. Beside the
  * app runs a guard, which switches the cable off if MiniDJ dies or freezes; without a helper there is
- * no guard, and no routing either. Returns the shutdown step that gives the music back to the speakers.
+ * no guard, and no routing either. Returns the shutdown step that gives the music back to the
+ * speakers, and whether the cable may be on at this moment (for the end of the Windows session).
  */
-function routeThroughCable(bus: Bus, helper: HelperCommand | null, o: { routedApps: () => string[]; enabled: () => boolean; beatFile: string; events: (text: string) => void }): () => Promise<void> {
+function routeThroughCable(bus: Bus, helper: HelperCommand | null, o: { routedApps: () => string[]; enabled: () => boolean; beatFile: string; events: (text: string) => void }): { giveBack: () => Promise<void>; cableMayBeOn: () => boolean } {
   const ctl: AudioCtl = helper ? new HelperAudioCtl(helper) : new NullAudioCtl();
   // The guard is fed beats that are bad only while the cable may be on and no audio has flowed for a while.
   let guard: GuardClient | null = null;
@@ -79,13 +80,14 @@ function routeThroughCable(bus: Bus, helper: HelperCommand | null, o: { routedAp
   void attachRouting(routing, bus, { startAfter: guardLaunched });
   const routingTimer = setInterval(() => void routing.tick(), ROUTING_TICK_MS);
   bus.on('command', (c: AppCommand) => { if (c.cmd === 'setRouting') void routing.tick(); });
-  return async () => {
+  const giveBack = async () => {
     clearInterval(routingTimer);
     // The guard stands down only once the cable is known not to be on. Otherwise (the helper could
     // not be run, say) the beats end with the app, and the guard switches the cable off once
     // MiniDJ's process has gone.
     if (await giveBackForQuit(routing, guard) && guardTimer !== null) clearInterval(guardTimer);
   };
+  return { giveBack, cableMayBeOn: () => routing.cableMayBeOn };
 }
 
 // A helper still switching the cable on or routing an app when the app ends is stopped; one that
@@ -165,6 +167,22 @@ function start(): void {
     const inputMatch = () => engineInputMatch(testMode ? (process.env.MINIDJ_INPUT_MATCH ?? '') : current.musicInputMatch, cableAllowed);
     // Set once the app has begun to quit (see quitAfterSteps below).
     let quitting = false;
+    // A helper that is not there now was never found; one that is there but cannot be started later is tried again.
+    const helper = foundHelper(resolveHelper(process.env, process.resourcesPath, app.getAppPath(), process.platform));
+    // When Windows ends the session (shutdown, restart, sign-out) no shutdown step runs, and the app is
+    // ended soon after: a cable MiniDJ may use and that may be on is switched off at once, waiting at
+    // most SESSION_END_LIMIT_MS for the helper. Every window hears the end of the session; once is enough.
+    let sessionEnded = false;
+    // Set once routing runs (only when MiniDJ may use the cable).
+    let cableMayBeOn = (): boolean => false;
+    app.on('browser-window-created', (_e, win) => win.on('session-end', () => {
+      if (sessionEnded) return;
+      sessionEnded = true;
+      if (!helper || !cableMayBeOn()) return;
+      const r = switchCableOffNow(helper);
+      log.write('info', `The session is ending: the cable was switched off (helper exit ${r.code ?? 'none'}, ${Math.round(r.ms)} ms)`);
+      log.flushSync();
+    }));
     // The engine window, made again after a growing wait whenever its page process dies or the
     // window is destroyed, other than while the app is ending. Its configuration is the one of the
     // moment. Routing takes the apps back by its own rules once audio flows again.
@@ -179,8 +197,6 @@ function start(): void {
     const hud = new HudWindow(bus, link, current, quit);
     showHud = () => { if (!hud.visible) bus.command({ cmd: 'toggleHud' }); };
     createTray(bus, join(app.getAppPath(), 'resources/icon.png'), hud);
-    // A helper that is not there now was never found; one that is there but cannot be started later is tried again.
-    const helper = foundHelper(resolveHelper(process.env, process.resourcesPath, app.getAppPath(), process.platform));
     // Keys: on Windows from the helper's keyboard hook, so the keypad works whatever program is in
     // front (MINIDJ_FORCE_HELPER_KEYS=1 asks for it on any platform, in tests); elsewhere from
     // MiniDJ's own windows. One source at a time: while the hook is used, the windows' keys are not
@@ -194,9 +210,10 @@ function start(): void {
     // MiniDJ may use the cable. Setup is the only thing that installs the cable.
     const testApps = testMode ? process.env.MINIDJ_ROUTED_APPS : undefined;
     const routedApps = () => (testApps !== undefined ? testApps.split(',').map((a) => a.trim()).filter((a) => a !== '') : current.routedApps);
-    const giveBack = cableAllowed
+    const routed = cableAllowed
       ? routeThroughCable(bus, helper, { routedApps, enabled: () => current.routingOn, beatFile: join(app.getPath('userData'), 'guard.beat'), events: (text) => log.write('info', `Routing: ${text}`) })
       : null;
+    if (routed) cableMayBeOn = routed.cableMayBeOn;
     bus.on('command', (c: AppCommand) => {
       // Running Setup again is how MiniDJ comes to a cable it may use. Said on every platform.
       if (c.cmd === 'cableSetupHelp') void hud.showMessage(CABLE_SETUP_HELP).catch((e: unknown) => console.warn('Could not say how to set up the cable:', e));
@@ -212,7 +229,7 @@ function start(): void {
     // First, however the app was asked to quit: the keys stop (the hook's helper ends as its input
     // closes), and whatever a held key was turning is let go.
     shutdown.add('stop the keys', () => keys.stop());
-    if (giveBack) shutdown.add('give the music back to the speakers', giveBack);
+    if (routed) shutdown.add('give the music back to the speakers', routed.giveBack);
     // Last: what the steps above told the log is in the file before the app ends.
     shutdown.add('write the log', () => log.flush());
     let stepsDone = false;

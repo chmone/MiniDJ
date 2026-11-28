@@ -515,6 +515,20 @@ test('a default moved back from the cable while holding is told each time', asyn
   expect(events.filter((e) => e.startsWith('the cable had become'))).toHaveLength(2);
 });
 
+// The final review, M2: at the end of the Windows session the cable is switched off if it may be on.
+
+test('the cable may be on from the moment it is being switched on until it is known to be off', async () => {
+  let release!: () => void;
+  class Slow extends Fake { override async cableOn() { await new Promise<void>((r) => { release = r; }); return super.cableOn(); } }
+  const f = new Slow(); const { m, clock } = bare(f);
+  expect(m.cableMayBeOn).toBe(false);
+  const starting = m.start(); await vi.waitFor(() => expect(release).toBeDefined());
+  expect(m.cableMayBeOn).toBe(true); expect(m.state.cable).toBe('off');
+  release(); await starting; expect(m.cableMayBeOn).toBe(true); expect(m.state.cable).toBe('on');
+  m.onEngine(null); clock.t = 500; await m.tick();
+  expect(f.cable).toBe('off'); expect(m.cableMayBeOn).toBe(false);
+});
+
 // The final review, M1: the manager's own clock is one that cannot jump, as the guard's AudioClock is.
 
 test('a system clock set back as the engine stops does not keep the cable held', async () => {

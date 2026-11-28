@@ -7,7 +7,7 @@ test('the helper is found by override, then by platform', () => { expect(resolve
 import { chmodSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { HelperAudioCtl, NullAudioCtl } from '../../../src/main/helper/audioCtl';
+import { HelperAudioCtl, NullAudioCtl, SESSION_END_LIMIT_MS, switchCableOffNow } from '../../../src/main/helper/audioCtl';
 import { endRunsForExit, runJson } from '../../../src/main/helper/jsonProcess';
 
 const FAKE = resolve('tests/support/fake-helper.mjs');
@@ -188,6 +188,29 @@ test('a helper that is not there when MiniDJ starts was never found; one that is
   expect(foundHelper({ command: '/nonexistent/helper.exe', prefix: [], env: {} }, exists)).toBeNull();
   expect(foundHelper({ command: '/node', prefix: ['/x/gone.mjs'], env: {} }, exists)).toBeNull();
   expect(foundHelper(null, exists)).toBeNull();
+});
+
+// The final review, M2: when Windows ends the session no shutdown steps run, so the cable is switched
+// off at once, waiting at most about one and a half seconds for the helper.
+
+test('the cable is switched off at once, the helper waited for to its end', () => {
+  const f = fakeCtl({ cable: 'on' });
+  const helper = resolveHelper({ MINIDJ_HELPER: FAKE }, '/res', '/app', process.platform)!; helper.env.MINIDJ_FAKE_HELPER_STATE = f.file;
+  expect(switchCableOffNow(helper)).toMatchObject({ code: 0 });
+  expect(f.read().cable).toBe('off'); expect(f.read().calls).toEqual([['audio', 'cable', 'off']]);
+});
+
+test('a helper that hangs as the session ends is given up after about a second and a half', () => {
+  const script = join(mkdtempSync(join(tmpdir(), 'minidj-hang-')), 'hang.mjs'); writeFileSync(script, 'setTimeout(() => {}, 60000);\n');
+  const helper = resolveHelper({ MINIDJ_HELPER: script }, '/res', '/app', process.platform)!;
+  const started = Date.now();
+  expect(switchCableOffNow(helper)).toMatchObject({ code: null });
+  expect(Date.now() - started).toBeLessThan(SESSION_END_LIMIT_MS + 2000);
+  expect(SESSION_END_LIMIT_MS).toBe(1500);
+});
+
+test('a helper that cannot be started as the session ends is no error', () => {
+  expect(switchCableOffNow({ command: '/nonexistent/minidj-helper.exe', prefix: [], env: {} })).toMatchObject({ code: null });
 });
 
 test('the null controller is unavailable and answers with empty results', async () => {

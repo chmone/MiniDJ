@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import type { HelperCommand } from './helperPath';
 import { runJson, SpawnError } from './jsonProcess';
 
@@ -132,6 +133,25 @@ export class HelperAudioCtl implements AudioCtl {
 
   async routeSet(pid: number): Promise<number[]> { return pidsOf(await this.run(['audio', 'route', 'set', '--pid', String(pid)])); }
   async routeClear(pid: number): Promise<number[]> { return pidsOf(await this.run(['audio', 'route', 'clear', '--pid', String(pid)])); }
+}
+
+/** How long the end of the Windows session may wait for the helper to switch the cable off. */
+export const SESSION_END_LIMIT_MS = 1500;
+
+/**
+ * Switches the cable off at once, waiting for the helper at most `timeoutMs` (then it is given up):
+ * for the end of the Windows session, when no shutdown step runs and Windows ends the app soon
+ * after. Blocks the main process meanwhile, which is what is wanted then. Never throws. Returns the
+ * helper's exit code (null when it could not be started or was given up) and how long it took.
+ */
+export function switchCableOffNow(helper: HelperCommand, timeoutMs = SESSION_END_LIMIT_MS): { code: number | null; ms: number } {
+  const t0 = performance.now();
+  try {
+    const r = spawnSync(helper.command, [...helper.prefix, 'audio', 'cable', 'off'], { env: { ...process.env, ...helper.env }, timeout: timeoutMs, windowsHide: true, stdio: 'ignore' });
+    return { code: r.error ? null : r.status, ms: performance.now() - t0 };
+  } catch {
+    return { code: null, ms: performance.now() - t0 };
+  }
 }
 
 /** No helper on this machine: nothing to control, and every call answers with nothing. */
