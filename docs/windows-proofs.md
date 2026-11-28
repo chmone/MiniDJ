@@ -95,14 +95,25 @@ Each conclusion is what this run showed, on the machine described above.
 
 ## The installed app
 
-The proofs above tried the helper on its own. A later run tried MiniDJ the way a user gets it: built into its installer, installed on a fresh machine, and started from where the installer put it. MiniDJ itself ran here, not a stand-in, and the test tone stood in for Spotify. The results below are from that run.
+The proofs above tried the helper on its own. A later run tried MiniDJ the way a user gets it: built into its installer, installed on a fresh machine, and started from where the installer put it. MiniDJ itself ran here, not a stand-in, and the test tone stood in for Spotify. Every result below is from that run.
 
 ### Which run this is
 
-- **Run:** id 46098239012 of the "Windows proofs" workflow in this repository. Its three installed-app jobs (140835267588, 140835267550 and 140835267625) succeeded, and so did the proofs and the build of the installer.
-- **Commit:** the run was made on commit `24fc5b01d559c3470bce01ab17983a426ae6f18a`.
-- **Machine image:** the same as above: `windows-2025-vs2026`, version 20261123.321.1, Windows Server 2025 Datacenter, 10.0.26100.
+- **Run:** id 46101297351 of the "Windows proofs" workflow in this repository. Its three installed-app jobs (140844843726, 140844843791 and 140844843767) succeeded, and so did the proofs and the build of the installer.
+- **Commit:** the run was made on commit `5da190df8573b1b34cb7688a28cdaadacf09f093`.
+- **Machine image:** the same as above, `win25-vs2026` version 20261123.321.1 (the job logs call it `windows-2025-vs2026`): Windows Server 2025 Datacenter, 10.0.26100.
 - **Installer:** `MiniDJ-Setup-0.1.0.exe`, built in the same run.
+
+### How the installed app was driven
+
+Setup put MiniDJ where a user's copy goes, but the app was not started the way a person starts it. The test tool (Playwright) started the installed `MiniDJ.exe` itself, in MiniDJ's test mode (`MINIDJ_TEST=1`):
+
+- The app's start was held until the tool had attached to it.
+- Its data folder was one the test made, given in `MINIDJ_USER_DATA`.
+- The apps to route (`minidj-helper.exe`, so the test tone stood in for Spotify) and the input to listen to ("CABLE Output") came from environment variables.
+- It recorded from the real sound devices, not Chromium's fake ones (`MINIDJ_REAL_DEVICES=1`).
+
+Everything else, from the installed files to the cable, the guard and the keyboard hook, was the real thing.
 
 ### More terms
 
@@ -129,12 +140,12 @@ Each part recorded the default playback and recording devices before Setup. It t
 
 ### What Setup left
 
-- **fresh:** Setup took 27.8 s, installing the cable along with MiniDJ. Afterwards:
+- **fresh:** Setup took 25.1 s, installing the cable along with MiniDJ. Afterwards:
   - the cable was present and switched off on every endpoint ("CABLE Input", "CABLE In 16ch" and "CABLE Output");
   - the record read `CableInstalledByMiniDJ` 1 and `ManageCable` 1, and both markers were there;
   - the sign-in check and the shortcut were there;
   - Scream was still the default playback device.
-- **preinstalled:** Setup took 15.3 s. Afterwards:
+- **preinstalled:** Setup took 12.9 s. Afterwards:
   - the cable was switched off on every endpoint;
   - the record read `ManageCable` 1, with no `CableInstalledByMiniDJ`, and only `managed-by-minidj` was there;
   - the sign-in check and the shortcut were there.
@@ -149,35 +160,36 @@ Each part recorded the default playback and recording devices before Setup. It t
 
 ### A routed tone through the installed app, and closing it
 
-- **The routed tone.**
+- **The routed tone**, in both managed legs:
   - The tone played on Scream at -12.0 dB before MiniDJ started.
-  - MiniDJ switched the cable on within half a second of its windows being up (0.3 s in fresh, 0.4 s in preinstalled), and its input was the cable within a second.
-  - The probe read -13.7 dB (fresh) and -13.1 dB (preinstalled).
-  - Muting MiniDJ silenced Scream (-200.0 dB in both legs), and unmuting brought the tone back (-12.0 dB). So the tone reached the speakers only through MiniDJ.
-- **Closing it** (as the test tool closes an app) took 247 ms in fresh and 191 ms in preinstalled. The cable was off afterwards, and the guard's log was empty: MiniDJ had switched the cable off itself.
+  - The cable was on 0.4 s after MiniDJ's engine window appeared, and MiniDJ's input was the cable 0.9 s after it.
+  - The probe read -13.2 dB (fresh) and -14.7 dB (preinstalled).
+  - Muting MiniDJ silenced Scream (-200.0 dB), and unmuting brought the tone back (-12.0 dB). So the tone reached the speakers only through MiniDJ.
+- **Closing it** (as the test tool closes an app) took 182 ms in fresh and 209 ms in preinstalled. The cable was off afterwards, and the guard's log was empty: MiniDJ had switched the cable off itself.
 - **Quitting normally** (MiniDJ's own Quit): the cable came on as MiniDJ started and was off after it quit, again with the guard's log empty.
 
 ### Killed outright
 
-The helper starts the guard again from its own command line, and the heartbeat file's path is on that line. So that the path's survival would show, MiniDJ's data folder was put under a path with a space and a letter outside ASCII (`...\Temp\MiniDJ test é\...`). The guard ran with that path whole: `--beat-file "C:\Users\RUNNER~1\AppData\Local\Temp\MiniDJ test é\minidj-XAEdGI\guard.beat"`.
+The helper starts the guard again from its own command line, and the heartbeat file's path is on that line. So that the path's survival would show, MiniDJ's data folder was put under a path with a space and a letter outside ASCII (`...\Temp\MiniDJ test é\...`). In both legs the guard ran with that path whole; in fresh: `--beat-file "C:\Users\RUNNER~1\AppData\Local\Temp\MiniDJ test é\minidj-dy5qCn\guard.beat"`.
 
-With the tone routed through MiniDJ, every MiniDJ process and everything they had started were killed (`taskkill /F /T`, exit 0). The probe had read -21.3 dB in fresh and -16.5 dB in preinstalled.
-
-- **fresh:** the cable read off 486 ms after the kill, and the tone was heard on Scream in the recording that ended 2511 ms after it.
-- **preinstalled:** the cable read off at 197 ms, and the tone was heard again in the recording that ended at 2216 ms.
-- **In both legs**, the guard's log said why it had acted: `{"event":"cable-off","reason":"parent"}`, that is, MiniDJ's process was gone. The limits were 5 s for the cable and 6 s for the tone.
+- **The setup:** the tone played on Scream at -12.0 dB before MiniDJ started, and then through MiniDJ (probe -14.2 dB in fresh, -21.1 dB in preinstalled; Scream -200.0 dB while muted and -12.0 dB unmuted).
+- **The kill:** MiniDJ's processes and everything under them were killed (`taskkill /F /T /IM MiniDJ.exe`, exit 0, nine processes ended). The guard is started on its own, not under MiniDJ, so it was not among them (as in P11), and it went on watching.
+- **fresh:** the cable read off 469 ms after the kill, and the tone was heard on Scream in the recording that ended 2490 ms after it.
+- **preinstalled:** the cable read off at 478 ms, and the tone was heard again in the recording that ended at 2504 ms.
+- **In both legs**, the guard's log said why it had acted: `{"event":"cable-off","reason":"parent"}`, that is, MiniDJ's process was gone.
+- **The limits applied:** the cable off and the tone back on Scream, each within 5 s of the kill.
 
 ### The keypad with another window in front
 
 This was checked in all three legs, with MiniDJ running, the keypad armed and Notepad the window in front ("notepad: Untitled - Notepad", as Windows reported it). The witness was started before MiniDJ. Windows asks the newest keyboard hook first, so the witness saw only what MiniDJ let through, as a window would.
 
 - **Armed:** keypad `9` raised MiniDJ's HIGH by one step, to +1.92 dB, and the witness saw nothing of the key: MiniDJ swallowed it.
-- **Num Lock on:** keypad `9` left HIGH at +1.92 dB, and the witness saw it (and Num Lock): it went on to the window in front.
+- **Num Lock on:** keypad `9` left HIGH at +1.92 dB, and the witness saw it, after Num Lock itself: it went on to the window in front.
 
 ### The declined leg
 
 - MiniDJ showed `NOT SET UP`. It was given no input at all, although it was told to listen to "CABLE Output", as in the other legs. After 8 s its input was still missing, and its routing state was "not set up".
-- The cable stayed switched on, on every endpoint, while MiniDJ ran and after it quit. The tone stayed on Scream (-12.0 dB each time it was checked).
+- The cable stayed switched on, on every endpoint, while MiniDJ ran and after it quit. The tone stayed on Scream: -12.0 dB before MiniDJ started, while it ran, and after it quit.
 - MiniDJ's data folder held Chromium's usual files and no heartbeat file: no guard was started.
 
 ### The microphone switch
@@ -186,30 +198,36 @@ Recording from the cable needs Windows' switch **Let desktop apps access your mi
 
 - **The switch itself.** With it on, the helper could record from the cable. With it off, Windows refused: `Access is denied` (0x80070005).
 - **Off when MiniDJ starts.**
+  - The tone played on Scream (-12.0 dB) before MiniDJ started.
   - Electron (the framework MiniDJ is built on) reported the microphone as denied.
-  - MiniDJ showed `MIC BLOCKED` and did not switch the cable on: it was off at five checks over five seconds.
-  - When the switch went on, Electron reported the microphone as granted at once. MiniDJ held the cable 913 ms after the switch and was recording from it.
+  - MiniDJ reported the microphone as blocked, and the HUD showed `MIC BLOCKED`.
+  - From before MiniDJ started until the checks ended, the cable was read 35 times, at most 212 ms apart, over 5.7 s: no endpoint was on in any of them. Reads that close together would have caught the cable on even for one of MiniDJ's half-second routing steps.
+  - Over the same time the tone stayed on Scream, at -12.0 dB in each of three recordings.
+  - When the switch went on, Electron reported the microphone as granted the first time it was asked. MiniDJ held the cable 394 ms after the switch and was recording from it.
 - **Off while MiniDJ plays.**
-  - The setup: the tone was routed through MiniDJ (probe -12.0 dB), and MiniDJ was muted, so that Scream played only what came straight from the tone (-200.0 dB while it went through MiniDJ).
-  - After the switch went off, MiniDJ reported the microphone as blocked by 929 ms. That is the state the HUD shows as `MIC BLOCKED`.
-  - Every cable endpoint was off by 946 ms.
-  - The tone was heard on Scream in the recording that ended 2048 ms after the switch.
+  - The setup: the tone was routed through MiniDJ (probe -14.1 dB), and MiniDJ was muted, so that Scream played only what came straight from the tone (-200.0 dB while it went through MiniDJ).
+  - After the switch went off, Electron reported the microphone as denied the first time it was asked, and MiniDJ reported it as blocked by 966 ms.
+  - Every cable endpoint was off by 981 ms.
+  - The tone was heard on Scream in the recording that ended 2110 ms after the switch.
+  - The HUD then showed `MIC BLOCKED`.
 - **On again.**
-  - MiniDJ held the cable by 406 ms, and every endpoint was on by 422 ms.
-  - Scream was silent again (the tone back through the muted MiniDJ) in the recording that ended 2046 ms after the switch.
-  - Unmuted, the probe read -12.2 dB and Scream -12.0 dB.
+  - MiniDJ held the cable by 396 ms, and every endpoint was on by 412 ms.
+  - Scream was silent again (the tone back through the muted MiniDJ) in the recording that ended 2038 ms after the switch.
+  - Unmuted, the probe read -12.0 dB and Scream -12.0 dB.
 
 ### The upgrade and the uninstall
 
 - **The upgrade.**
-  - Setup, run again over the installed app, took 6.3 s (fresh), 5.3 s (preinstalled) and 6.1 s (declined).
+  - Setup, run again over the installed app, took 6.4 s (fresh), 5.6 s (preinstalled) and 6.4 s (declined).
   - A file put beside `MiniDJ.exe` before the upgrade was gone afterwards, so the old version was removed first.
   - In the managed legs the cable had been switched on before the upgrade, and it was off on every endpoint after it.
   - In every leg the record, the markers, the sign-in check, the shortcut and the defaults were as after the first install.
-- **The silent uninstall.** The uninstaller that Windows lists (`"...\Uninstall MiniDJ.exe" /currentuser /S`) only copies itself to the temporary folder (`~nsuA.tmp\Un_A.exe`), starts the copy and exits; the copy does the work. The uninstaller that Windows lists exited with 0 in every leg. The copy exited with 0 after 2.2 s (fresh), 1.2 s (preinstalled) and 2.9 s (declined).
+- **The silent uninstall.**
+  - **How it runs:** Windows lists the uninstaller as `"C:\Users\runneradmin\AppData\Local\Programs\minidj\Uninstall MiniDJ.exe" /currentuser /S`. That program only copies itself to the temporary folder (`C:\Users\RUNNER~1\AppData\Local\Temp\~nsuA.tmp\Un_A.exe`), starts the copy and exits; the copy does the work.
+  - **Exit codes:** the listed uninstaller exited with 0 in every leg. The copy exited with 0 after 1.3 s (fresh), 1.4 s (preinstalled) and 1.7 s (declined).
   - **What stays:** the cable driver, in every leg, and the record (fresh: 1 and 1; preinstalled: `ManageCable` 1; declined: nothing).
   - **The cable:** in the managed legs it had been switched on before the uninstall, and it was off on every endpoint after it. In declined it stayed on.
-  - **What goes:** `MiniDJ.exe` and its folder, the sign-in check and the shortcut.
+  - **What goes:** `MiniDJ.exe`, MiniDJ's install folder, the sign-in check and the shortcut.
   - **The defaults:** playback stayed on Scream, with the id from before Setup, in every leg. Recording was unchanged in declined. In the managed legs there was no recording default, since the cable was off.
 
 ## What this does not prove
@@ -221,6 +239,7 @@ Recording from the cable needs Windows' switch **Let desktop apps access your mi
 - Recording from the cable needed the machine's microphone privacy setting turned on, which the test setup did itself. The installed-app run switched it off and on in the registry, not in the Settings app.
 - In P9 to P11 the guard watched a stand-in process. The installed-app run showed MiniDJ itself killed, but a frozen MiniDJ was shown only with the stand-in (P10).
 - Setup was only run silently, so none of the questions and messages of an ordinary install were seen. That includes Windows' permission prompt for installing VB-CABLE, Setup's question about a cable that is already there, and the messages at uninstall.
+- The installed app was started by the test tool, in its test mode. Nothing here shows it started as a person starts it, from the Start menu or by Setup when it ends, with its settings in their usual place.
 - Times come from two-second recordings, so they cannot show anything faster than about two seconds.
 
 These points are checked by hand in the preview checklist (`docs/preview-checklist.md`), which is written when the preview is handed over.
