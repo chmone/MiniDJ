@@ -89,6 +89,16 @@ const cableState = () => run('audio', 'cable', 'status').render?.state as string
 /** As onScream and cableState, with the job's helper. */
 const onScreamJob = (hz: number) => runJob('test', 'listen', '--loopback', 'Scream', '--hz', String(hz), '--seconds', '2').toneDb as number;
 const cableStateJob = () => runJob('audio', 'cable', 'status').render?.state as string | undefined;
+/**
+ * Prints, with the job's helper, every sound session Windows lists for the program `exeName`: its process,
+ * the device it is on and whether it is active. For finding out why a routed app is or is not moved.
+ */
+function printSessions(label: string, exeName: string): void {
+  const r = runHelper(['audio', 'sessions'], jobHelper);
+  const mine = ((r.json?.sessions ?? []) as SessionRow[]).filter((x) => x.exe.toLowerCase() === exeName.toLowerCase());
+  say(`sessions of ${exeName} ${label}: ${mine.length ? mine.map((x) => `[${x.pid}] ${x.device}${x.active ? ' (active)' : ' (inactive)'}`).join('; ') : 'none'}`);
+}
+interface SessionRow { pid: number; exe: string; device: string; deviceId: string; active: boolean }
 
 /** Every endpoint of the cable (both sides and "CABLE In 16ch") as `name: state`, from one `audio cable status`. */
 function cableEndpoints(): string[] {
@@ -494,7 +504,9 @@ test('a cable remembered as the default is not left the default: Scream is the d
     const held = defaultsNow(); say(`MiniDJ held the cable ${Date.now() - launchedAt} ms after the launch began; the default playback device then: ${held.renderName}`);
     expect(held.renderName).toContain('Scream');
     await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
+    printSessions('when MiniDJ held the cable', TONE_EXE);
     await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
+    printSessions('after the probe', TONE_EXE); await sleep(4000); printSessions('4 s later', TONE_EXE); await routingNow(app);
     // Through MiniDJ, and played on Scream: muted, Scream is silent; unmuted, the tone is on Scream again.
     await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeLessThan(-70);
     await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeGreaterThan(-45);
@@ -593,6 +605,7 @@ test('after MiniDJ is killed, the next MiniDJ takes the routed app back with onl
     const launchedAt = Date.now();
     second = await launchApp({ executablePath: exe, env }); const b = second;
     await expect.poll(async () => (await routingNow(b)).holding, { timeout: 30000 }).toBe(true);
+    printSessions('when the new MiniDJ held the cable', CRASH_EXE); await sleep(4000); printSessions('4 s later', CRASH_EXE); await routingNow(b);
     await expect.poll(() => probe440(b), { timeout: 30000 }).toBeGreaterThan(-45);
     say(`the new MiniDJ heard the tone ${Date.now() - launchedAt} ms after its launch began`);
     const r = await recording;
@@ -613,6 +626,7 @@ test('after MiniDJ is killed, the next MiniDJ takes the routed app back with onl
     expect(log.indexOf('Routing: took hold of the cable', cleared)).toBeGreaterThan(cleared);
     second = null; await b.close();
   } finally {
+    if (second) { const f = join(second.userData, 'minidj.log'); say(`the new MiniDJ's log, at the end:\n${existsSync(f) ? readFileSync(f, 'utf8').trim() : '(none)'}`); }
     await closeLeftOpen(second); await closeLeftOpen(first);
     // The player's route is not left in Windows' memory for the tests after this one.
     runHelper(['audio', 'route', 'clear', '--exe', CRASH_EXE], jobHelper);
@@ -648,6 +662,7 @@ test('Windows going to sleep lets go of the cable, and waking takes the routed a
     const wokeAt = Date.now();
     await app.app.evaluate(({ powerMonitor }) => { powerMonitor.emit('resume'); });
     await expect.poll(async () => (await routingNow(app)).holding, { timeout: 15000 }).toBe(true); const holdMs = Date.now() - wokeAt;
+    printSessions('after the wake, once MiniDJ held the cable', SLEEP_EXE); await sleep(4000); printSessions('4 s later', SLEEP_EXE); await routingNow(app);
     await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45); const heardMs = Date.now() - wokeAt;
     say(`after the wake event: MiniDJ held the cable at ${holdMs} ms and heard the tone at ${heardMs} ms`);
     await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70);
