@@ -56,7 +56,7 @@ test('the remaining actions put no discontinuity in the sound either', () => {
 });
 test('normalize restarts the bass alternations', () => { const ch = make(); tap(ch, 'music_bass_drop'); tap(ch, 'music_normalize'); tap(ch, 'music_bass_drop'); expect(ch.state().eqLowDb).toBe(-12); tap(ch, 'bass_cut_boost'); tap(ch, 'music_normalize'); tap(ch, 'bass_cut_boost'); expect(ch.state().eqLowDb).toBe(-12); });
 test('mashing keys keeps every value finite and in range', () => {
-  const ch = make(); let seed = 7; const rnd = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32; const ids = ['low_down','low_up','mid_down','mid_up','high_down','high_up','filter_down','filter_up','filter_toggle','music_down','music_up','music_mute','clutch','music_bass_drop'] as const;
+  const ch = make(); let seed = 7; const rnd = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32; const ids = ['low_down','low_up','mid_down','mid_up','high_down','high_up','filter_down','filter_up','filter_toggle','music_down','music_up','music_mute','clutch','music_bass_drop','high_down_big','high_up_big','mid_down_big','mid_up_big','low_down_big','low_up_big','filter_down_big','filter_up_big','music_down_big','music_up_big','eq_kill','eq_reset','filter_center','reset_all'] as const;
   for (let i = 0; i < 400; i++) { ch.handle({ id: ids[Math.floor(rnd() * ids.length)]!, phase: rnd() < 0.6 ? 'down' : 'up' }); const l = sine(200, 2, 256), r = l.slice(); ch.process(l, r, 256); for (const v of l) expect(Number.isFinite(v)).toBe(true); }
   const s = ch.state(); for (const v of [s.eqLowDb, s.eqMidDb, s.eqHighDb]) { expect(v).toBeGreaterThanOrEqual(-12); expect(v).toBeLessThanOrEqual(12); } expect(Math.abs(s.filterPos)).toBeLessThanOrEqual(12); expect(s.gainDb).toBeGreaterThanOrEqual(-60); expect(s.gainDb).toBeLessThanOrEqual(12);
 });
@@ -74,4 +74,81 @@ test('a channel started muted, clutched or faded is so from its first frame', ()
   expect(level(new MusicChannel(SR, DEFAULT_FEEL, { ...base, muted: true }), 0.06)).toBeLessThan(-100);
   expect(level(new MusicChannel(SR, DEFAULT_FEEL, { ...base, clutched: true }), 0.06)).toBeCloseTo(open - 30, 0);
   expect(level(new MusicChannel(SR, DEFAULT_FEEL, { ...base, fadedOut: true }), 0.06)).toBeCloseTo(open - 30, 0);
+});
+const home = { eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, gainDb: 0, muted: false, clutched: false, fadedOut: false };
+test('big moves: 6 dB on each EQ band and the volume, 4 positions on the filter, and they stop at the ends', () => {
+  const ch = make();
+  tap(ch, 'high_up_big'); expect(ch.state().eqHighDb).toBeCloseTo(6, 6); tap(ch, 'high_up_big', 2); expect(ch.state().eqHighDb).toBe(12);
+  tap(ch, 'mid_down_big'); expect(ch.state().eqMidDb).toBeCloseTo(-6, 6); tap(ch, 'mid_down_big', 2); expect(ch.state().eqMidDb).toBe(-12);
+  tap(ch, 'low_up_big'); tap(ch, 'low_down_big', 2); expect(ch.state().eqLowDb).toBeCloseTo(-6, 6);
+  tap(ch, 'music_down_big'); expect(ch.state().gainDb).toBeCloseTo(-6, 6); tap(ch, 'music_up_big', 4); expect(ch.state().gainDb).toBe(12);
+  tap(ch, 'music_down_big', 13); expect(ch.state().gainDb).toBe(-60);
+  tap(ch, 'filter_down_big'); expect(ch.state().filterPos).toBeCloseTo(-4, 6); tap(ch, 'filter_down_big', 3); expect(ch.state().filterPos).toBe(-12);
+  tap(ch, 'filter_up_big'); expect(ch.state().filterPos).toBeCloseTo(-8, 6);
+});
+test('a big move goes on from where a tap is heading, and holding its key moves it once', () => {
+  const ch = make(); ch.handle({ id: 'high_up', phase: 'down' }); ch.handle({ id: 'high_up', phase: 'up' }); ch.handle({ id: 'high_up_big', phase: 'down' }); run(ch, 2);
+  expect(ch.state().eqHighDb).toBeCloseTo(7.92, 6); ch.handle({ id: 'high_up_big', phase: 'up' }); run(ch, 1); expect(ch.state().eqHighDb).toBeCloseTo(7.92, 6);
+});
+test('a big filter move that reaches or crosses the centre stops on it, and the next one moves on', () => {
+  const ch = make(); tap(ch, 'filter_down', 2); tap(ch, 'filter_up_big'); expect(ch.state().filterPos).toBe(0);
+  tap(ch, 'filter_up_big'); expect(ch.state().filterPos).toBeCloseTo(4, 6); tap(ch, 'filter_down_big'); expect(ch.state().filterPos).toBe(0);
+  tap(ch, 'filter_down_big'); expect(ch.state().filterPos).toBeCloseTo(-4, 6);
+});
+test('the EQ kill takes every band to -12, and the second press brings back what they were', () => {
+  const ch = make(); tap(ch, 'high_up'); tap(ch, 'mid_down', 2); tap(ch, 'low_up_big');
+  tap(ch, 'eq_kill'); let s = ch.state(); expect([s.eqLowDb, s.eqMidDb, s.eqHighDb]).toEqual([-12, -12, -12]);
+  tap(ch, 'high_up'); // a band moved while killed comes back to where it was before the kill too
+  tap(ch, 'eq_kill'); s = ch.state(); expect(s.eqLowDb).toBeCloseTo(6, 6); expect(s.eqMidDb).toBeCloseTo(-3.84, 6); expect(s.eqHighDb).toBeCloseTo(1.92, 6);
+});
+test('EQ reset, reset all and normalize end a kill', () => {
+  for (const id of ['eq_reset', 'reset_all', 'music_normalize'] as const) {
+    const ch = make(); tap(ch, 'high_up_big'); tap(ch, 'eq_kill'); tap(ch, id); let s = ch.state(); expect([s.eqLowDb, s.eqMidDb, s.eqHighDb], id).toEqual([0, 0, 0]);
+    tap(ch, 'eq_kill'); s = ch.state(); expect([s.eqLowDb, s.eqMidDb, s.eqHighDb], id).toEqual([-12, -12, -12]);
+  }
+});
+test('EQ reset brings the three bands to zero, restarts the bass alternations, and leaves the rest', () => {
+  const ch = make(); tap(ch, 'high_up', 2); tap(ch, 'mid_down'); tap(ch, 'music_bass_drop'); tap(ch, 'music_down'); tap(ch, 'filter_down');
+  tap(ch, 'eq_reset'); const s = ch.state(); expect([s.eqLowDb, s.eqMidDb, s.eqHighDb]).toEqual([0, 0, 0]); expect(s.gainDb).toBeCloseTo(-2, 6); expect(s.filterPos).toBeCloseTo(-1, 6);
+  tap(ch, 'music_bass_drop'); expect(ch.state().eqLowDb).toBe(-12);
+});
+test('filter to centre centres the dial and leaves the switch as it was', () => {
+  const ch = make(); tap(ch, 'filter_up', 5); tap(ch, 'filter_toggle'); tap(ch, 'filter_center'); expect(ch.state()).toMatchObject({ filterPos: 0, filterOn: false });
+  tap(ch, 'filter_toggle'); tap(ch, 'filter_down_big'); tap(ch, 'filter_center'); expect(ch.state()).toMatchObject({ filterPos: 0, filterOn: true });
+});
+test('reset all brings every control home in one press, and the channel sounds as a fresh one', () => {
+  const ch = make(); tap(ch, 'high_up', 2); tap(ch, 'mid_down_big'); tap(ch, 'low_up_big'); tap(ch, 'filter_down_big'); tap(ch, 'filter_toggle'); tap(ch, 'music_down_big'); tap(ch, 'music_mute'); tap(ch, 'clutch'); tap(ch, 'music_clutch_fade');
+  ch.handle({ id: 'reset_all', phase: 'down' }); ch.handle({ id: 'reset_all', phase: 'up' }); run(ch, 0.5);
+  expect(ch.state()).toMatchObject(home);
+  for (const hz of [100, 1000, 8000]) expect(Math.abs(level(ch, 0.5, hz) - level(make(), 0.5, hz))).toBeLessThan(0.05);
+});
+test("a big move, the kill or a reset during a hold ends the hold, and the held key's release changes nothing", () => { // Review Focus 4
+  for (const [id, high] of [['high_up_big', 3.42 + 6], ['eq_kill', -12], ['eq_reset', 0], ['reset_all', 0]] as const) {
+    const ch = make(); ch.handle({ id: 'high_up', phase: 'down' }); run(ch, 0.5); // 1.92, then 0.25 s of hold at 6 dB/s
+    ch.handle({ id, phase: 'down' }); ch.handle({ id, phase: 'up' }); run(ch, 0.5); expect(ch.state().eqHighDb, id).toBeCloseTo(high, 6); // a hold left turning would read 6.42
+    ch.handle({ id: 'high_up', phase: 'up' }); run(ch, 1); expect(ch.state().eqHighDb, id).toBeCloseTo(high, 6);
+  }
+});
+test('the new actions put no discontinuity in the sound', () => {
+  const steady = 2 * Math.sin(Math.PI * 1000 / SR);
+  const actions: MusicActionId[] = ['high_up_big', 'mid_down_big', 'low_up_big', 'filter_down_big', 'music_down_big', 'eq_kill', 'eq_kill', 'filter_up_big', 'music_up_big', 'eq_reset', 'filter_center', 'music_mute', 'clutch', 'music_clutch_fade', 'reset_all'];
+  for (let phase = 0; phase < 16; phase++) {
+    const ch = make(); const n = SR * 4; const l = sine(1000, 0.1, n, SR, (phase / 16) * 2 * Math.PI), r = l.slice(); let a = 0;
+    for (let i = 0; i < n; i += 128) { if (i % 9600 === 4864 && a < actions.length) ch.handle({ id: actions[a++]!, phase: 'down' }); ch.process(l.subarray(i, i + 128), r.subarray(i, i + 128), 128); }
+    let peak = 0; for (const v of l) peak = Math.max(peak, Math.abs(v));
+    expect(maxDelta(l, 4800)).toBeLessThan(steady * peak * 1.08);
+    expect(ch.state()).toMatchObject(home);
+  }
+});
+test('reset all from the far ends puts no discontinuity in the sound', () => { // Review Focus 5
+  const steady = 2 * Math.sin(Math.PI * 1000 / SR);
+  for (let phase = 0; phase < 16; phase++) {
+    const ch = make();
+    tap(ch, 'music_down_big', 10); tap(ch, 'high_up_big', 2); tap(ch, 'mid_down_big', 2); tap(ch, 'low_down_big', 2); tap(ch, 'filter_up_big', 3); tap(ch, 'filter_toggle'); tap(ch, 'music_mute'); tap(ch, 'clutch'); tap(ch, 'music_clutch_fade');
+    const n = SR; const l = sine(1000, 0.1, n, SR, (phase / 16) * 2 * Math.PI), r = l.slice();
+    for (let i = 0; i < n; i += 128) { if (i === 4864) ch.handle({ id: 'reset_all', phase: 'down' }); ch.process(l.subarray(i, i + 128), r.subarray(i, i + 128), 128); }
+    let peak = 0; for (const v of l) peak = Math.max(peak, Math.abs(v));
+    expect(maxDelta(l, 4800)).toBeLessThan(steady * peak * 1.08);
+    expect(ch.state()).toMatchObject(home);
+  }
 });

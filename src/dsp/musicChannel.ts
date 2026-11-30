@@ -1,7 +1,7 @@
 import { DEFAULT_FEEL, type ActionEvent, type Feel } from '../shared/actions';
 import { clamp, dbToGain } from '../shared/math';
 import {
-  CLUTCH_DB, CLUTCH_DOWN_SECONDS, CLUTCH_UP_SECONDS, FADE_SECONDS, FILTER_POS_LIMIT, FILTER_SWITCH_SECONDS,
+  BIG_EQ_STEP_DB, BIG_FILTER_STEP, BIG_GAIN_STEP_DB, CLUTCH_DB, CLUTCH_DOWN_SECONDS, CLUTCH_UP_SECONDS, FADE_SECONDS, FILTER_POS_LIMIT, FILTER_SWITCH_SECONDS,
   MUSIC_EQ_LIMIT_DB, MUSIC_EQ_STEP_DB, MUSIC_GAIN_MAX_DB, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_STEP_DB, MUTE_FADE_SECONDS,
 } from '../shared/music';
 import type { MusicState } from '../shared/state';
@@ -63,6 +63,10 @@ export class MusicChannel {
   private filterOn = true;
   private bassDropIndex = 0;
   private bassCutIndex = 0;
+  private killed = false;
+  private killLow = 0;   // what the bands were heading to when the EQ was killed
+  private killMid = 0;
+  private killHigh = 0;
 
   private readonly scratchL = new Float32Array(CHUNK);
   private readonly scratchR = new Float32Array(CHUNK);
@@ -158,7 +162,69 @@ export class MusicChannel {
         this.bassDropIndex = 0;
         this.bassCutIndex = 0;
         break;
+      case 'high_down_big': this.bigEq(this.highStep, this.high, -BIG_EQ_STEP_DB); break;
+      case 'high_up_big': this.bigEq(this.highStep, this.high, BIG_EQ_STEP_DB); break;
+      case 'mid_down_big': this.bigEq(this.midStep, this.mid, -BIG_EQ_STEP_DB); break;
+      case 'mid_up_big': this.bigEq(this.midStep, this.mid, BIG_EQ_STEP_DB); break;
+      case 'low_down_big': this.bigEq(this.lowStep, this.low, -BIG_EQ_STEP_DB); break;
+      case 'low_up_big': this.bigEq(this.lowStep, this.low, BIG_EQ_STEP_DB); break;
+      case 'filter_down_big': this.bigFilter(-BIG_FILTER_STEP); break;
+      case 'filter_up_big': this.bigFilter(BIG_FILTER_STEP); break;
+      case 'music_down_big':
+        this.volumeStep.cancel();
+        this.volume.moveTo(clamp(this.volume.target - BIG_GAIN_STEP_DB, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_MAX_DB));
+        break;
+      case 'music_up_big':
+        this.volumeStep.cancel();
+        this.volume.moveTo(clamp(this.volume.target + BIG_GAIN_STEP_DB, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_MAX_DB));
+        break;
+      case 'eq_kill':
+        this.cancelEqHolds();
+        if (this.killed) {
+          this.killed = false;
+          this.low.moveTo(this.killLow);
+          this.mid.moveTo(this.killMid);
+          this.high.moveTo(this.killHigh);
+        } else {
+          this.killed = true;
+          this.killLow = this.low.target;
+          this.killMid = this.mid.target;
+          this.killHigh = this.high.target;
+          this.low.moveTo(-MUSIC_EQ_LIMIT_DB);
+          this.mid.moveTo(-MUSIC_EQ_LIMIT_DB);
+          this.high.moveTo(-MUSIC_EQ_LIMIT_DB);
+        }
+        break;
+      case 'eq_reset': this.resetEq(); break;
+      case 'filter_center':
+        this.dialStep.cancel();
+        this.dial.moveTo(0);
+        break;
+      case 'reset_all':
+        this.resetEq();
+        this.dialStep.cancel();
+        this.dial.moveTo(0);
+        this.volumeStep.cancel();
+        this.volume.moveTo(0);
+        if (!this.filterOn) {
+          this.filterOn = true;
+          this.filterMix.moveTo(1, FILTER_SWITCH_SECONDS);
+        }
+        if (this.muted) {
+          this.muted = false;
+          this.muteGain.moveTo(1, MUTE_FADE_SECONDS);
+        }
+        if (this.clutched) {
+          this.clutched = false;
+          this.clutchAmount.moveTo(0, CLUTCH_UP_SECONDS);
+        }
+        if (this.fadedOut) {
+          this.fadedOut = false;
+          this.fadeOffset.moveTo(0, CLUTCH_FADE_UP_SECONDS);
+        }
+        break;
       case 'music_normalize':
+        this.killed = false;
         this.setLow(0);
         this.bassDropIndex = 0;
         this.bassCutIndex = 0;
@@ -249,6 +315,35 @@ export class MusicChannel {
   private setLow(db: number): void {
     this.lowStep.cancel();
     this.low.moveTo(db);
+  }
+
+  private cancelEqHolds(): void {
+    this.lowStep.cancel();
+    this.midStep.cancel();
+    this.highStep.cancel();
+  }
+
+  private resetEq(): void {
+    this.cancelEqHolds();
+    this.killed = false;
+    this.low.moveTo(0);
+    this.mid.moveTo(0);
+    this.high.moveTo(0);
+    this.bassDropIndex = 0;
+    this.bassCutIndex = 0;
+  }
+
+  private bigEq(control: StepControl, band: Glide, deltaDb: number): void {
+    control.cancel();
+    band.moveTo(clamp(band.target + deltaDb, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB));
+  }
+
+  /** Like the plain filter keys, a move from off the centre that would reach or cross it stops on it. */
+  private bigFilter(delta: number): void {
+    this.dialStep.cancel();
+    const from = this.dial.target;
+    const to = from + delta;
+    this.dial.moveTo(from !== 0 && from * to <= 0 ? 0 : clamp(to, -FILTER_POS_LIMIT, FILTER_POS_LIMIT));
   }
 
   private fadeVolume(deltaDb: number): void {
