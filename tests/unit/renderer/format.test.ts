@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { BADGE_COLOUR, badgeText, formatDb, formatFilter, formatGain, meterFraction, statusText } from '../../../src/renderer/hud/format';
+import { BADGE_COLOUR, badgeText, formatDb, formatFilter, formatGain, ladderLit, LADDER_SIDE_SEGMENTS, meterFraction, meterSegmentsLit, METER_SEGMENTS, STATUS_COLOUR, statusText } from '../../../src/renderer/hud/format';
 import type { AppState, EngineState } from '../../../src/shared/state';
 test('values read like the old HUD', () => { expect(formatDb(1.92)).toBe('+1.9'); expect(formatDb(-3.84)).toBe('-3.8'); expect(formatDb(0)).toBe('+0.0'); expect(formatGain(-2)).toBe('-2.0 dB'); expect(formatFilter(0)).toBe('CENTER'); expect(formatFilter(-1)).toBe('LP 16kHz'); expect(formatFilter(-12)).toBe('LP 250Hz'); expect(formatFilter(1)).toBe('HP 35Hz'); expect(formatFilter(12)).toBe('HP 2.6kHz'); });
 
@@ -114,4 +114,22 @@ test('the badge says keys are unavailable before anything else, in red', () => {
 test('the meter spans -60 to 0 dB', () => {
   expect(meterFraction(-Infinity)).toBe(0); expect(meterFraction(-60)).toBe(0); expect(meterFraction(-30)).toBe(0.5);
   expect(meterFraction(0)).toBe(1); expect(meterFraction(6)).toBe(1); expect(meterFraction(NaN)).toBe(0);
+});
+
+test('the meter lights whole segments: 24 over -60 to 0 dB', () => {
+  expect(METER_SEGMENTS).toBe(24);
+  expect([0, 0.02, 0.021, 0.5, 0.99, 1, 2, -1, Number.NaN].map(meterSegmentsLit)).toEqual([0, 0, 1, 12, 24, 24, 24, 0, 0]);
+});
+test('a ladder lights one segment a side per twelfth of its range, from the centre', () => {
+  expect(LADDER_SIDE_SEGMENTS).toBe(12);
+  expect(ladderLit(1.92, 12)).toBe(2); expect(ladderLit(-3.84, 12)).toBe(-4); expect(ladderLit(12, 12)).toBe(12); expect(ladderLit(-99, 12)).toBe(-12);
+  expect(ladderLit(0.5, 12)).toBe(1); expect(ladderLit(0.4, 12)).toBe(0); expect(ladderLit(-0.4, 12)).toBe(0); expect(ladderLit(null, 12)).toBe(0); expect(ladderLit(Number.NaN, 12)).toBe(0);
+  expect(ladderLit(-3, 12)).toBe(-3); expect(ladderLit(6, 12)).toBe(6);
+});
+test('the status is ivory while all is well, amber for what a key or a click fixes, red for faults', () => {
+  expect(STATUS_COLOUR).toEqual({
+    PLAYING: 'var(--ivory)', STARTING: 'var(--legend)', CLUTCH: 'var(--amber)', MUTED: 'var(--amber)', 'NO SOUND': 'var(--amber)', 'CHECK OUTPUT': 'var(--amber)',
+    'NO INPUT': 'var(--red)', 'NO CABLE': 'var(--red)', 'NO SPEAKERS': 'var(--red)', 'MIC BLOCKED': 'var(--red)', 'NO GUARD': 'var(--red)', 'NOT SET UP': 'var(--red)', 'HELPER LOST': 'var(--red)', 'AUDIO STOPPED · RESTART MINIDJ': 'var(--red)',
+  });
+  expect(BADGE_COLOUR).toEqual({ 'KEYPAD ARMED': 'var(--ivory)', 'NUM LOCK ON': 'var(--amber)', 'KEYPAD OFF': 'var(--legend)', 'KEYS UNAVAILABLE': 'var(--red)' });
 });

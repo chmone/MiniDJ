@@ -198,3 +198,51 @@ test('the compact view shows the music status, and every status fits inside it',
     await hud.screenshot({ path: 'test-results/hud-compact-status.png' });
   } finally { await h.close(); }
 });
+
+test('the HUD and the guide have a look of their own: graphite, ivory, vermilion LED ladders, Bahnschrift', async () => {
+  const h = await launchApp({ fakeCapture: wav }); const hud = await h.windowByPath('/hud/'); const guide = await h.windowByPath('/guide/');
+  try {
+    await expect(hud.getByTestId('status-text')).toHaveText('PLAYING', { timeout: 10000 });
+    const tokens = await hud.evaluate(() => { const s = getComputedStyle(document.documentElement); return Object.fromEntries(['--body', '--panel', '--edge', '--rule', '--ivory', '--legend', '--dim', '--led-off', '--hot', '--amber', '--red'].map((n) => [n, s.getPropertyValue(n).trim()])); });
+    expect(tokens).toEqual({ '--body': '#141311', '--panel': '#1d1b18', '--edge': '#3a3631', '--rule': '#2c2925', '--ivory': '#f2ecdf', '--legend': '#a39a8b', '--dim': '#5f5850', '--led-off': '#2b2824', '--hot': '#ff5a1f', '--amber': '#ffb020', '--red': '#ff4d5e' });
+    const css = (testId: string, prop: string) => hud.getByTestId(testId).evaluate((el, p) => getComputedStyle(el).getPropertyValue(p), prop);
+    expect(await css('hud-root', 'background-color')).toBe('rgb(20, 19, 17)'); expect(await css('hud-root', 'border-top-left-radius')).toBe('6px');
+    expect(await hud.evaluate(() => getComputedStyle(document.body).fontFamily)).toMatch(/^Bahnschrift, /);
+    expect(await css('status-text', 'color')).toBe('rgb(242, 236, 223)');
+    // The meter: 24 segments, the lit ones vermilion, and only whole segments light.
+    const meter = await hud.getByTestId('meter-fill').evaluate((el) => ({ lit: el.querySelectorAll('.seg').length, under: el.parentElement!.querySelectorAll(':scope > .meter-row > .seg').length, colour: getComputedStyle(el.querySelector('.seg')!).backgroundColor }));
+    expect(meter).toEqual({ lit: 24, under: 24, colour: 'rgb(255, 90, 31)' });
+    const filled = () => hud.getByTestId('meter-fill').evaluate((el) => parseFloat((el as HTMLElement).style.width || '0') / (100 / 24));
+    await expect.poll(filled, { timeout: 5000 }).toBeGreaterThan(0);
+    const n = await filled(); expect(Math.abs(n - Math.round(n))).toBeLessThan(0.03);
+    // The ladders, from states sent here: stop the engine's, and wait out the bus's stale notice.
+    await h.main(`${ENGINE}.webContents.ipc.removeAllListeners("engine:state")`);
+    await expect.poll(() => h.main<boolean>('__minidj.bus.engineState?.audioFlowing ?? false'), { timeout: 10000 }).toBe(false);
+    const show = (music: object, problem: string | null = null) => h.main(`(() => { const s = __minidj.bus.appState; s.engine = { ...s.engine, audioFlowing: true, input: { ...s.engine.input, status: "ok" }, music: { ...s.engine.music, ...${JSON.stringify(music)} } }; s.routing = { ...s.routing, problem: ${JSON.stringify(problem)} }; ${HUD}.webContents.send("ui:state", s); })()`);
+    const ladder = (testId: string) => hud.getByTestId(testId).evaluate((el) => {
+      const segs = [...el.querySelectorAll('.seg')]; const mid = segs.findIndex((s) => s.classList.contains('mid'));
+      const on = segs.flatMap((s, i) => (s.classList.contains('on') ? [i - mid] : []));
+      return { count: segs.length, mid, on, colour: on.length ? getComputedStyle(segs[on[0]! + mid]!).backgroundColor : null };
+    });
+    await show({ eqHighDb: 3.84, eqMidDb: -12, eqLowDb: 0, filterPos: -3, filterOn: true });
+    await expect(hud.getByTestId('eq-high-value')).toHaveText('+3.8');
+    expect(await ladder('eq-high-ladder')).toEqual({ count: 25, mid: 12, on: [1, 2, 3, 4], colour: 'rgb(255, 90, 31)' });
+    expect(await ladder('eq-mid-ladder')).toEqual({ count: 25, mid: 12, on: [-12, -11, -10, -9, -8, -7, -6, -5, -4, -3, -2, -1], colour: 'rgb(255, 90, 31)' });
+    expect(await ladder('eq-low-ladder')).toEqual({ count: 25, mid: 12, on: [], colour: null });
+    expect(await ladder('filter-track')).toEqual({ count: 25, mid: 12, on: [-3, -2, -1], colour: 'rgb(255, 90, 31)' });
+    await show({ filterPos: -3, filterOn: false }); await expect.poll(async () => (await ladder('filter-track')).colour).toBe('rgb(95, 88, 80)');
+    await show({}, 'no-cable'); await expect(hud.getByTestId('status-text')).toHaveText('NO CABLE'); expect(await css('status-text', 'color')).toBe('rgb(255, 77, 94)');
+    await show({}, 'not-following'); await expect(hud.getByTestId('status-text')).toHaveText('CHECK OUTPUT'); expect(await css('status-text', 'color')).toBe('rgb(255, 176, 32)');
+    await hud.screenshot({ path: 'test-results/hud-look-large.png' });
+    // The guide: the same body, vermilion key names, the second line in the legend colour.
+    expect(await guide.getByTestId('guide-root').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(20, 19, 17)');
+    expect(await guide.getByTestId('guide-key-9').evaluate((el) => getComputedStyle(el.querySelector('.key-name')!).color)).toBe('rgb(255, 90, 31)');
+    expect(await guide.getByTestId('guide-star-9').evaluate((el) => getComputedStyle(el).color)).toBe('rgb(163, 154, 139)');
+    await guide.screenshot({ path: 'test-results/guide-look.png' });
+    // The compact view: the same ladders.
+    await h.main('__minidj.bus.command({ cmd: "toggleHudView" })'); await expect.poll(() => h.main<number[]>(`${HUD}.getSize()`)).toEqual([240, 154]);
+    await show({ eqHighDb: 3.84, eqMidDb: -12, eqLowDb: 0, filterPos: -3, filterOn: true });
+    await expect.poll(async () => (await ladder('eq-high-ladder')).on).toEqual([1, 2, 3, 4]);
+    await hud.screenshot({ path: 'test-results/hud-look-compact.png' });
+  } finally { await h.close(); }
+});

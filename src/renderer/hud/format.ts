@@ -1,11 +1,16 @@
 // How the HUD writes its values. Pure functions, shared by the page and the tests.
 import { dialFilter } from '../../shared/music';
 import type { AppState } from '../../shared/state';
+import { ENGINE_STOPPED_TEXT, type StatusText } from '../../shared/status';
 
 /** Positions this close to the centre read as the centre. */
 const CENTRE_TOLERANCE = 0.05;
 /** The level meter's floor; 0 dB fills it. */
 const METER_FLOOR_DB = -60;
+/** The level meter's LED segments, over -60 to 0 dB. */
+export const METER_SEGMENTS = 24;
+/** The LED segments on each side of a centre-origin ladder's centre segment. */
+export const LADDER_SIDE_SEGMENTS = 12;
 
 /** Always signed, one decimal: "+1.9", "-3.8"; anything that rounds to zero is "+0.0". */
 export function formatDb(db: number): string {
@@ -34,10 +39,20 @@ export function formatFilter(pos: number): string {
 
 export { ENGINE_STOPPED_TEXT, statusText, type StatusText } from '../../shared/status';
 
+/**
+ * The status line's colour, as a CSS value: ivory while all is well, amber for what a key or a
+ * click fixes, red for faults.
+ */
+export const STATUS_COLOUR: Record<StatusText, string> = {
+  PLAYING: 'var(--ivory)', STARTING: 'var(--legend)', CLUTCH: 'var(--amber)', MUTED: 'var(--amber)', 'NO SOUND': 'var(--amber)', 'CHECK OUTPUT': 'var(--amber)',
+  'NO INPUT': 'var(--red)', 'NO CABLE': 'var(--red)', 'NO SPEAKERS': 'var(--red)', 'MIC BLOCKED': 'var(--red)', 'NO GUARD': 'var(--red)', 'NOT SET UP': 'var(--red)',
+  'HELPER LOST': 'var(--red)', [ENGINE_STOPPED_TEXT]: 'var(--red)',
+};
+
 export type BadgeText = 'KEYPAD ARMED' | 'NUM LOCK ON' | 'KEYPAD OFF' | 'KEYS UNAVAILABLE';
 
 /** The badge's colour, as a CSS value. */
-export const BADGE_COLOUR: Record<BadgeText, string> = { 'KEYPAD ARMED': 'var(--green)', 'NUM LOCK ON': 'var(--orange)', 'KEYPAD OFF': 'var(--muted)', 'KEYS UNAVAILABLE': 'var(--red)' };
+export const BADGE_COLOUR: Record<BadgeText, string> = { 'KEYPAD ARMED': 'var(--ivory)', 'NUM LOCK ON': 'var(--amber)', 'KEYPAD OFF': 'var(--legend)', 'KEYS UNAVAILABLE': 'var(--red)' };
 
 /** The keypad badge: keys that cannot be had first (switching the keypad on would not help), then the switch, then Num Lock. */
 export function badgeText(k: AppState['keypad']): BadgeText {
@@ -51,4 +66,21 @@ export function badgeText(k: AppState['keypad']): BadgeText {
 export function meterFraction(db: number): number {
   if (!(db > METER_FLOOR_DB)) return 0;
   return Math.min(1, (db - METER_FLOOR_DB) / -METER_FLOOR_DB);
+}
+
+/** How many of the meter's segments light for a fill of `fraction` (0 to 1): the nearest whole number. */
+export function meterSegmentsLit(fraction: number): number {
+  if (!(fraction > 0)) return 0;
+  return Math.round(Math.min(1, fraction) * METER_SEGMENTS);
+}
+
+/**
+ * How many segments light on one side of a centre-origin ladder over ±`limit` for `value`: one per
+ * twelfth of the range, rounded to the nearest; negative for the left side, 0 for none or no value.
+ */
+export function ladderLit(value: number | null, limit: number): number {
+  if (value === null || !(Math.abs(value) > 0)) return 0;
+  const lit = Math.round((Math.min(Math.abs(value), limit) / limit) * LADDER_SIDE_SEGMENTS);
+  if (lit === 0) return 0;
+  return value < 0 ? -lit : lit;
 }

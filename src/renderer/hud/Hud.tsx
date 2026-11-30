@@ -2,25 +2,27 @@ import { useEffect, useRef, type CSSProperties, type PointerEvent, type ReactNod
 import type { UiBridge } from '../../preload/ui';
 import { FILTER_POS_LIMIT, MUSIC_EQ_LIMIT_DB } from '../../shared/music';
 import type { AppState, EngineState } from '../../shared/state';
-import { BADGE_COLOUR, badgeText, ENGINE_STOPPED_TEXT, formatDb, formatFilter, formatGain, meterFraction, statusText, type StatusText } from './format';
+import {
+  BADGE_COLOUR, badgeText, formatDb, formatFilter, formatGain, LADDER_SIDE_SEGMENTS, ladderLit, meterFraction, meterSegmentsLit, METER_SEGMENTS, STATUS_COLOUR, statusText,
+} from './format';
 
 type View = 'compact' | 'large';
 
 /**
  * Positions in pixels, taken from the old HUD's canvas drawing: `y` values are the vertical
  * centres of rows, `x` values left edges, and `valueX` the right edge of right-aligned values.
- * The bars end a little earlier than the old ones so the longest filter text (`LP 19.6kHz`, shown
- * while the dial leaves the centre) clears them.
+ * The ladders end a little earlier than the old bars did so the longest filter text (`LP 19.6kHz`,
+ * shown while the dial leaves the centre) clears them. The header band reaches the first rule.
  */
 const LAYOUT = {
   large: {
-    width: 366, radius: 15, dot: { x: 17, y: 15 }, titleX: 32, headerY: 18, titleSize: 13, badgeX: 331, badgeSize: 11, badgeBold: true,
+    width: 366, radius: 6, dot: { x: 17, y: 15 }, titleX: 32, headerY: 18, titleSize: 13, badgeX: 331, badgeSize: 11, badgeBold: true,
     toggle: { x: 337, y: 7 }, ruleInset: 18, rules: [36, 106, 222, 262],
     rows: { label: 20, left: 114, right: 266, valueX: 345, size: 13, valueSize: 13, filterValueSize: 12 },
     eq: [150, 176, 202], filt: 242,
   },
   compact: {
-    width: 240, radius: 12, dot: { x: 12, y: 11 }, titleX: 26, headerY: 14, titleSize: 12, badgeX: 208, badgeSize: 10, badgeBold: false,
+    width: 240, radius: 6, dot: { x: 12, y: 11 }, titleX: 26, headerY: 14, titleSize: 12, badgeX: 208, badgeSize: 10, badgeBold: false,
     toggle: { x: 214, y: 6 }, ruleInset: 11, rules: [29, 100, 130], statusY: 142,
     rows: { label: 13, left: 52, right: 160, valueX: 228, size: 12, valueSize: 12, filterValueSize: 10.5 },
     eq: [44, 65, 86], filt: 116,
@@ -36,53 +38,50 @@ const LONG_BADGE_CHARS = 12;
  * did, so that the status line has room for its longest word (`CHECK OUTPUT`).
  */
 const SOURCE = { labelX: 20, y: 58, gainSize: 15, statusY: 84, meterLeft: 132, meterRight: 344, footerY: 284, footerLeftX: 19, sectionY: 124 } as const;
-
-const STATUS_COLOUR: Record<StatusText, string> = {
-  PLAYING: 'var(--green)', CLUTCH: 'var(--orange)', MUTED: 'var(--red)', 'NO SOUND': 'var(--orange)', 'NO INPUT': 'var(--red)', STARTING: 'var(--muted)',
-  'CHECK OUTPUT': 'var(--orange)', 'NO CABLE': 'var(--red)', 'NO SPEAKERS': 'var(--red)', 'MIC BLOCKED': 'var(--red)', 'NO GUARD': 'var(--red)', 'NOT SET UP': 'var(--red)',
-  'HELPER LOST': 'var(--red)', [ENGINE_STOPPED_TEXT]: 'var(--red)',
-};
+const METER_WIDTH = SOURCE.meterRight - SOURCE.meterLeft;
 
 /** The level meter falls by this factor every 100 ms… */
 const METER_FALL_PER_100MS = 0.81;
 /** …and to empty once no state has arrived for this long. */
 const METER_STALE_MS = 300;
 
-/** Text placed by its vertical centre. */
-function Text(p: { x?: number; right?: number; y: number; size: number; colour?: string; bold?: boolean; maxWidth?: number; testId?: string; children: ReactNode }) {
+/** Text placed by its vertical centre; a `label` is a printed legend (warm grey, semi-bold, spaced). */
+function Text(p: { x?: number; right?: number; y: number; size: number; colour?: string; bold?: boolean; label?: boolean; maxWidth?: number; testId?: string; children: ReactNode }) {
   const style: CSSProperties = { top: p.y, fontSize: p.size, color: p.colour };
   if (p.maxWidth !== undefined) Object.assign(style, { maxWidth: p.maxWidth, overflow: 'hidden', textOverflow: 'ellipsis' });
   if (p.right !== undefined) style.right = p.right;
   else style.left = p.x;
-  return <div className={`el t${p.bold ? ' bold' : ''}`} style={style} data-testid={p.testId}>{p.children}</div>;
+  return <div className={`el t${p.bold ? ' bold' : ''}${p.label ? ' label' : ''}`} style={style} data-testid={p.testId}>{p.children}</div>;
 }
 
-/** A centre-origin bar over ±`limit`, with its centre tick. */
-function CentreBar(p: { rows: Rows; y: number; value: number | null; limit: number; colour: string; tick: string; testId?: string }) {
+/**
+ * A centre-origin LED ladder over ±`limit`, in the old bar's place: a centre segment, and segments
+ * lit outward from it, one per twelfth of the range. `off` dims the lit segments (a filter that is
+ * off); `centred` brightens the centre segment.
+ */
+function Ladder(p: { rows: Rows; y: number; value: number | null; limit: number; off?: boolean; centred?: boolean; testId: string }) {
   const { left, right } = p.rows;
-  const mid = (left + right) / 2;
-  const half = (right - left) / 2;
-  const v = p.value === null ? 0 : Math.max(-p.limit, Math.min(p.limit, p.value));
-  const end = mid + (v / p.limit) * half;
-  const from = Math.min(mid, end);
-  const width = Math.abs(end - mid);
+  const lit = ladderLit(p.value, p.limit);
+  const segments: ReactNode[] = [];
+  for (let i = -LADDER_SIDE_SEGMENTS; i <= LADDER_SIDE_SEGMENTS; i++) {
+    const on = i !== 0 && Math.sign(i) === Math.sign(lit) && Math.abs(i) <= Math.abs(lit);
+    segments.push(<i key={i} className={i === 0 ? 'seg mid' : on ? 'seg on' : 'seg'} />);
+  }
   return (
-    <>
-      <div className="el track" style={{ left, top: p.y - 4, width: right - left, height: 8 }} data-testid={p.testId} />
-      {width > 0.5 && <div className="el fill" style={{ left: from, top: p.y - 4, width, height: 8, background: p.colour }} />}
-      <div className="el tick" style={{ left: Math.round(mid), top: p.y - 7, background: p.tick }} />
-    </>
+    <div className={`el ladder${p.off ? ' off' : ''}${p.centred ? ' centred' : ''}`} style={{ left, top: p.y - 4, width: right - left, height: 8 }} data-testid={p.testId}>
+      {segments}
+    </div>
   );
 }
 
-function EqRow(p: { view: View; y: number; label: string; db: number | null; colour: string; testId: string }) {
+function EqRow(p: { view: View; y: number; label: string; db: number | null; testId: string; ladderTestId: string }) {
   const rows = LAYOUT[p.view].rows;
   const width = LAYOUT[p.view].width;
   return (
     <>
-      <Text x={rows.label} y={p.y} size={rows.size} colour="var(--muted)" bold>{p.label}</Text>
-      <CentreBar rows={rows} y={p.y} value={p.db} limit={MUSIC_EQ_LIMIT_DB} colour={p.colour} tick="var(--tick)" />
-      <Text right={width - rows.valueX} y={p.y} size={rows.valueSize} colour={p.db === null ? 'var(--muted)' : 'var(--text)'} testId={p.testId}>
+      <Text x={rows.label} y={p.y} size={rows.size} label>{p.label}</Text>
+      <Ladder rows={rows} y={p.y} value={p.db} limit={MUSIC_EQ_LIMIT_DB} testId={p.ladderTestId} />
+      <Text right={width - rows.valueX} y={p.y} size={rows.valueSize} colour={p.db === null ? 'var(--legend)' : 'var(--ivory)'} testId={p.testId}>
         {p.db === null ? '—' : formatDb(p.db)}
       </Text>
     </>
@@ -97,19 +96,29 @@ function FilterRow(p: { view: View; y: number; engine: EngineState | null }) {
   const effective = !!p.engine?.music.filterOn && !centred;
   return (
     <>
-      <Text x={rows.label} y={p.y} size={rows.size} colour="var(--muted)" bold>FILT</Text>
-      <CentreBar rows={rows} y={p.y} value={pos} limit={FILTER_POS_LIMIT} colour={effective ? 'var(--green)' : 'var(--dim)'} tick={centred ? 'var(--text)' : 'var(--tick-off)'} testId="filter-track" />
-      <Text right={width - rows.valueX} y={p.y} size={rows.filterValueSize} colour={effective ? 'var(--text)' : 'var(--muted)'} testId="filter-value">
+      <Text x={rows.label} y={p.y} size={rows.size} label>FILT</Text>
+      <Ladder rows={rows} y={p.y} value={pos} limit={FILTER_POS_LIMIT} off={!effective} centred={centred} testId="filter-track" />
+      <Text right={width - rows.valueX} y={p.y} size={rows.filterValueSize} colour={effective ? 'var(--ivory)' : 'var(--legend)'} testId="filter-value">
         {pos === null ? '—' : formatFilter(pos)}
       </Text>
     </>
   );
 }
 
+/** A row of the meter's segments; `width` makes it that wide whatever holds it. */
+function MeterRow(p: { width?: number }) {
+  return (
+    <div className="meter-row" style={p.width === undefined ? undefined : { width: p.width }}>
+      {Array.from({ length: METER_SEGMENTS }, (_, i) => <i key={i} className="seg" />)}
+    </div>
+  );
+}
+
 /**
  * The music level: rises at once to the louder channel's peak and falls back slowly, driven by
  * animation frames. Frames run only while there is something to show: at rest (empty, and nothing
- * with a level arriving) no frame is requested and nothing is written.
+ * with a level arriving) no frame is requested and nothing is written. It lights whole segments:
+ * the lit row is cut to k/24 of the meter's width, which falls in the gap after segment k.
  */
 function Meter(p: { engine: EngineState | null }) {
   const fill = useRef<HTMLDivElement>(null);
@@ -122,7 +131,7 @@ function Meter(p: { engine: EngineState | null }) {
     l.shown = Math.max(want, l.shown * Math.pow(METER_FALL_PER_100MS, Math.max(0, now - l.last) / 100));
     if (l.shown < 0.002) l.shown = 0;
     l.last = now;
-    const width = `${(l.shown * 100).toFixed(1)}%`;
+    const width = `${((meterSegmentsLit(l.shown) * 100) / METER_SEGMENTS).toFixed(1)}%`;
     if (fill.current && width !== l.written) {
       fill.current.style.width = width;
       l.written = width;
@@ -147,8 +156,11 @@ function Meter(p: { engine: EngineState | null }) {
     };
   }, []);
   return (
-    <div className="el track" style={{ left: SOURCE.meterLeft, top: SOURCE.statusY - 4, width: SOURCE.meterRight - SOURCE.meterLeft, height: 9 }}>
-      <div ref={fill} className="meter-fill" data-testid="meter-fill" />
+    <div className="el meter" style={{ left: SOURCE.meterLeft, top: SOURCE.statusY - 4, width: METER_WIDTH, height: 9 }}>
+      <MeterRow />
+      <div ref={fill} className="meter-fill" data-testid="meter-fill">
+        <MeterRow width={METER_WIDTH} />
+      </div>
     </div>
   );
 }
@@ -194,6 +206,7 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
   const status = s ? statusText(s) : 'STARTING';
   const drag = useDrag(p.bridge);
   const music = engine?.music;
+  const titleShort = view === 'compact' && badge !== null && badge.length > LONG_BADGE_CHARS;
 
   return (
     <div
@@ -204,8 +217,11 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
       {...drag}
       onContextMenu={(e) => { e.preventDefault(); p.bridge.contextMenu(); }}
     >
-      <div className="el dot" data-testid="status-dot" data-live={live} style={{ left: L.dot.x, top: L.dot.y, width: 6, height: 6, background: live ? 'var(--green)' : 'var(--red)' }} />
-      <Text x={L.titleX} y={L.headerY} size={L.titleSize} bold testId="hud-title">{view === 'compact' && badge !== null && badge.length > LONG_BADGE_CHARS ? 'MINIDJ' : 'MINIDJ · MUSIC'}</Text>
+      <div className="el band" style={{ left: 0, top: 0, right: 0, height: L.rules[0] }} />
+      <div className="el light" data-testid="status-dot" data-live={live} style={{ left: L.dot.x, top: L.dot.y }} />
+      <Text x={L.titleX} y={L.headerY} size={L.titleSize} bold testId="hud-title">
+        MINIDJ{!titleShort && <span className="legend">{' · MUSIC'}</span>}
+      </Text>
       {badge && <Text right={L.width - L.badgeX} y={L.headerY} size={L.badgeSize} colour={BADGE_COLOUR[badge]} bold={L.badgeBold} testId="armed-badge">{badge}</Text>}
       <button
         type="button"
@@ -218,32 +234,33 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
       >
         {view === 'large' ? '↙' : '↗'}
       </button>
-      {L.rules.map((y) => <div key={y} className="el rule" style={{ top: y, left: L.ruleInset, right: L.ruleInset }} />)}
+      {/* The first rule is the band's lower edge, from side to side; the others are inset. */}
+      {L.rules.map((y, i) => <div key={y} className="el rule" style={{ top: y, left: i === 0 ? 0 : L.ruleInset, right: i === 0 ? 0 : L.ruleInset }} />)}
 
       {view === 'large' && (
         <>
           <Text x={SOURCE.labelX} y={SOURCE.y} size={13} bold>{s?.source.label ?? 'MUSIC'}</Text>
-          <Text right={L.width - L.rows.valueX} y={SOURCE.y} size={SOURCE.gainSize} colour={music ? 'var(--orange)' : 'var(--muted)'} bold testId="gain-value">
+          <Text right={L.width - L.rows.valueX} y={SOURCE.y} size={SOURCE.gainSize} colour={music ? 'var(--hot)' : 'var(--legend)'} bold testId="gain-value">
             {music ? formatGain(music.gainDb) : '—'}
           </Text>
           <Text x={SOURCE.labelX} y={SOURCE.statusY} size={12} colour={STATUS_COLOUR[status]} testId="status-text">{status}</Text>
           {/* An engine that stopped has no level to show, and its message needs the whole line. */}
           {!s?.engineStopped && <Meter engine={engine} />}
-          <Text x={SOURCE.labelX} y={SOURCE.sectionY} size={12} colour="var(--muted)" bold>3-BAND EQ</Text>
+          <Text x={SOURCE.labelX} y={SOURCE.sectionY} size={11} label>3-BAND EQ</Text>
         </>
       )}
 
-      <EqRow view={view} y={L.eq[0]} label="HIGH" db={music?.eqHighDb ?? null} colour="var(--blue)" testId="eq-high-value" />
-      <EqRow view={view} y={L.eq[1]} label="MID" db={music?.eqMidDb ?? null} colour="var(--green)" testId="eq-mid-value" />
-      <EqRow view={view} y={L.eq[2]} label="LOW" db={music?.eqLowDb ?? null} colour="var(--orange)" testId="eq-low-value" />
+      <EqRow view={view} y={L.eq[0]} label="HIGH" db={music?.eqHighDb ?? null} testId="eq-high-value" ladderTestId="eq-high-ladder" />
+      <EqRow view={view} y={L.eq[1]} label="MID" db={music?.eqMidDb ?? null} testId="eq-mid-value" ladderTestId="eq-mid-ladder" />
+      <EqRow view={view} y={L.eq[2]} label="LOW" db={music?.eqLowDb ?? null} testId="eq-low-value" ladderTestId="eq-low-ladder" />
       <FilterRow view={view} y={L.filt} engine={engine} />
 
       {view === 'compact' && <Text x={L.ruleInset + 2} y={LAYOUT.compact.statusY} size={11} colour={STATUS_COLOUR[status]} testId="status-text">{status}</Text>}
 
       {view === 'large' && (
         <>
-          <Text x={SOURCE.footerLeftX} y={SOURCE.footerY} size={11} colour="var(--muted)" maxWidth={150}>{engine?.input.label ?? 'No input yet'}</Text>
-          <Text right={L.width - L.rows.valueX} y={SOURCE.footerY} size={11} colour="var(--muted)">DRAG  •  RIGHT-CLICK SETTINGS</Text>
+          <Text x={SOURCE.footerLeftX} y={SOURCE.footerY} size={11} colour="var(--legend)" maxWidth={150}>{engine?.input.label ?? 'No input yet'}</Text>
+          <Text right={L.width - L.rows.valueX} y={SOURCE.footerY} size={11} colour="var(--legend)">DRAG  •  RIGHT-CLICK SETTINGS</Text>
         </>
       )}
     </div>
