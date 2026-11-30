@@ -14,7 +14,7 @@ test('a filter hold stops on the centre', () => { const ch = make(); tap(ch, 'fi
 test('filter toggle keeps the position', () => { const ch = make(); tap(ch, 'filter_down', 6); tap(ch, 'filter_toggle'); expect(ch.state().filterOn).toBe(false); expect(ch.state().filterPos).toBe(-6); tap(ch, 'filter_toggle'); expect(ch.state().filterOn).toBe(true); });
 test('bass actions follow the HUD', () => { const ch = make(); tap(ch, 'music_bass_drop'); expect(ch.state().eqLowDb).toBe(-12); tap(ch, 'music_bass_drop'); expect(ch.state().eqLowDb).toBe(8); tap(ch, 'bass_cut_boost'); expect(ch.state().eqLowDb).toBe(-12); tap(ch, 'bass_cut_boost'); expect(ch.state().eqLowDb).toBe(6); tap(ch, 'bass_reset'); expect(ch.state().eqLowDb).toBe(0); });
 test('normalize clears EQ, volume and clutch', () => { const ch = make(); tap(ch, 'high_up', 3); tap(ch, 'music_down', 3); tap(ch, 'clutch'); tap(ch, 'music_normalize'); run(ch, 0.5); const s = ch.state(); for (const v of [s.eqLowDb, s.eqMidDb, s.eqHighDb, s.gainDb]) expect(v).toBeCloseTo(0, 6); expect(s.clutched).toBe(false); });
-const level = (ch: MusicChannel, seconds: number) => { const n = Math.round(seconds * SR); const l = sine(1000, 0.25, n), r = l.slice(); for (let i = 0; i < n; i += 128) ch.process(l.subarray(i, Math.min(n, i + 128)), r.subarray(i, Math.min(n, i + 128)), Math.min(128, n - i)); return toneDb(l, 1000, SR, n - 2400); };
+const level = (ch: MusicChannel, seconds: number, hz = 1000) => { const n = Math.round(seconds * SR); const l = sine(hz, 0.25, n), r = l.slice(); for (let i = 0; i < n; i += 128) ch.process(l.subarray(i, Math.min(n, i + 128)), r.subarray(i, Math.min(n, i + 128)), Math.min(128, n - i)); return toneDb(l, hz, SR, n - 2400); };
 test('clutch reaches -30 dB in 0.3 s and returns in 0.4 s', () => { const ch = make(); const base = level(ch, 0.2); ch.handle({ id: 'clutch', phase: 'down' }); expect(level(ch, 0.15)).toBeGreaterThan(base - 29); expect(level(ch, 0.25)).toBeCloseTo(base - 30, 0); expect(ch.state().clutched).toBe(true); ch.handle({ id: 'clutch', phase: 'down' }); expect(level(ch, 0.5)).toBeCloseTo(base, 0); });
 test('mute fades to silence and back', () => { const ch = make(); const base = level(ch, 0.2); ch.handle({ id: 'music_mute', phase: 'down' }); expect(level(ch, 0.2)).toBeLessThan(-100); expect(ch.state().muted).toBe(true); ch.handle({ id: 'music_mute', phase: 'down' }); expect(level(ch, 0.2)).toBeCloseTo(base, 1); });
 test('fade actions take 0.15 s', () => { const ch = make(); const base = level(ch, 0.2); ch.handle({ id: 'music_fade_down', phase: 'down' }); expect(level(ch, 0.06)).toBeGreaterThan(base - 1.9); expect(level(ch, 0.3)).toBeCloseTo(base - 2, 1); });
@@ -50,7 +50,7 @@ test('a channel started from saved settings reports them and sounds as one turne
   const restored = new MusicChannel(SR, DEFAULT_FEEL, saved);
   expect(restored.state()).toMatchObject(saved);
   const turned = make(); tap(turned, 'music_down', 2); tap(turned, 'high_up', 2); tap(turned, 'filter_down', 3); run(turned, 1);
-  expect(Math.abs(level(restored, 0.5) - level(turned, 0.5))).toBeLessThan(0.05);
+  for (const hz of [1000, 8000]) expect(Math.abs(level(restored, 0.5, hz) - level(turned, 0.5, hz))).toBeLessThan(0.05);
 });
 test('a channel started muted, clutched or faded is so from its first frame', () => {
   const base = { gainDb: 0, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, muted: false, clutched: false, fadedOut: false };

@@ -98,6 +98,7 @@ export class MusicChannel {
     this.fadeOffset = glide(this.fadedOut ? CLUTCH_FADE_DB : 0, CLUTCH_FADE_DB, 0);
     this.muteGain = glide(this.muted ? 0 : 1, 0, 1);
     this.filterMix = glide(this.filterOn ? 1 : 0, 0, 1);
+    // process() sets the EQ and filter only while a control is moving, so a channel started from saved settings must set them here.
     this.eq.set(this.low.value, this.mid.value, this.high.value);
     this.filter.set(this.dial.value * this.filterMix.value);
     this.faderGain = this.computeFaderGain();
