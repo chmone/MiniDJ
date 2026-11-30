@@ -556,14 +556,25 @@ export class RoutingManager extends EventEmitter {
     }
   }
 
-  /** Lists the sessions and routes each chosen app that is not on the cable yet. */
+  /**
+   * Lists the sessions and routes each chosen app that is not on the cable yet. A process is on the
+   * cable when every one of its active sessions is; Windows keeps listing a process's old inactive
+   * session on the cable after its sound has moved away, so inactive sessions do not count. A process
+   * with no active session (a paused app) is on the cable when any of its sessions is.
+   */
   private async poll(now: number): Promise<void> {
     this.lastPoll = now;
     const sessions = await this.ctl.sessions();
     this.lastSessions = sessions;
     const wanted = sessions.filter((s) => this.isRouted(s));
-    const onCable = new Set(wanted.filter((s) => this.renderId !== null && s.deviceId === this.renderId).map((s) => s.pid));
-    const elsewhere = new Set(wanted.map((s) => s.pid).filter((pid) => !onCable.has(pid)));
+    const onCableSession = (s: SessionInfo): boolean => this.renderId !== null && s.deviceId === this.renderId;
+    const elsewhere = new Set<number>();
+    for (const pid of new Set(wanted.map((s) => s.pid))) {
+      const own = wanted.filter((s) => s.pid === pid);
+      const active = own.filter((s) => s.active);
+      const onCable = active.length > 0 ? active.every(onCableSession) : own.some(onCableSession);
+      if (!onCable) elsewhere.add(pid);
+    }
     for (const pid of [...this.routedAt.keys()]) if (!elsewhere.has(pid)) this.routedAt.delete(pid);
     for (const pid of elsewhere) {
       if (!this.routedAt.has(pid)) this.routedAt.set(pid, now);

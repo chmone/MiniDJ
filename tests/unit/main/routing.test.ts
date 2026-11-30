@@ -27,6 +27,29 @@ test('it lets go when the engine stops and takes hold again when it recovers', a
 test('a missing input for five seconds lets go, then retries every thirty', async () => { const f = new Fake(); const { m, at } = make(f); await m.start(); await at(0, eng(true, 'missing')); await at(4900, eng(true, 'missing')); expect(m.state.holding).toBe(true); await at(5100, eng(true, 'missing')); expect(f.cable).toBe('off'); await at(35000, eng(true, 'missing')); expect(f.cable).toBe('off'); await at(35200, eng(true, 'missing')); expect(f.cable).toBe('on'); });
 test('a paused app is not a reason to let go', async () => { const f = new Fake(); const { m, at } = make(f); await m.start(); for (let t = 0; t <= 60000; t += 500) await at(t, eng(true, 'silent')); expect(m.state.holding).toBe(true); });
 test('an app that will not follow is reported', async () => { const f = new Fake(); f.follow = false; f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(2000, eng(true)); expect(m.state.problem).toBeNull(); for (let t = 2500; t <= 8500; t += 500) await at(t, eng(true)); expect(m.state.problem).toBe('not-following'); f.sessionsNow[0]!.deviceId = 'cable'; await at(10500, eng(true)); expect(m.state.problem).toBeNull(); });
+// Windows lists a process's old inactive session on the cable after its sound has moved away (runner run 37).
+test('an app playing on the speakers beside an old inactive session on the cable is routed', async () => {
+  const f = new Fake(); f.sessionsNow = [{ ...spotify(), deviceId: 'cable', device: 'CABLE Input', active: false }, spotify()];
+  const { m, at } = make(f); await m.start(); await at(0, eng(true)); await at(2000, eng(true));
+  expect(f.calls).toContain('set 10');
+  expect(m.state).toMatchObject({ holding: true, apps: ['Spotify.exe'], problem: null });
+});
+test('a paused app is routed only when none of its sessions is on the cable', async () => {
+  const f = new Fake(); f.follow = false;
+  f.sessionsNow = [
+    { ...spotify(), deviceId: 'cable', device: 'CABLE Input', active: false }, { ...spotify(), active: false },
+    { pid: 11, exe: 'Spotify.exe', device: 'Speakers', deviceId: 'spk', active: false },
+  ];
+  const { m, at } = make(f); await m.start(); await at(0, eng(true)); await at(2000, eng(true));
+  expect(f.calls).not.toContain('set 10'); expect(f.calls).toContain('set 11');
+});
+test('an app still playing on the speakers beside a session on the cable is routed, and named if it never follows', async () => {
+  const f = new Fake(); f.follow = false; f.sessionsNow = [{ ...spotify(), deviceId: 'cable', device: 'CABLE Input' }, spotify()];
+  const { m, at } = make(f); await m.start(); await at(0, eng(true));
+  expect(m.state.problem).toBeNull();
+  for (let t = 500; t <= 8500; t += 500) await at(t, eng(true));
+  expect(f.calls).toContain('set 10'); expect(m.state.problem).toBe('not-following');
+});
 test('stop clears routes and switches the cable off', async () => { const f = new Fake(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(2000, eng(true)); f.calls.length = 0; await m.stop(); expect(f.calls).toEqual(['clear 10', 'off']); });
 test('no cable, no speakers and no helper are named and leave things alone', async () => { const a = new Fake(); a.cable = 'absent'; const ma = make(a).m; await ma.start(); expect(ma.state).toMatchObject({ cable: 'absent', problem: 'no-cable' }); const b = new Fake(); b.defaultIsCable = true; b.fallback = null; const mb = make(b).m; await mb.start(); expect(mb.state.problem).toBe('no-speakers'); expect(b.calls).not.toContain('on'); const c = new Fake(); c.available = false; const mc = make(c).m; await mc.start(); expect(mc.state).toMatchObject({ cable: 'unavailable', problem: 'helper-missing' }); expect(c.calls).toEqual([]); });
 
