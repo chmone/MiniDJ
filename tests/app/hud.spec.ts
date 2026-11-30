@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { launchApp } from '../support/launch';
+import { mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; import { testSignal } from '../support/wav';
+const wav = join(mkdtempSync(join(tmpdir(), 'minidj-')), 'signal.wav'); testSignal(wav);
 test('the HUD shows live values and stays out of the way', async () => {
   const h = await launchApp(); const hud = await h.windowByPath('/hud/');
   expect(await h.main<boolean>('BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes("/hud/")).isAlwaysOnTop()')).toBe(true);
@@ -9,7 +11,7 @@ test('the HUD shows live values and stays out of the way', async () => {
 });
 test('the view toggle resizes around the corner and is remembered', async () => {
   const h = await launchApp(); const hud = await h.windowByPath('/hud/'); const size = () => h.main<number[]>('BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes("/hud/")).getSize()');
-  expect(await size()).toEqual([366, 306]); await hud.getByTestId('view-toggle').click(); await expect.poll(size).toEqual([240, 132]); await hud.screenshot({ path: 'test-results/hud-compact.png' });
+  expect(await size()).toEqual([366, 306]); await hud.getByTestId('view-toggle').click(); await expect.poll(size).toEqual([240, 154]); await hud.screenshot({ path: 'test-results/hud-compact.png' });
   expect(await h.main<string>('__minidj.settings.get().hud.view')).toBe('compact'); await h.close();
 });
 test('the keypad switch shows on the badge', async () => { const h = await launchApp(); const hud = await h.windowByPath('/hud/'); await expect(hud.getByTestId('armed-badge')).toHaveText('KEYPAD ARMED'); await h.main('__minidj.bus.command({ cmd: "setKeypadSwitch", on: false })'); await expect(hud.getByTestId('armed-badge')).toHaveText('KEYPAD OFF'); await h.close(); });
@@ -84,7 +86,7 @@ test('long filter texts fit beside the bar in both views', async () => {
   expect(await hud.getByTestId('meter-fill').evaluate((el) => (el as HTMLElement).style.width)).toMatch(/^(0\.0%)?$/);
   const show = (pos: number) => h.main(`(() => { const s = __minidj.bus.appState; s.engine = { ...s.engine, audioFlowing: true, music: { ...s.engine.music, filterPos: ${pos}, filterOn: true } }; ${HUD}.webContents.send("ui:state", s); })()`);
   for (const view of ['large', 'compact'] as const) {
-    if (view === 'compact') { await h.main('__minidj.bus.command({ cmd: "toggleHudView" })'); await expect.poll(() => h.main<number[]>(`${HUD}.getSize()`)).toEqual([240, 132]); await pause(200); }
+    if (view === 'compact') { await h.main('__minidj.bus.command({ cmd: "toggleHudView" })'); await expect.poll(() => h.main<number[]>(`${HUD}.getSize()`)).toEqual([240, 154]); await pause(200); }
     const width = view === 'large' ? 366 : 240;
     for (const [pos, text] of [[-0.1, 'LP 19.6kHz'], [12, 'HP 2.6kHz']] as const) {
       await show(pos);
@@ -154,4 +156,22 @@ test('the HUD announces every change of visibility', async () => {
   await expect.poll(() => h.main<boolean[]>('globalThis.__seen')).toEqual([false, true, false, true, false, true]);
   await expect.poll(() => h.main<boolean>(`${HUD}?.isVisible() ?? false`)).toBe(true);
   await h.close();
+});
+
+test('the compact view shows the music status, and every status fits inside it', async () => {
+  const h = await launchApp({ fakeCapture: wav }); const hud = await h.windowByPath('/hud/');
+  try {
+    await h.main('__minidj.bus.command({ cmd: "toggleHudView" })'); await expect.poll(() => h.main<number[]>(`${HUD}.getSize()`)).toEqual([240, 154]);
+    await expect(hud.getByTestId('status-text')).toHaveText('PLAYING', { timeout: 10000 });
+    await h.main(`${ENGINE}.webContents.ipc.removeAllListeners("engine:state")`); await pause(3300);
+    for (const [problem, text] of [['not-following', 'CHECK OUTPUT'], ['no-cable', 'NO CABLE'], ['mic-blocked', 'MIC BLOCKED'], ['helper-blocked', 'HELPER LOST']] as const) {
+      await h.main(`(() => { const s = __minidj.bus.appState; s.engine = { ...s.engine, audioFlowing: true, input: { ...s.engine.input, status: "ok" } }; s.routing = { ...s.routing, problem: ${JSON.stringify(problem)} }; ${HUD}.webContents.send("ui:state", s); })()`);
+      await expect(hud.getByTestId('status-text')).toHaveText(text);
+    }
+    await h.main(`(() => { const s = __minidj.bus.appState; s.engineStopped = true; ${HUD}.webContents.send("ui:state", s); })()`);
+    await expect(hud.getByTestId('status-text')).toHaveText('AUDIO STOPPED · RESTART MINIDJ');
+    const box = (await hud.getByTestId('status-text').boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(11); expect(box.x + box.width).toBeLessThanOrEqual(240 - 11);
+    await hud.screenshot({ path: 'test-results/hud-compact-status.png' });
+  } finally { await h.close(); }
 });

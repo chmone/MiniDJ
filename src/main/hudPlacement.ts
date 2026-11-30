@@ -1,7 +1,7 @@
 // Where the HUD and the keybind guide go on the user's displays. Pure geometry, no Electron.
 import type { Settings } from '../shared/settings';
 
-export const HUD_SIZES = { large: { width: 366, height: 306 }, compact: { width: 240, height: 132 } } as const;
+export const HUD_SIZES = { large: { width: 366, height: 306 }, compact: { width: 240, height: 154 } } as const;
 export const HUD_MARGIN_X = 24, HUD_MARGIN_BOTTOM = 70;
 /** A window must keep at least this much of itself, across and down, on some display. */
 export const MIN_VISIBLE_PX = 40;

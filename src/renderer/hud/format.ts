@@ -32,36 +32,7 @@ export function formatFilter(pos: number): string {
   return `${f.mode === 'lp' ? 'LP' : 'HP'} ${formatHz(f.hz)}`;
 }
 
-export type StatusText = 'PLAYING' | 'CLUTCH' | 'MUTED' | 'NO SOUND' | 'NO INPUT' | 'STARTING' | 'CHECK OUTPUT' | 'NO CABLE' | 'NO SPEAKERS' | 'MIC BLOCKED' | 'NO GUARD' | 'NOT SET UP' | 'HELPER LOST'
-  | typeof ENGINE_STOPPED_TEXT;
-
-/** What the HUD says when the audio engine has stopped and could not be started again (it is still tried). */
-export const ENGINE_STOPPED_TEXT = 'AUDIO STOPPED · RESTART MINIDJ';
-
-/**
- * The routing problems the HUD names. A missing helper is not one: machines without it simply do not
- * route. A helper that is there but could not be started is (`HELPER LOST`).
- */
-const ROUTING_TEXT: Partial<Record<NonNullable<AppState['routing']['problem']>, StatusText>> = {
-  'not-following': 'CHECK OUTPUT', 'no-cable': 'NO CABLE', 'no-speakers': 'NO SPEAKERS', 'mic-blocked': 'MIC BLOCKED', 'no-guard': 'NO GUARD', 'not-set-up': 'NOT SET UP', 'helper-blocked': 'HELPER LOST',
-};
-
-/**
- * What the music is doing, most important first: an engine that stopped for good comes before all
- * else, and a routing problem, which explains a missing input, comes right after STARTING.
- */
-export function statusText(s: AppState): StatusText {
-  if (s.engineStopped) return ENGINE_STOPPED_TEXT;
-  const e = s.engine;
-  if (!e || !e.audioFlowing || e.input.status === 'starting') return 'STARTING';
-  const routing = s.routing?.problem ? ROUTING_TEXT[s.routing.problem] : undefined;
-  if (routing) return routing;
-  if (e.input.status === 'missing') return 'NO INPUT';
-  if (e.music.muted) return 'MUTED';
-  if (e.music.clutched) return 'CLUTCH';
-  if (e.input.status === 'silent') return 'NO SOUND';
-  return 'PLAYING';
-}
+export { ENGINE_STOPPED_TEXT, statusText, type StatusText } from '../../shared/status';
 
 export type BadgeText = 'KEYPAD ARMED' | 'NUM LOCK ON' | 'KEYPAD OFF' | 'KEYS UNAVAILABLE';
 

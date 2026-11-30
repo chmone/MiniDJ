@@ -21,7 +21,7 @@ const LAYOUT = {
   },
   compact: {
     width: 240, radius: 12, dot: { x: 12, y: 11 }, titleX: 26, headerY: 14, titleSize: 12, badgeX: 208, badgeSize: 10, badgeBold: false,
-    toggle: { x: 214, y: 6 }, ruleInset: 11, rules: [29, 100],
+    toggle: { x: 214, y: 6 }, ruleInset: 11, rules: [29, 100, 130], statusY: 142,
     rows: { label: 13, left: 52, right: 160, valueX: 228, size: 12, valueSize: 12, filterValueSize: 10.5 },
     eq: [44, 65, 86], filt: 116,
   },
@@ -237,6 +237,8 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
       <EqRow view={view} y={L.eq[1]} label="MID" db={music?.eqMidDb ?? null} colour="var(--green)" testId="eq-mid-value" />
       <EqRow view={view} y={L.eq[2]} label="LOW" db={music?.eqLowDb ?? null} colour="var(--orange)" testId="eq-low-value" />
       <FilterRow view={view} y={L.filt} engine={engine} />
+
+      {view === 'compact' && <Text x={L.ruleInset + 2} y={LAYOUT.compact.statusY} size={11} colour={STATUS_COLOUR[status]} testId="status-text">{status}</Text>}
 
       {view === 'large' && (
         <>

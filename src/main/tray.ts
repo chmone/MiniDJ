@@ -2,6 +2,7 @@ import { Menu, Tray, nativeImage, type MenuItemConstructorOptions } from 'electr
 import { existsSync } from 'node:fs';
 import type { EventEmitter } from 'node:events';
 import type { AppState } from '../shared/state';
+import { statusText } from '../shared/status';
 import type { AppCommand, Bus } from './bus';
 
 export interface TrayMenuItem {
@@ -20,6 +21,11 @@ export function buildTrayMenu(s: AppState, hudVisible: boolean): TrayMenuItem[] 
     { label: '', type: 'separator' },
     { label: 'Quit MiniDJ', command: { cmd: 'quit' } },
   ];
+}
+
+/** The tray icon's tooltip: the app's name and what the music is doing (short enough for the 127 characters Windows shows). */
+export function trayToolTip(s: AppState): string {
+  return `MiniDJ · ${statusText(s)}`;
 }
 
 /** What the tray needs to know of the HUD: whether it shows, and when that changes. */
@@ -50,9 +56,12 @@ export function createTray(bus: Bus, iconPath: string, hud: HudVisibility): void
       return;
     }
     const tray = new Tray(nativeImage.createFromPath(iconPath));
-    tray.setToolTip('MiniDJ');
+    let toolTip = trayToolTip(bus.appState);
+    tray.setToolTip(toolTip);
     let lastKey = '';
     const refresh = () => {
+      const tip = trayToolTip(bus.appState);
+      if (tip !== toolTip) { toolTip = tip; tray.setToolTip(tip); }
       const items = buildTrayMenu(bus.appState, hud.visible);
       const key = JSON.stringify(items);
       if (key === lastKey) return;

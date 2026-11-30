@@ -2,10 +2,10 @@ import { expect, test } from 'vitest';
 import { keepOnScreen, placeGuide, placeHud, resizeKeepingCorner } from '../../../src/main/hudPlacement'; import { DEFAULT_SETTINGS } from '../../../src/shared/settings';
 const one = [{ x: 0, y: 0, width: 1920, height: 1080 }]; const two = [...one, { x: 1920, y: 0, width: 2560, height: 1440 }];
 test('default is bottom right of the first display', () => { expect(placeHud(DEFAULT_SETTINGS.hud, one)).toEqual({ x: 1920 - 366 - 24, y: 1080 - 306 - 70, width: 366, height: 306 }); });
-test('bottom left and the second monitor are honoured', () => { expect(placeHud({ ...DEFAULT_SETTINGS.hud, corner: 'bottom-left', monitor: 1, view: 'compact' }, two)).toEqual({ x: 1920 + 24, y: 1440 - 132 - 70, width: 240, height: 132 }); });
+test('bottom left and the second monitor are honoured', () => { expect(placeHud({ ...DEFAULT_SETTINGS.hud, corner: 'bottom-left', monitor: 1, view: 'compact' }, two)).toEqual({ x: 1920 + 24, y: 1440 - 154 - 70, width: 240, height: 154 }); });
 test('a saved position on an attached display is kept', () => { expect(placeHud({ ...DEFAULT_SETTINGS.hud, x: 2000, y: 300 }, two)).toMatchObject({ x: 2000, y: 300 }); });
 test('a saved position on a missing display falls back to the anchor', () => { expect(placeHud({ ...DEFAULT_SETTINGS.hud, x: 2000, y: 300, monitor: 1 }, one)).toEqual({ x: 1530, y: 704, width: 366, height: 306 }); });
-test('changing view keeps the anchored corner still', () => { expect(resizeKeepingCorner({ x: 1530, y: 704, width: 366, height: 306 }, 'compact', 'bottom-right', one[0]!)).toEqual({ x: 1656, y: 878, width: 240, height: 132 }); expect(resizeKeepingCorner({ x: 24, y: 878, width: 240, height: 132 }, 'large', 'bottom-left', one[0]!)).toEqual({ x: 24, y: 704, width: 366, height: 306 }); });
+test('changing view keeps the anchored corner still', () => { expect(resizeKeepingCorner({ x: 1530, y: 704, width: 366, height: 306 }, 'compact', 'bottom-right', one[0]!)).toEqual({ x: 1656, y: 856, width: 240, height: 154 }); expect(resizeKeepingCorner({ x: 24, y: 856, width: 240, height: 154 }, 'large', 'bottom-left', one[0]!)).toEqual({ x: 24, y: 704, width: 366, height: 306 }); });
 
 test('a saved position that barely touches a display is not kept', () => {
   // Only 30 pixels of the window would be on the display.
