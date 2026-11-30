@@ -1,0 +1,677 @@
+# MiniDJ Tape, Beat Following, Loops and Effects Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Build 1 step 5: MiniDJ keeps the last ninety seconds of Spotify on a tape, follows its beat, and plays loops, loop rolls, brake, catch-up, echo, reverb, filter sweeps and a bass kill from the keypad's Enter layer, each switched in and out on the beat and without clicks.
+
+**Architecture:** All sound work stays in plain TypeScript under `src/dsp/`, unit-tested offline. The audio worklet's `EngineCore` gains a chain: input → `LoopDeck` (which writes the live input to a 90 s `Tape` and plays live, loop, roll, delayed or braking heads from it) → the existing `MusicChannel` (EQ, filter, fader) → `MusicFx` (bass kill, sweeps, echo, reverb) → program bus. An `OnsetDetector` in the worklet turns the live input into onset strengths and writes them to a shared ring; a `BeatTracker` in its own worker reads them, and its beat grid comes back to the core through the engine host. Keys: an Enter layer of assignments, reported by the existing hook with the Enter modifier.
+
+**Tech Stack:** As before (Electron 45.5.0, TypeScript 7.0.2, React 19, Vitest 5.1.2, Playwright 1.63.0). No new dependencies.
+
+**Spec:** `docs/superpowers/specs/2026-11-27-minidj-design.md`, sections 5 "Loops and effects on Spotify" and "How controls feel", 7 "The tape: loops, brake and beat following" and "Audio engine", 9 (tests), 13 (decisions). Earlier plans: `2026-11-27-minidj-core.md`, `2026-11-27-minidj-windows.md`, `2026-11-30-minidj-preview-follow-ups.md` (their amendments hold).
+
+## Global Constraints
+
+- The engine runs at 48000 Hz; one render quantum is 128 frames. Frame positions are counted from the core's start, the same clock for the tape, the onsets and the beat grid.
+- The tape holds the last **90 s** of the Spotify channel's incoming sound, before EQ and effects. EQ, filter and effects come after it, so they act on a loop.
+- **Loop lengths** run from **1/8 to 8 beats**, in powers of two, **default 4**. Loop rolls: **1, 1/2 and 1/4 beat**, held; they always rejoin.
+- **Rejoin** (default) and **Continue** are the two loop-end behaviours (setting `loopEnd`). Continue may fall at most **60 s** behind, then rejoins by itself; it catches up by itself at the next quiet gap in the live input, or at once on the catch-up key.
+- **Brake** slows to a stop over about **one beat**; bringing it back rejoins live on the beat.
+- Without a confident tempo, loops and effects use fixed times: one "beat" is **0.5 s**, loops end where the key was pressed, and the HUD shows no tempo.
+- Every control change, loop, effect and transition is click-free: no discontinuity in the sound. Effects with tails (echo, reverb) ring out after release.
+- The Enter layer (keypad Enter held, then a key), defaults: `4` loop on/off, `5`/`6` halve/double, `1`/`2`/`3` roll 1, 1/2, 1/4 beat, `7` low-pass sweep (held), `9` high-pass sweep (held), `8` echo (held), `0` reverb (held), `.` brake (toggle), `+` bass kill (held), `-` catch up, `/` and `*` none. Tapping Enter alone still toggles the filter, on release, only if no other keypad key was pressed while it was down and it was held under 0.5 s.
+- A setting (`holdLatch`, off by default) makes a hold effect stay on after a quick double press, until pressed again.
+- The beat tracker runs off the audio thread. The HUD shows the tempo only when the tracker is confident.
+- Spotify must never be silent because MiniDJ is closed, crashed, frozen or unhealthy (unchanged). Test hooks only in test mode (`MINIDJ_TEST=1`). App tests launch through `tests/support/launch.ts`, keep at least about 2 s of timing margin, and close the app in `finally`. Documents in plain words; runner results in `docs/windows-proofs.md` with run numbers. Commit after every task with the session's attribution lines; never a model name. Nothing in `src/` imports a Windows-only module.
+- Keep the audio thread allocation-free in steady state: no `new` or array/object literals inside `process()` paths, except the core's existing state messages.
+
+## Review Focus
+
+1. **The tempo changes or the tracker loses confidence while a loop runs.** Expected: the running loop keeps its length and content (it was cut when pressed); only the next loop, roll, echo time or brake uses the new grid. Pinned in Task 3.
+2. **A key pressed on the Enter layer while Enter is released first** (Enter up before the layer key's up). Expected: the layer key's release still reaches the same action, so a held effect ends; Enter's release does not toggle the filter. Pinned in Task 7.
+3. **Continue mode, then a loop that would take the delay past 60 s** (and a loop held so long that its stretch would have left the 90 s tape). Expected: the loop keeps playing from its own copy; at its end it rejoins live instead of continuing. Pinned in Task 3.
+4. **Silence, noise or speech in, instead of music.** Expected: no confident tempo, no BPM on the HUD; loops and echo use the fixed 0.5 s beat; nothing jumps when confidence comes and goes. Pinned in Task 5.
+5. **Every effect switched on and off over a steady tone, in every combination with a loop and with mute.** Expected: no discontinuity; a tail that rings into a mute is silenced by the mute's fade, not cut. Pinned in Tasks 6 and 8.
+
+## File Structure
+
+```
+src/dsp/tape.ts           Tape: 90 s stereo ring with absolute frame positions, integer and interpolated reads
+src/dsp/beatGrid.ts       BeatGrid type and grid arithmetic (nearest/next boundary, beat length, fallback)
+src/dsp/crossfade.ts      raised-cosine ramp shared by the deck and the effects
+src/dsp/loopDeck.ts       LoopDeck: live / loop / roll / delayed / brake heads over the tape; LoopDeckState
+src/dsp/beat/onset.ts     OnsetDetector: live input → onset strength every 256 frames
+src/dsp/beat/tracker.ts   BeatTracker: onset strengths → tempo, beat phase, confidence
+src/dsp/fx/echo.ts  src/dsp/fx/reverb.ts  src/dsp/fx/sweep.ts  src/dsp/fx/bassKill.ts
+src/dsp/fx/latch.ts       HoldLatch: double-press latching of hold effects
+src/dsp/fx/musicFx.ts     MusicFx: the four effects, their actions, latching and FxState
+src/shared/actions.ts     the new action ids and labels
+src/shared/settings.ts    musicEnterKeys, loopEnd, holdLatch
+src/shared/state.ts       EngineState.tempo, .tape, .fx
+src/keys/pressTracker.ts  the Enter layer
+src/keys/table.ts         Enter captured whenever the layer has an assignment
+src/engine/protocol.ts    EngineConfig.tape; ToCore grid/onsets/tape messages
+src/engine/core.ts        the chain, routing of actions, onsets, grid
+src/engine/beat.worker.ts the tracker's worker
+src/engine/host.ts        onset ring, worker, grid forwarding
+src/main/index.ts  src/main/bus.ts  src/main/windows/hudWindow.ts (menu items)  src/main/windows/guideWindow.ts
+src/renderer/hud/Hud.tsx  src/renderer/hud/format.ts  src/renderer/guide/main.tsx
+tests/support/rhythm.ts   generated drum patterns, and a WAV of one for the fake microphone
+```
+
+---
+
+### Task 1: The tape and the beat grid
+
+**Files:**
+- Create: `src/dsp/tape.ts`, `src/dsp/beatGrid.ts`, `src/dsp/crossfade.ts`
+- Test: `tests/unit/dsp/tape.test.ts`, `tests/unit/dsp/beatGrid.test.ts`
+
+**Interfaces:**
+- Produces: `class Tape { constructor(o: { seconds: number; sampleRate: number }); readonly capacity: number; readonly written: number; write(l: Float32Array, r: Float32Array, frames: number): void; has(frame: number, frames?: number): boolean; read(frame: number, l: Float32Array, r: Float32Array, frames: number, offset?: number): void; sample(channel: 0 | 1, position: number): number }`. `written` is the absolute frame position after the last write; `has(f, n)` is true when frames `[f, f + n)` are all still held (`f >= written - capacity && f + n <= written`); `read` copies held frames into `l`/`r` starting at `offset` (frames not held read as 0); `sample` interpolates a fractional position with 4-point cubic Hermite (0 where any needed frame is not held). No allocation after construction.
+- Produces: `interface BeatGrid { periodFrames: number; anchorFrame: number; confident: boolean }`; `FALLBACK_BEAT_SECONDS = 0.5`; `beatFrames(grid: BeatGrid | null, beats: number, sampleRate: number): number` (the confident period × beats, else 0.5 s × beats); `nearestPoint(grid: BeatGrid, frame: number, spacingFrames: number): number` (the grid point `anchor + k·spacing` nearest to `frame`, ties to the later one); `nextPoint(grid, frame, spacingFrames): number` (the first point `>= frame`); `bpmOf(grid: BeatGrid, sampleRate: number): number` (= 60 · rate / period).
+- Produces: `raisedCosine(i: number, n: number): number` — 0 at `i = 0`, 1 at `i >= n`, `(1 − cos(π·i/n)) / 2` between.
+
+- [ ] **Step 1: Write the failing tests**
+
+```ts
+// tests/unit/dsp/tape.test.ts
+import { expect, test } from 'vitest';
+import { Tape } from '../../../src/dsp/tape';
+const ramp = (from: number, n: number) => Float32Array.from({ length: n }, (_, i) => from + i);
+test('the tape keeps the last 90 seconds by absolute position', () => {
+  const t = new Tape({ seconds: 90, sampleRate: 48000 }); expect(t.capacity).toBe(90 * 48000);
+  const small = new Tape({ seconds: 0.01, sampleRate: 48000 }); // 480 frames
+  for (let f = 0; f < 1000; f += 100) small.write(ramp(f, 100), ramp(-f, 100), 100);
+  expect(small.written).toBe(1000);
+  expect(small.has(520, 480)).toBe(true); expect(small.has(519, 1)).toBe(false); expect(small.has(990, 11)).toBe(false);
+  const l = new Float32Array(5), r = new Float32Array(5); small.read(998, l, r, 5);
+  expect([...l]).toEqual([998, 999, 0, 0, 0]); expect([...r]).toEqual([-802, -801, 0, 0, 0]); // the right plane of the write at 900 holds -900 + i
+});
+test('a fractional position is interpolated, and a position not held reads silence', () => {
+  const t = new Tape({ seconds: 1, sampleRate: 48000 }); t.write(ramp(0, 4800), ramp(0, 4800), 4800);
+  expect(t.sample(0, 100.5)).toBeCloseTo(100.5, 6); expect(t.sample(1, 2000.25)).toBeCloseTo(2000.25, 6);
+  expect(t.sample(0, 4799.5)).toBe(0); expect(t.sample(0, -3)).toBe(0);
+});
+// tests/unit/dsp/beatGrid.test.ts
+import { expect, test } from 'vitest';
+import { beatFrames, bpmOf, nearestPoint, nextPoint, type BeatGrid } from '../../../src/dsp/beatGrid';
+const g: BeatGrid = { periodFrames: 24000, anchorFrame: 1000, confident: true };
+test('grid arithmetic', () => {
+  expect(nearestPoint(g, 49000, 24000)).toBe(49000); expect(nearestPoint(g, 60000, 24000)).toBe(49000); expect(nearestPoint(g, 61001, 24000)).toBe(73000);
+  expect(nearestPoint(g, 61000, 24000)).toBe(73000); expect(nearestPoint(g, 500, 24000)).toBe(1000); expect(nearestPoint(g, 7100, 6000)).toBe(7000);
+  expect(nextPoint(g, 49000, 24000)).toBe(49000); expect(nextPoint(g, 49001, 24000)).toBe(73000);
+  expect(beatFrames(g, 4, 48000)).toBe(96000); expect(beatFrames({ ...g, confident: false }, 4, 48000)).toBe(96000 /* 4 × 0.5 s */);
+  expect(beatFrames({ ...g, periodFrames: 23225.8 }, 0.125, 48000)).toBeCloseTo(2903.225, 3); expect(beatFrames(null, 1, 48000)).toBe(24000);
+  expect(bpmOf(g, 48000)).toBe(120); expect(bpmOf({ ...g, periodFrames: 23225.8 }, 48000)).toBeCloseTo(124.0, 1);
+});
+```
+
+- [ ] **Step 2: Run** `npx vitest run tests/unit/dsp/tape.test.ts tests/unit/dsp/beatGrid.test.ts` — Expected: FAIL, modules not found.
+- [ ] **Step 3: Implement** the three modules (two `Float32Array` planes, a write index modulo capacity, `written` kept as a plain number).
+- [ ] **Step 4: Run** the same — Expected: PASS.
+- [ ] **Step 5: Commit** — `git add src/dsp/tape.ts src/dsp/beatGrid.ts src/dsp/crossfade.ts tests/unit/dsp/tape.test.ts tests/unit/dsp/beatGrid.test.ts && git commit -m "Add the tape and the beat grid arithmetic"`
+
+---
+
+### Task 2: Test signals: clicks, tones and drum patterns
+
+**Files:**
+- Create: `tests/support/rhythm.ts`, `tests/unit/support/rhythm.test.ts`
+
+**Interfaces:**
+- Produces: `clickTrack(o: { frames: number; periodFrames: number; anchorFrame?: number; sampleRate?: number }): { l: Float32Array; r: Float32Array }` — a 1-frame impulse at every beat; the impulse of beat `k` (counting from the anchor, `k ≥ 0`) has height `0.2 + 0.001·k`, so a beat's place can be read back from its height.
+- Produces: `drumPattern(o: { bpm: number; seconds: number; style: 'four' | 'house' | 'swing' | 'syncopated' | 'breaks'; sampleRate?: number; startSeconds?: number }): { l: Float32Array; r: Float32Array; beats: number[] }` — `beats` are the true beat times in seconds. Sounds: kick = a sine falling from 120 to 50 Hz, 150 ms decay, peak 0.8; snare = noise plus 190 Hz, 120 ms decay, peak 0.4; hat = noise above 7 kHz, 30 ms, peak 0.15; a deterministic noise source (a seeded linear congruential generator) so runs repeat. Styles: `four` kick every beat, hat on the off-beats; `house` as four plus snare on 2 and 4; `swing` kick on 1 and 3, snare on 2 and 4, hats on swung eighths (the off-beat at 2/3 of the beat); `syncopated` kick on 1, the "and" of 2 and the "and" of 3, snare on 2 and 4, straight eighth hats; `breaks` kick on 1 and the "and" of 3, snare on 2 and 4 with a ghost snare on the "a" of 4, sixteenth hats.
+- Produces: `rhythmWav(path: string, bpm: number, seconds: number): void` — `drumPattern({ style: 'house' })` at 48 kHz, written with `writeWav` (for the fake microphone; Chromium loops the file, so `seconds` is a whole number of bars).
+
+- [ ] **Step 1: Write the failing test**
+
+```ts
+import { expect, test } from 'vitest';
+import { clickTrack, drumPattern } from '../../support/rhythm';
+test('a click track marks every beat with a height that says which beat it is', () => {
+  const c = clickTrack({ frames: 100000, periodFrames: 24000, anchorFrame: 1000 });
+  const at = [...c.l.keys()].filter((i) => c.l[i]! !== 0);
+  expect(at).toEqual([1000, 25000, 49000, 73000, 97000]); expect(c.l[49000]).toBeCloseTo(0.202, 6); expect(c.r[97000]).toBeCloseTo(0.204, 6);
+});
+test('drum patterns are repeatable and their beats are where they say', () => {
+  const a = drumPattern({ bpm: 120, seconds: 4, style: 'house' }), b = drumPattern({ bpm: 120, seconds: 4, style: 'house' });
+  expect(a.l).toEqual(b.l); expect(a.beats).toEqual([0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5]);
+  let peak = 0; for (const x of a.l) peak = Math.max(peak, Math.abs(x)); expect(peak).toBeLessThan(1); expect(peak).toBeGreaterThan(0.5);
+  expect(drumPattern({ bpm: 90, seconds: 4, style: 'swing', startSeconds: 0.25 }).beats[0]).toBe(0.25);
+});
+```
+
+- [ ] **Step 2: Run** `npx vitest run tests/unit/support/rhythm.test.ts` — FAIL; **implement**; run again — PASS.
+- [ ] **Step 3: Commit** — `git add tests/support/rhythm.ts tests/unit/support/rhythm.test.ts && git commit -m "Add generated clicks and drum patterns for the tape and tracker tests"`
+
+---
+
+### Task 3: The loop deck: loops, rolls, rejoin, continue and catch-up
+
+The heart of the tape. Read design section 7 "The tape" before starting.
+
+**Files:**
+- Create: `src/dsp/loopDeck.ts`, `tests/unit/dsp/loopDeck.test.ts`
+
+**Interfaces:**
+- Consumes: `Tape`, `BeatGrid`, `beatFrames`, `nearestPoint`, `nextPoint`, `raisedCosine` (Task 1); `clickTrack` (Task 2, tests only).
+- Produces:
+
+```ts
+export type LoopEnd = 'rejoin' | 'continue';
+export const LOOP_BEATS = [0.125, 0.25, 0.5, 1, 2, 4, 8] as const;
+export const SEAM_SECONDS = 0.005;      // the crossfade at every loop seam
+export const SWITCH_SECONDS = 0.01;     // into a loop that started a little in the past; into live at a rejoin
+export const CATCH_UP_SECONDS = 0.08;   // the catch-up key
+export const GAP_CATCH_UP_SECONDS = 0.3; // catching up in a gap
+export const GAP_DB = -50; export const GAP_SECONDS = 0.4; // a gap: live input under −50 dBFS RMS for 0.4 s
+export const MAX_BEHIND_SECONDS = 60;
+export interface LoopDeckState { loopBeats: number; mode: 'live' | 'loop' | 'roll' | 'delayed' | 'brake' | 'stopped'; rollBeats: number | null; exiting: boolean; behindMs: number }
+export class LoopDeck {
+  constructor(o: { sampleRate: number; tapeSeconds?: number /* default 90 */ });
+  setGrid(grid: BeatGrid | null): void;
+  setLoopEnd(end: LoopEnd): void;
+  loopToggle(): void; halve(): void; double(): void;
+  rollDown(beats: number): void; rollUp(beats: number): void;
+  catchUp(): void;
+  brakeToggle(): void;        // Task 4
+  process(l: Float32Array, r: Float32Array, frames: number): void; // writes the live input to the tape, then replaces l/r with what plays
+  state(): LoopDeckState;
+}
+```
+
+**Behaviour** (the tests below pin each line; "now" is the frame position at the start of the next `process`, "p" the tape position playing now — `now` when live, `now − D` when delayed):
+
+1. Live: output is the input, sample for sample.
+2. `loopToggle()` from live or delayed: `L = round(beatFrames(grid, loopBeats))`. With a confident grid, `E = nearestPoint(grid, p, min(beatFrames(grid, 1), L))`; without one, `E = p`. The loop plays `[E − L, E)`. The state's `mode` is `loop` from the press on, also while it waits for `E` (`roll` likewise for a roll). If `E > p`, playback goes on until it reaches `E`, then wraps to `E − L`. If `E <= p`, it switches at once to `E − L + ((p − E) mod L)`, with a `SWITCH_SECONDS` crossfade from what was playing. The grid at the press decides; later grid changes do not move a running loop.
+3. **Seams.** Every wrap, the first one included, crossfades over `SEAM_SECONDS` *before* the loop's start: during the last `seam` frames of a cycle (loop positions `[E − seam, E)`), the output blends from the loop's end to the material just before its start (`[E − L − seam, E − L)`), so the cycle begins exactly on `E − L`'s first frame and nothing at or after `E` is ever played. The deck copies `[E − L − seam, E)` into a buffer of its own as soon as it is on the tape, so a loop can run indefinitely.
+4. `loopToggle()` while looping marks it `exiting`; a second press before the cycle ends cancels that. At the end of the current cycle: `rejoin` crossfades over the last `SWITCH_SECONDS` of the cycle from the loop to live, so the next cycle's first frame is live (D becomes 0); `continue` plays on from `E` with no crossfade (the delay D is then a whole number of cycles), unless D would exceed `MAX_BEHIND_SECONDS`, when it rejoins instead.
+5. `halve()`/`double()` while not looping change `loopBeats` within `LOOP_BEATS`. While looping, `halve()` keeps the half of the loop that holds the play position; `double()` extends the loop backwards (`[E − 2L, E)`), if that stretch is still on the tape, and does nothing at 8 beats or when it is not. The play position never jumps.
+6. `rollDown(b)` (b in 1, 0.5, 0.25): as a loop of `b` beats (quantised to `min(1 beat, b beats)`), replacing a loop that runs; `rollUp(b)` (the same `b`) exits at the end of the current roll cycle and always rejoins live, whatever `loopEnd` says. A second roll key pressed while one is held switches to it at once (from the current play position); releasing the first then does nothing.
+7. `catchUp()`: when delayed (and not looping), a `CATCH_UP_SECONDS` crossfade to live at once; otherwise nothing.
+8. When delayed, a live input under `GAP_DB` RMS for `GAP_SECONDS` starts a `GAP_CATCH_UP_SECONDS` crossfade to live, so the deck lands in the gap's silence.
+9. `state().behindMs` is D in milliseconds (0 when live); `exiting` says a loop end is due; `rollBeats` is the held roll's length or null.
+
+- [ ] **Step 1: Write the failing tests.** Helpers in the test file: `B = 24000` (a beat at 120 BPM); `grid = { periodFrames: B, anchorFrame: 0, confident: true }`; `feed(deck, l, r, from, to)` runs `process` in 128-frame blocks over input `[from, to)` and returns `{ l, r }` of the output, indexed from `from`; `clicksIn(out, from)` returns `[absolute position, height]` for every output sample above 0.1; `beatsOf(clicks)` maps those to `[Math.round(pos / B), Math.round((h - 0.2) * 1000)]` (output beat, input beat); `music(frames)` = `clickTrack` plus a 220 Hz sine of amplitude 0.05 on both channels (a click track alone is quieter than `GAP_DB` and would count as a gap); `sine`, `maxDelta`, `rmsDb` from `tests/support/measure.ts`. Where a test uses `music()`, `clicksIn` still finds only the clicks (the tone stays under 0.1).
+
+```ts
+const deck = (end: LoopEnd = 'rejoin') => { const d = new LoopDeck({ sampleRate: 48000 }); d.setGrid(grid); d.setLoopEnd(end); return d; };
+const at = (beats: number) => Math.round(beats * B);
+test('a loop repeats the four beats that ended at the nearest beat, beat for beat', () => {
+  const d = deck(); const c = clickTrack({ frames: at(31), periodFrames: B });
+  feed(d, c.l, c.r, 0, at(20.1)); d.loopToggle();
+  const out = feed(d, c.l, c.r, at(20.1), at(30));
+  expect(beatsOf(clicksIn(out, at(20.1)))).toEqual([[21, 17], [22, 18], [23, 19], [24, 16], [25, 17], [26, 18], [27, 19], [28, 16], [29, 17]]);
+  for (const [pos] of clicksIn(out, at(20.1))) expect(pos % B).toBe(0);
+  expect(d.state()).toMatchObject({ mode: 'loop', loopBeats: 4, exiting: false, behindMs: 0 });
+});
+test('a loop pressed just before a beat waits for it', () => {
+  const d = deck(); const c = clickTrack({ frames: at(27), periodFrames: B });
+  feed(d, c.l, c.r, 0, at(19.9)); d.loopToggle();
+  expect(beatsOf(clicksIn(feed(d, c.l, c.r, at(19.9), at(26)), at(19.9)))).toEqual([[20, 16], [21, 17], [22, 18], [23, 19], [24, 16], [25, 17]]);
+});
+test('every seam is click-free, even when the loop is not a whole number of cycles of a tone', () => {
+  const d = deck(); const l = sine(437.3, 0.5, at(24)), r = l.slice();
+  feed(d, l, r, 0, at(8.1)); d.loopToggle(); const out = feed(d, l, r, at(8.1), at(24));
+  expect(maxDelta(out.l)).toBeLessThan(maxDelta(l) * 1.3);
+});
+test('loop off rejoins live at the end of the cycle, on the beat', () => {
+  const d = deck(); const c = clickTrack({ frames: at(27), periodFrames: B });
+  feed(d, c.l, c.r, 0, at(20.1)); d.loopToggle(); feed(d, c.l, c.r, at(20.1), at(21.5)); d.loopToggle();
+  expect(d.state()).toMatchObject({ mode: 'loop', exiting: true });
+  const out = feed(d, c.l, c.r, at(21.5), at(26));
+  expect(beatsOf(clicksIn(out, at(21.5)))).toEqual([[22, 18], [23, 19], [24, 24], [25, 25]]);
+  expect(out.l.subarray(at(24) - at(21.5))).toEqual(c.l.subarray(at(24), at(26)));
+  expect(d.state()).toMatchObject({ mode: 'live', exiting: false, behindMs: 0 });
+});
+test('a second press before the cycle ends keeps the loop', () => {
+  const d = deck(); const c = clickTrack({ frames: at(31), periodFrames: B });
+  feed(d, c.l, c.r, 0, at(20.1)); d.loopToggle(); feed(d, c.l, c.r, at(20.1), at(21.5)); d.loopToggle(); d.loopToggle();
+  expect(beatsOf(clicksIn(feed(d, c.l, c.r, at(21.5), at(26)), at(21.5)))).toEqual([[22, 18], [23, 19], [24, 16], [25, 17]]);
+});
+test('continue plays on from the loop end and says how far behind it is', () => {
+  const d = deck('continue'); const m = music(at(40));
+  feed(d, m.l, m.r, 0, at(20.1)); d.loopToggle(); feed(d, m.l, m.r, at(20.1), at(25)); d.loopToggle();
+  const out = feed(d, m.l, m.r, at(25), at(32));
+  // The cycle that held beat 25 ends at beat 28; from there it plays the input from beat 20 on, 8 beats late.
+  expect(out.l.subarray(at(28) - at(25))).toEqual(m.l.subarray(at(20), at(24)));
+  expect(d.state()).toMatchObject({ mode: 'delayed', behindMs: 4000, exiting: false });
+});
+test('catch-up jumps to live at once', () => {
+  const d = deck('continue'); const m = music(at(40));
+  feed(d, m.l, m.r, 0, at(20.1)); d.loopToggle(); feed(d, m.l, m.r, at(20.1), at(25)); d.loopToggle(); feed(d, m.l, m.r, at(25), at(30));
+  d.catchUp(); const out = feed(d, m.l, m.r, at(30), at(34));
+  expect(out.l.subarray(3840)).toEqual(m.l.subarray(at(30) + 3840, at(34)));
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+});
+test('a gap in the live input catches up by itself, landing in silence', () => {
+  const d = deck('continue'); const m = music(at(48)); m.l.fill(0, at(32), at(34)); m.r.fill(0, at(32), at(34)); // one second of silence from beat 32
+  feed(d, m.l, m.r, 0, at(20.1)); d.loopToggle(); feed(d, m.l, m.r, at(20.1), at(25)); d.loopToggle();
+  const out = feed(d, m.l, m.r, at(25), at(40));
+  expect(rmsDb(out.l.subarray(at(33.8) - at(25), at(34) - at(25)))).toBeLessThan(-90);
+  expect(out.l.subarray(at(34) - at(25))).toEqual(m.l.subarray(at(34), at(40)));
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+});
+test('continue never falls more than a minute behind: past it, the loop end rejoins', () => {
+  const d = deck('continue'); d.double(); const m = music(at(170)); // 8-beat loops
+  feed(d, m.l, m.r, 0, at(20.1)); d.loopToggle();
+  feed(d, m.l, m.r, at(20.1), at(149)); d.loopToggle(); // the cycle ending at beat 156 would leave it 136 beats (68 s) behind
+  const out = feed(d, m.l, m.r, at(149), at(160));
+  expect(out.l.subarray(at(156) - at(149))).toEqual(m.l.subarray(at(156), at(160)));
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+});
+test('halve keeps the half that is playing, double reaches back, and lengths stay between 1/8 and 8 beats', () => {
+  const d = deck(); for (let i = 0; i < 6; i++) d.halve(); expect(d.state().loopBeats).toBe(0.125);
+  for (let i = 0; i < 7; i++) d.double(); expect(d.state().loopBeats).toBe(8); for (let i = 0; i < 2; i++) d.halve(); expect(d.state().loopBeats).toBe(2);
+  d.double(); const c = clickTrack({ frames: at(31), periodFrames: B });
+  feed(d, c.l, c.r, 0, at(20.1)); d.loopToggle(); feed(d, c.l, c.r, at(20.1), at(21.5)); d.halve(); // playing input beat 17.5: the first half [16, 18)
+  expect(beatsOf(clicksIn(feed(d, c.l, c.r, at(21.5), at(26)), at(21.5)))).toEqual([[22, 16], [23, 17], [24, 16], [25, 17]]);
+  expect(d.state().loopBeats).toBe(2);
+  const e = deck(); feed(e, c.l, c.r, 0, at(20.1)); e.loopToggle(); feed(e, c.l, c.r, at(20.1), at(21.5)); e.double(); // [12, 20), still at 17.5
+  expect(beatsOf(clicksIn(feed(e, c.l, c.r, at(21.5), at(27)), at(21.5)))).toEqual([[22, 18], [23, 19], [24, 12], [25, 13], [26, 14]]);
+  expect(e.state().loopBeats).toBe(8);
+});
+test('a roll held loops a quarter beat on the quarter-beat grid, and its release rejoins live at the end of the roll cycle, in continue mode too', () => {
+  const d = deck('continue'); const q = clickTrack({ frames: at(24), periodFrames: B / 4 }); // a click every quarter beat; height says which
+  feed(d, q.l, q.r, 0, 483400); d.rollDown(0.25);
+  expect(d.state()).toMatchObject({ mode: 'roll', rollBeats: 0.25 });
+  const held = feed(d, q.l, q.r, 483400, 500000); d.rollUp(0.25);
+  // The nearest quarter beat is 486000 (quarter 81): from there the quarter that ended at it, quarter 80, again and again.
+  expect(clicksIn(held, 483400).map(([pos, h]) => [pos, Math.round((h - 0.2) * 1000)])).toEqual([[486000, 80], [492000, 80], [498000, 80]]);
+  const after = feed(d, q.l, q.r, 500000, 516000);
+  expect(clicksIn(after, 500000).map(([pos, h]) => [pos, Math.round((h - 0.2) * 1000)])).toEqual([[504000, 84], [510000, 85]]);
+  expect(d.state()).toMatchObject({ mode: 'live', rollBeats: null, behindMs: 0 });
+});
+test('without a confident tempo a loop is two seconds long and ends where the key was pressed', () => {
+  const d = new LoopDeck({ sampleRate: 48000 }); d.setGrid({ ...grid, confident: false }); const c = clickTrack({ frames: at(30), periodFrames: B });
+  feed(d, c.l, c.r, 0, 482400); d.loopToggle(); // plays [386400, 482400) from its start
+  expect(clicksIn(feed(d, c.l, c.r, 482400, 620000), 482400).map(([pos, h]) => [pos, Math.round((h - 0.2) * 1000)])).toEqual([[504000, 17], [528000, 18], [552000, 19], [576000, 20], [600000, 17]]);
+});
+test('a tempo change while a loop runs leaves it as it was; the next loop uses the new grid', () => { // Review Focus 1
+  const d = deck(); const m = music(at(60));
+  feed(d, m.l, m.r, 0, at(20.1)); d.loopToggle(); feed(d, m.l, m.r, at(20.1), at(21)); d.setGrid({ periodFrames: 23000, anchorFrame: 0, confident: true });
+  const looping = feed(d, m.l, m.r, at(21), at(33));
+  expect(looping.l.subarray(at(24) - at(21), at(28) - at(21))).toEqual(looping.l.subarray(at(28) - at(21), at(32) - at(21))); // still 4 beats of 24000
+  d.loopToggle(); feed(d, m.l, m.r, at(33), at(37)); expect(d.state().mode).toBe('live'); // rejoined at beat 36, the old loop's cycle end
+  feed(d, m.l, m.r, at(37), 897000); d.loopToggle(); // the new grid: 897000 = 39 × 23000 is a grid point; 4 beats = 92000
+  const next = feed(d, m.l, m.r, 897000, 897000 + 3 * 92000);
+  expect(next.l.subarray(92000, 184000)).toEqual(next.l.subarray(184000, 276000));
+});
+test('a loop held for two minutes keeps playing its own copy, and in continue mode its end rejoins', () => { // Review Focus 3
+  const d = deck('continue'); const c = clickTrack({ frames: at(270), periodFrames: B });
+  feed(d, c.l, c.r, 0, at(20.1)); d.loopToggle();
+  feed(d, c.l, c.r, at(20.1), at(260)); // 120 s on: beats 16 to 19 have left the 90 s tape
+  expect(beatsOf(clicksIn(feed(d, c.l, c.r, at(260), at(264)), at(260)))).toEqual([[260, 16], [261, 17], [262, 18], [263, 19]]);
+  d.loopToggle(); const out = feed(d, c.l, c.r, at(264), at(270));
+  expect(out.l.subarray(at(268) - at(264))).toEqual(c.l.subarray(at(268), at(270)));
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+});
+test('no transition puts a discontinuity in the sound', () => {
+  for (let phase = 0; phase < 16; phase++) {
+    const d = deck('continue'); const l = sine(437.3, 0.5, at(40)), r = l.slice(); const s = (beats: number) => at(beats + phase / 64);
+    const steps: [number, () => void][] = [[s(8.1), () => d.loopToggle()], [s(10.6), () => d.halve()], [s(12.2), () => d.double()], [s(14), () => d.loopToggle()],
+      [s(20.4), () => d.catchUp()], [s(22.14), () => d.rollDown(0.5)], [s(24.8), () => d.rollUp(0.5)], [s(26.3), () => d.rollDown(1)], [s(27.1), () => d.rollDown(0.25)], [s(29.9), () => d.rollUp(0.25)]];
+    let from = 0; const out = new Float32Array(at(40));
+    for (const [t, act] of steps) { out.set(feed(d, l, r, from, t).l, from); act(); from = t; }
+    out.set(feed(d, l, r, from, at(40)).l, from);
+    expect(maxDelta(out)).toBeLessThan(maxDelta(l) * 1.3);
+  }
+});
+```
+
+Write every test exactly as given; only the helpers are the implementer's. If a figure in a test turns out to contradict the behaviour list, stop and report it rather than changing either.
+
+- [ ] **Step 2: Run** `npx vitest run tests/unit/dsp/loopDeck.test.ts` — Expected: FAIL, module not found.
+- [ ] **Step 3: Implement** `LoopDeck`. Two read heads and one crossfade ramp are enough for every transition here; brake comes in Task 4 (leave `brakeToggle()` a no-op that the test file does not call yet).
+- [ ] **Step 4: Run** — Expected: PASS. Then `npm test` — all pass.
+- [ ] **Step 5: Commit** — `git add src/dsp/loopDeck.ts tests/unit/dsp/loopDeck.test.ts && git commit -m "Add the loop deck: loops cut from the tape, rolls, rejoin, continue and catch-up"`
+
+---
+
+### Task 4: Brake
+
+**Files:** Modify `src/dsp/loopDeck.ts`; test `tests/unit/dsp/loopDeck.test.ts`.
+
+**Interfaces:** `brakeToggle()`; `BRAKE_FADE_IN_SECONDS = 0.01`. From live, delayed, loop or roll: the brake reads the tape from the play position at a speed falling linearly from 1 to 0 over `T = beatFrames(grid, 1)` (0.5 s without a confident tempo), interpolated with `Tape.sample`, its level faded from 1 to 0 over the last tenth of `T` (a stopped tape would otherwise hold one sample's value); then `stopped`, silent. The state's `mode` is `brake` while slowing and `stopped` after. Pressed again (slowing or stopped): it waits for the next point of the 1-beat grid (at once without a confident tempo) and fades live in over `BRAKE_FADE_IN_SECONDS`; any loop or delay is gone.
+
+- [ ] **Step 1: Failing tests** (helpers as in Task 3; `zeroCrossings(x)` counts sign changes)
+
+```ts
+test('the brake slows the music to a stop over one beat, and stays silent', () => {
+  const d = deck(); const l = sine(1000, 0.5, at(26)), r = l.slice();
+  feed(d, l, r, 0, at(20)); d.brakeToggle(); expect(d.state().mode).toBe('brake');
+  const out = feed(d, l, r, at(20), at(22));
+  const zc = Array.from({ length: 9 }, (_, k) => zeroCrossings(out.l.subarray(k * 2400, (k + 1) * 2400)));
+  for (let k = 1; k < 9; k++) expect(zc[k]).toBeLessThan(zc[k - 1]!);
+  expect(rmsDb(out.l.subarray(B))).toBeLessThan(-90); expect(d.state().mode).toBe('stopped');
+  expect(maxDelta(out.l)).toBeLessThan(maxDelta(l) * 1.05);
+});
+test('a second press brings live back on the next beat, faded in', () => {
+  const d = deck(); const l = sine(1000, 0.5, at(26)), r = l.slice();
+  feed(d, l, r, 0, at(20)); d.brakeToggle(); feed(d, l, r, at(20), at(22.6)); d.brakeToggle();
+  const out = feed(d, l, r, at(22.6), at(25));
+  expect(rmsDb(out.l.subarray(0, at(23) - at(22.6)))).toBeLessThan(-90);
+  expect(out.l.subarray(at(23) - at(22.6) + 480)).toEqual(l.subarray(at(23) + 480, at(25)));
+  expect(maxDelta(out.l)).toBeLessThan(maxDelta(l) * 1.05);
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+});
+test('a brake from a loop or a delay comes back to live', () => {
+  const d = deck('continue'); const m = music(at(40));
+  feed(d, m.l, m.r, 0, at(20.1)); d.loopToggle(); feed(d, m.l, m.r, at(20.1), at(25)); d.loopToggle(); feed(d, m.l, m.r, at(25), at(30)); // delayed 8 beats
+  d.brakeToggle(); feed(d, m.l, m.r, at(30), at(32)); d.brakeToggle(); const out = feed(d, m.l, m.r, at(32), at(35));
+  expect(out.l.subarray(480)).toEqual(m.l.subarray(at(32) + 480, at(35))); // 32 is a beat: back at once, after the fade-in
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+});
+test('without a confident tempo the brake takes half a second and comes back at once', () => {
+  const d = new LoopDeck({ sampleRate: 48000 }); d.setGrid({ periodFrames: 28800, anchorFrame: 0, confident: false }); const l = sine(1000, 0.5, 48000 * 8), r = l.slice();
+  feed(d, l, r, 0, 48000 * 4); d.brakeToggle(); feed(d, l, r, 48000 * 4, 48000 * 4 + 24000); expect(d.state().mode).toBe('stopped');
+  d.brakeToggle(); const out = feed(d, l, r, 48000 * 4 + 24000, 48000 * 6);
+  expect(out.l.subarray(480)).toEqual(l.subarray(48000 * 4 + 24000 + 480, 48000 * 6));
+});
+```
+
+- [ ] **Step 2–4:** run (FAIL) → implement → run (PASS), then `npm test`.
+- [ ] **Step 5: Commit** — `git commit -am "Brake: slow the tape to a stop over a beat and bring live back on the beat"`
+
+---
+
+### Task 5: Onsets and beat following
+
+**Files:**
+- Create: `src/dsp/beat/onset.ts`, `src/dsp/beat/tracker.ts`, `tests/unit/dsp/beat.test.ts`
+
+**Interfaces:**
+- Produces: `ONSET_HOP = 256`; `class OnsetDetector { constructor(sampleRate: number); process(l: Float32Array, r: Float32Array, frames: number, emit: (hop: number, strength: number) => void): void }` — for each completed hop of 256 frames (hop `h` covers frames `[256h, 256h + 256)`), emits a strength ≥ 0: the sum over four bands (SVF band-passes at 60, 250, 1500 and 7000 Hz, Q 1) of the half-wave-rectified rise of `log(1 + 1000 · bandRMS)` from the previous hop, the lowest band weighted 1.5. No allocation in `process`.
+- Produces: `class BeatTracker { constructor(o: { sampleRate: number }); push(hop: number, strength: number): void; grid(): BeatGrid | null }` — `push` takes hops in order (a gap in `hop` clears the history). Every 64 hops it estimates again from the last 6 s: autocorrelation of the mean-removed strengths over lags for 70 to 180 BPM, each lag's score plus half the score at twice the lag, weighted by a log-normal prior centred on 120 BPM (σ 1 octave), the peak refined by a parabola; the phase from a comb over the last 6 s (sum of strengths at `phase + k·period`, later beats weighted more). Hysteresis: an estimate within 3 % of the current tempo is blended in (0.8 old, 0.2 new); one further away replaces it only after three estimates in a row agree within 2 %. Confident when the normalised peak (peak minus median, over peak) is above 0.35 for three estimates in a row and the input is not silent (strengths summing above 1e-3 over the window). `grid()` is null before the first estimate; `anchorFrame` is a beat's frame position, `periodFrames` the beat in frames. These values are starting points: tune them until the tests pass, and report the final ones in the code's comments.
+
+- [ ] **Step 1: Failing tests** (helpers in the file, `SR = 48000`: `run(pattern)` feeds a `drumPattern` through `OnsetDetector` into `BeatTracker` in 128-frame blocks and returns the last grid; `runGrids(x)` the grid after every push; `runGridsTimed(x)` the same with the time in seconds of each push's hop; `concat(a, b)`; `seededNoise(frames, amplitude)` from a seeded generator):
+
+```ts
+for (const [style, bpm] of [['four', 128], ['house', 120], ['swing', 90], ['syncopated', 100], ['breaks', 140], ['house', 124]] as const) {
+  test(`${style} at ${bpm} BPM: the tempo within 1 BPM and every beat within 20 ms of the grid, confidently, after 8 s`, () => {
+    const p = drumPattern({ bpm, seconds: 12, style, startSeconds: 0.137 }); const g = run(p)!;
+    expect(g.confident).toBe(true); expect(Math.abs(bpmOf(g, 48000) - bpm)).toBeLessThan(1);
+    for (const t of p.beats.filter((b) => b > 8)) { const f = t * 48000; expect(Math.abs(f - nearestPoint(g, f, g.periodFrames))).toBeLessThan(0.02 * 48000); }
+  });
+}
+test('silence and noise give no confident tempo', () => {
+  for (const x of [new Float32Array(10 * SR), seededNoise(10 * SR, 0.1)]) {
+    const grids = runGrids(x); // every grid() after each push, in order
+    expect(grids.every((g) => g === null || !g.confident)).toBe(true);
+  }
+});
+test('a tempo change from 120 to 126 BPM is followed within 8 s, with no wild values on the way', () => {
+  const a = drumPattern({ bpm: 120, seconds: 10, style: 'house' }), b = drumPattern({ bpm: 126, seconds: 12, style: 'house' });
+  const grids = runGridsTimed(concat(a.l, b.l)); // [seconds, grid] after each push
+  for (const [t, g] of grids) if (t >= 18) { expect(g!.confident).toBe(true); expect(Math.abs(bpmOf(g!, SR) - 126)).toBeLessThan(1); }
+  for (const [, g] of grids) if (g?.confident) { const bpm = bpmOf(g, SR); expect(bpm).toBeGreaterThan(119); expect(bpm).toBeLessThan(127); }
+});
+test('the onset detector marks a click at its hop', () => {
+  const c = clickTrack({ frames: 5 * 24000, periodFrames: 24000, anchorFrame: 12000 }); const strengths: number[] = [];
+  new OnsetDetector(SR).process(c.l, c.r, c.l.length, (hop, s) => { strengths[hop] = s; });
+  for (let k = 0; k < 5; k++) {
+    const click = Math.floor((12000 + k * 24000) / 256); const around = strengths.slice(click - 20, click + 20); const peak = click - 20 + around.indexOf(Math.max(...around));
+    expect([click, click + 1]).toContain(peak);
+  }
+});
+```
+
+- [ ] **Step 2–4:** run (FAIL) → implement → run (PASS), then `npm test`.
+- [ ] **Step 5: Commit** — `git add src/dsp/beat tests/unit/dsp/beat.test.ts && git commit -m "Follow the beat: onset strengths and a tempo and phase tracker"`
+
+---
+
+### Task 6: Effects: echo, reverb, sweeps, bass kill, and the hold latch
+
+**Files:**
+- Create: `src/dsp/fx/echo.ts`, `src/dsp/fx/reverb.ts`, `src/dsp/fx/sweep.ts`, `src/dsp/fx/bassKill.ts`, `src/dsp/fx/latch.ts`, `src/dsp/fx/musicFx.ts`, `tests/unit/dsp/fx.test.ts`
+
+**Interfaces:**
+- `Echo`: stereo delay, time **3/4 beat** (`beatFrames(grid, 0.75)`, so 0.375 s without a tempo), at most 2 s; feedback **0.5** through a 5 kHz low-pass and a 120 Hz high-pass; wet **0.6** added to the dry signal; the send opens and closes over 10 ms; the time is taken when the send opens and kept until the tail has died away (below −80 dB). `setSend(open: boolean)`, `setGrid(grid)`, `process(l, r, frames)` (in place), `ringing: boolean`.
+- `Reverb`: Freeverb-style (8 combs and 4 all-passes per channel, lengths from the classic tuning scaled to 48 kHz, right channel 23 frames longer), decay **RT60 = 4 beats, held between 1.2 and 3.5 s** (2.5 s without a tempo), damping 0.3, wet 0.3 added; send over 10 ms; `setSend`, `setGrid`, `process`, `ringing`.
+- `Sweep`: kind `'lp' | 'hp'`; while held, the cutoff moves steadily in log-frequency from open (20 kHz for LP, 20 Hz for HP) to the far end (300 Hz LP, 3 kHz HP) over **2 s**, stays there while still held; released, it returns to open over **0.5 s**; Q 1.2; at open and not held, it is bypassed exactly. `setHeld(held: boolean)`, `process`, `active: boolean`.
+- `BassKill`: a 4th-order Butterworth high-pass at **160 Hz** (two SVF stages, Q 0.541 and 1.307), blended in over **30 ms** when held and out over 30 ms when released; bypassed exactly when out. `setHeld`, `process`, `active`.
+- `HoldLatch`: `LATCH_WINDOW_SECONDS = 0.4`. `constructor(sampleRate)`; `down(frame: number): boolean` and `up(frame: number): boolean` return whether the effect should be on now. Without latching enabled (`setEnabled(false)`, the default) on = held. Enabled: a second `down` within 0.4 s of the previous `down` latches (its `up` leaves the effect on); the next `down` unlatches and turns it off (its `up` does nothing more).
+- `MusicFx`: `constructor(sampleRate)`; `handle(id: MusicActionId, phase: 'down' | 'up', frame: number): void` for `echo`, `reverb`, `sweep_lp`, `sweep_hp`, `bass_kill` (others ignored); `setGrid`, `setLatch(enabled)`, `releaseAll()` (lets go of everything held or latched; tails ring out); `process(l, r, frames)` in the order bass kill, sweeps (LP then HP), echo, reverb; `state(): FxState` with `FxState = { echo: boolean; reverb: boolean; sweepLp: boolean; sweepHp: boolean; bassKill: boolean }` (on = held or latched).
+
+- [ ] **Step 1: Failing tests** (in `fx.test.ts`; `sine`, `toneDb`, `rmsDb` from `tests/support/measure.ts`; helpers in the file: `SR = 48000`, `g120 = { periodFrames: 24000, anchorFrame: 0, confident: true }`, `run(fx, l, r, from, to)` processes in place in 128-frame blocks; `win(x, fromS, toS)` = `x.subarray(fromS·SR, toS·SR)`; `clickDb(x)` = the peak, in dBFS, of `x` after a 4th-order high-pass at 8 kHz, skipping its first 0.1 s — a 437.3 Hz tone and anything an effect makes of it stays far below −60 dB there, a click does not):
+
+```ts
+test('echo repeats a burst every three quarters of a beat, each repeat about half the last, and rings out after release', () => {
+  const e = new Echo(SR); e.setGrid(g120); const l = new Float32Array(7 * SR); l.set(sine(1000, 0.5, 2400)); const r = l.slice();
+  e.setSend(true); run(e, l, r, 0, 2400); e.setSend(false); run(e, l, r, 2400, 7 * SR);
+  const rep = (k: number) => toneDb(l.subarray(k * 18000, k * 18000 + 2400), 1000, SR);
+  expect(Math.abs(rep(1) - -10.46)).toBeLessThan(1); // 0.5 × wet 0.6
+  expect(Math.abs(rep(2) - (rep(1) - 6.02))).toBeLessThan(2); expect(Math.abs(rep(3) - (rep(2) - 6.02))).toBeLessThan(2); expect(rep(3)).toBeGreaterThan(-40);
+  expect(rmsDb(win(l, 6, 6.5))).toBeLessThan(-80); expect(e.ringing).toBe(false);
+});
+test('closing the echo send mid-tail lets the tail ring on', () => {
+  const e = new Echo(SR); e.setGrid(g120); const l = new Float32Array(3 * SR); l.set(sine(1000, 0.5, 0.3 * SR)); const r = l.slice();
+  e.setSend(true); run(e, l, r, 0, 0.6 * SR); e.setSend(false); expect(e.ringing).toBe(true); run(e, l, r, 0.6 * SR, 3 * SR);
+  expect(toneDb(win(l, 0.8, 1.0), 1000, SR)).toBeGreaterThan(-10.46 - 6.02 - 2); // the second repeat, after the send closed
+});
+test('reverb tails decay smoothly to the length the tempo gives', () => {
+  for (const [grid, rt60] of [[g120, 2.0], [null, 2.5]] as const) {
+    const v = new Reverb(SR); v.setGrid(grid); const l = new Float32Array(4 * SR); l[0] = 0.5; const r = l.slice();
+    v.setSend(true); run(v, l, r, 0, 480); v.setSend(false); run(v, l, r, 480, 4 * SR);
+    expect(Math.abs(measuredRt60(l) - rt60) / rt60).toBeLessThan(0.2); // least-squares slope of 50 ms RMS windows from 0.1 s while within 60 dB of the first
+  }
+});
+test('a held low-pass sweep darkens steadily, and released it opens again in half a second', () => {
+  const s = new Sweep(SR, 'lp'); const hi = sine(5000, 0.25, 3 * SR), lo = sine(200, 0.25, 3 * SR); const l = hi.map((x, i) => x + lo[i]!), r = l.slice(); const dry = l.slice();
+  s.setHeld(true); run(s, l, r, 0, 2 * SR); s.setHeld(false); run(s, l, r, 2 * SR, 3 * SR);
+  const at1 = toneDb(win(l, 0.9, 1.0), 5000, SR), at2 = toneDb(win(l, 1.9, 2.0), 5000, SR), dryHi = toneDb(win(dry, 0.9, 1.0), 5000, SR);
+  expect(at1).toBeLessThan(dryHi - 3); expect(at2).toBeLessThan(at1 - 3);
+  expect(Math.abs(toneDb(win(l, 2.6, 2.7), 5000, SR) - dryHi)).toBeLessThan(0.5);
+  expect(Math.abs(toneDb(win(l, 0.9, 1.0), 200, SR) - toneDb(win(dry, 0.9, 1.0), 200, SR))).toBeLessThan(0.5);
+  expect(s.active).toBe(false);
+});
+test('a held high-pass sweep thins steadily, and released it comes back', () => { /* the same with kind 'hp', a 100 Hz tone in place of 5 kHz and a 5 kHz reference in place of 200 Hz; the same four expectations */ });
+test('the bass kill removes 50 Hz by 30 dB within 50 ms and leaves 1 kHz alone, and lets it back within 50 ms', () => {
+  const k = new BassKill(SR); const a = sine(50, 0.25, SR), b = sine(1000, 0.25, SR); const l = a.map((x, i) => x + b[i]!), r = l.slice(); const dry = l.slice();
+  k.setHeld(true); run(k, l, r, 0, 0.25 * SR); k.setHeld(false); run(k, l, r, 0.25 * SR, SR);
+  const d = (x: Float32Array, hz: number, f: number, t: number) => toneDb(win(x, f, t), hz, SR);
+  expect(d(l, 50, 0.05, 0.25)).toBeLessThan(d(dry, 50, 0.05, 0.25) - 30); expect(Math.abs(d(l, 1000, 0.05, 0.25) - d(dry, 1000, 0.05, 0.25))).toBeLessThan(1);
+  expect(Math.abs(d(l, 50, 0.3, 0.5) - d(dry, 50, 0.3, 0.5))).toBeLessThan(0.5); expect(Math.abs(d(l, 1000, 0.3, 0.5) - d(dry, 1000, 0.3, 0.5))).toBeLessThan(0.5);
+});
+test('every effect at rest leaves the sound exactly as it was', () => {
+  const fx = new MusicFx(SR); const x = seededNoise(SR, 0.3); const l = x.slice(), r = x.slice(); run(fx, l, r, 0, SR);
+  expect(l).toEqual(x); expect(r).toEqual(x);
+});
+test('no effect switched on or off clicks', () => {
+  for (const id of ['echo', 'reverb', 'sweep_lp', 'sweep_hp', 'bass_kill'] as const) for (let phase = 0; phase < 16; phase++) {
+    const fx = new MusicFx(SR); fx.setGrid(g120); const l = sine(437.3, 0.5, 3 * SR), r = l.slice(); const on = Math.round((0.5 + phase / 160) * SR), off = on + Math.round(0.3 * SR);
+    run(fx, l, r, 0, on); fx.handle(id, 'down', on); run(fx, l, r, on, off); fx.handle(id, 'up', off); run(fx, l, r, off, 3 * SR);
+    expect(clickDb(l), `${id} at phase ${phase}`).toBeLessThan(-60);
+  }
+});
+test('a quick double press latches a hold effect when the setting is on, and the next press lets it go', () => {
+  const l = new HoldLatch(48000); expect(l.down(0)).toBe(true); expect(l.up(4800)).toBe(false);
+  l.setEnabled(true); expect(l.down(10000)).toBe(true); expect(l.up(12000)).toBe(false); expect(l.down(20000)).toBe(true); expect(l.up(22000)).toBe(true);
+  expect(l.down(60000)).toBe(false); expect(l.up(62000)).toBe(false);
+  expect(l.down(100000)).toBe(true); expect(l.up(140000)).toBe(false); // more than 0.4 s since the last down: an ordinary hold
+});
+```
+
+(`measuredRt60(x)` and `seededNoise(frames, amplitude)` are the test file's helpers, as their comments say; the high-pass sweep test is the low-pass one mirrored, as its comment says, with the same four expectations.)
+
+- [ ] **Step 2–4:** run (FAIL) → implement → run (PASS), then `npm test`.
+- [ ] **Step 5: Commit** — `git add src/dsp/fx tests/unit/dsp/fx.test.ts && git commit -m "Add echo, reverb, filter sweeps, a bass kill and the hold latch"`
+
+---
+
+### Task 7: Actions, settings and the Enter layer
+
+**Files:**
+- Modify: `src/shared/actions.ts`, `src/shared/settings.ts`, `src/keys/pressTracker.ts`, `src/keys/table.ts`, `src/main/windows/guideWindow.ts`, `src/renderer/guide/main.tsx`, `src/main/bus.ts`
+- Test: `tests/unit/shared/settings.test.ts`, `tests/unit/keys/pressTracker.test.ts`, `tests/unit/keys/table.test.ts`, `tests/unit/main/bus.test.ts`, `tests/app/hud.spec.ts` (the guide)
+
+**Interfaces:**
+- `MUSIC_ACTIONS` gains, in this order: `loop_toggle`, `loop_halve`, `loop_double`, `roll_1`, `roll_1_2`, `roll_1_4`, `sweep_lp`, `sweep_hp`, `echo`, `reverb`, `brake`, `bass_kill`, `catch_up`. Labels: `Loop on / off`, `Loop length ÷ 2`, `Loop length × 2`, `Loop roll, 1 beat`, `Loop roll, ½ beat`, `Loop roll, ¼ beat`, `Low-pass sweep`, `High-pass sweep`, `Echo`, `Reverb`, `Brake / bring back`, `Bass kill`, `Catch up to live`.
+- `Settings` gains `musicEnterKeys: Record<EnterLayerKey, MusicActionId | 'none'>` (`EnterLayerKey = Exclude<KeypadKey, 'enter'>`, defaults as in Global Constraints), `loopEnd: 'rejoin' | 'continue'` (default `rejoin`), `holdLatch: boolean` (default `false`); `sanitizeSettings` handles each like the existing fields (an unknown action becomes `none`, a missing key its default).
+- `PressTracker`: a keypad key pressed while Enter is held, or reported with `MOD_ENTER`, looks up `musicEnterKeys` (other modifiers as for plain keys: none, or Ctrl with macro keys on); an assignment sends `down`, and the key's release sends `up` whatever happened to Enter meanwhile. It still spoils Enter's tap. `none` stays silent.
+- `buildKeyTable`: Enter is in the table (plain, `numLockOff: true`) whenever any Enter-layer key is assigned, even if `musicKeys.enter` is `none` (the hook only treats Enter as the layer key when it captures Enter).
+- `AppCommand` gains `{ cmd: 'setLoopEnd'; end: 'rejoin' | 'continue' }` and `{ cmd: 'setHoldLatch'; on: boolean }` (settings commands, validated like the others).
+- `guideKeys(s)` also returns the layer: entries `{ key: 'enter+<k>', label }`. In the guide window each key's cell gets a second, smaller line in the muted colour with its Enter-layer label (`data-testid="guide-layer-<k>"`; empty for `none`), and a legend line at the bottom reads `Second line: with keypad Enter held`. `GUIDE_SIZE` becomes 366 × 360; nothing in a cell may be cut off (the app test checks every cell's text fits its box, as the HUD tests check their rows).
+
+- [ ] **Step 1: Failing tests**
+
+```ts
+// pressTracker.test.ts
+test('the Enter layer sends its own actions, and Enter alone still toggles the filter', () => {
+  const t = new PressTracker(DEFAULT_SETTINGS);
+  expect(t.handle(ev('kp:enter', true, 0, 0))).toEqual([]); expect(t.handle(ev('kp:4', true, 0, 50))).toEqual([{ id: 'loop_toggle', phase: 'down' }]);
+  expect(t.handle(ev('kp:4', false, 0, 90))).toEqual([{ id: 'loop_toggle', phase: 'up' }]); expect(t.handle(ev('kp:enter', false, 0, 120))).toEqual([]);
+  expect(t.handle(ev('kp:enter', true, 0, 1000))).toEqual([]); expect(t.handle(ev('kp:enter', false, 0, 1200))).toEqual([{ id: 'filter_toggle', phase: 'down' }, { id: 'filter_toggle', phase: 'up' }]);
+});
+test('a held layer effect ends on its own release even when Enter came up first', () => {
+  const t = new PressTracker(DEFAULT_SETTINGS);
+  t.handle(ev('kp:enter', true, 0, 0)); expect(t.handle(ev('kp:8', true, 0, 10))).toEqual([{ id: 'echo', phase: 'down' }]);
+  expect(t.handle(ev('kp:enter', false, 0, 300))).toEqual([]); expect(t.handle(ev('kp:8', false, 0, 900))).toEqual([{ id: 'echo', phase: 'up' }]);
+});
+test('keys the hook reports with the Enter modifier use the layer', () => {
+  const t = new PressTracker(DEFAULT_SETTINGS); expect(t.handle(ev('kp:0', true, MOD_ENTER, 0))).toEqual([{ id: 'reverb', phase: 'down' }]);
+  expect(t.handle(ev('kp:0', false, MOD_ENTER, 400))).toEqual([{ id: 'reverb', phase: 'up' }]); expect(t.handle(ev('kp:*', true, MOD_ENTER, 500))).toEqual([]);
+});
+// table.test.ts
+test('Enter is captured whenever the layer has an assignment', () => {
+  const s = { ...DEFAULT_SETTINGS, musicKeys: { ...DEFAULT_SETTINGS.musicKeys, enter: 'none' as const } };
+  expect(buildKeyTable(s)).toContainEqual({ key: 'kp:enter', mods: 0, numLockOff: true });
+  const none = { ...s, musicEnterKeys: Object.fromEntries(Object.keys(s.musicEnterKeys).map((k) => [k, 'none'])) as typeof s.musicEnterKeys };
+  expect(buildKeyTable(none).some((e) => e.key === 'kp:enter')).toBe(false);
+});
+// settings.test.ts
+test('the layer, the loop end and the latch have defaults and survive bad values', () => {
+  const s = sanitizeSettings({ musicEnterKeys: { '4': 'echo', '8': 'nonsense' }, loopEnd: 'sometimes', holdLatch: 'yes' });
+  expect(s.musicEnterKeys['4']).toBe('echo'); expect(s.musicEnterKeys['8']).toBe('none'); expect(s.musicEnterKeys['.']).toBe('brake');
+  expect(s.loopEnd).toBe('rejoin'); expect(s.holdLatch).toBe(false);
+  expect(sanitizeSettings({ loopEnd: 'continue', holdLatch: true })).toMatchObject({ loopEnd: 'continue', holdLatch: true });
+});
+```
+
+(`ev(key, down, mods, timeMs)` is the press tracker test file's helper; add it if it has none. The app test: the guide shows `HOLD ENTER` and `guide-key-enter+4` reads `Loop on / off`.)
+
+- [ ] **Step 2–4:** run (FAIL) → implement → run (PASS); `npm run typecheck && npm test && npm run build && xvfb-run -a npm run test:app`.
+- [ ] **Step 5: Commit** — `git commit -am "The Enter layer: loop, roll, brake, catch-up and effect keys, and their settings"` (add new files).
+
+---
+
+### Task 8: The engine plays it
+
+**Files:**
+- Modify: `src/shared/state.ts`, `src/engine/protocol.ts`, `src/engine/core.ts`, `src/engine/host.ts`, `src/engine/worklet.ts`, `src/preload/engine.ts`, `src/main/index.ts`, `src/main/bus.ts` (only if needed for the new commands)
+- Create: `src/engine/beat.worker.ts`
+- Test: `tests/unit/engine/core.test.ts`, `tests/unit/engine/config.test.ts`, `tests/app/engine.spec.ts`, and the unit test files that build an `EngineState` (`bus.test.ts`, `routing.test.ts`, `format.test.ts`, `tray.test.ts`: add the new fields)
+
+**Interfaces:**
+- `EngineState` gains `tempo: number | null` (the confident tempo in BPM, to one decimal; null otherwise), `tape: LoopDeckState`, `fx: FxState`; the core's `{ t: 'state' }` message carries the same three fields and the host copies them into the `EngineState` it sends.
+- `EngineConfig` gains `tape: { loopEnd: LoopEnd; holdLatch: boolean }` (parsed field by field, defaults `rejoin`, `false`); `EngineCommand` gains `{ cmd: 'tape'; loopEnd: LoopEnd; holdLatch: boolean }`; `ToCore` gains `{ t: 'grid'; grid: BeatGrid | null }`, `{ t: 'onsets'; ring: RingHandles }`, `{ t: 'tape'; loopEnd: LoopEnd; holdLatch: boolean }`.
+- `EngineCore`: input → `LoopDeck.process` → `MusicChannel.process` → `MusicFx.process` → program bus. Actions: `loop_toggle`, `loop_halve`, `loop_double`, `roll_*`, `brake`, `catch_up` go to the deck (`roll_1` = 1 beat, `roll_1_2` = 0.5, `roll_1_4` = 0.25; `up` for rolls); `echo`, `reverb`, `sweep_*`, `bass_kill` to `MusicFx` with the core's frame position; the rest to `MusicChannel` as now. `releaseAll` also lets go of held rolls and effects. The onset detector reads the live input before the deck; each hop is written to the onset ring as one frame: left the strength, right the hop number modulo 2^20.
+- `beat.worker.ts`: started by the host with the ring; every 100 ms reads what is new (unwrapping the hop number), feeds a `BeatTracker`, and posts `{ grid }` when it changed. The host forwards it as `{ t: 'grid' }` and keeps it for a rebuilt worklet node.
+- `index.ts`: the engine window's config carries `tape` from the settings; a settings change of `loopEnd` or `holdLatch` sends `{ cmd: 'tape' }`.
+
+- [ ] **Step 1: Failing tests**
+
+The core's input goes through the elastic reader, which may resample by a few hundred parts per million, so core tests check what is periodic and what is reported, not exact sample positions (the deck's own tests do those).
+
+```ts
+// core.test.ts (its own `run`, `feeder` and `states` helpers; `feeder` gains a variant that feeds any signal)
+const g120 = { periodFrames: 24000, anchorFrame: 0, confident: true };
+test('the core loops what came in, before the EQ, and reports it', () => {
+  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const f = signalFeeder((n) => beatGatedTone(n)); // 1 kHz on for the first half of each 24000-frame beat, plus 8 kHz at 0.05
+  core.handle({ t: 'input', ring: f.ring, inputRate: SR }); core.handle({ t: 'grid', grid: g120 });
+  for (let i = 0; i < 6; i++) { core.handle({ t: 'action', ev: { id: 'high_up', phase: 'down' } }); core.handle({ t: 'action', ev: { id: 'high_up', phase: 'up' } }); }
+  run(core, 10, f.feed); core.handle({ t: 'action', ev: { id: 'loop_toggle', phase: 'down' } }); core.handle({ t: 'action', ev: { id: 'loop_toggle', phase: 'up' } });
+  const { out, msgs } = run(core, 8, f.feed);
+  expect(states(msgs).at(-1)!.tape).toMatchObject({ mode: 'loop', loopBeats: 4 });
+  for (let i = 2 * SR; i < 2 * SR + 96000; i++) expect(Math.abs(out[i]! - out[i + 96000]!)).toBeLessThan(1e-5);
+  expect(toneDb(out.subarray(2 * SR), 8000, SR)).toBeGreaterThan(20 * Math.log10(0.05) + 4); // the high shelf (8 kHz, +11.52 dB) still lifts the highs in the loop
+});
+test('echo held and released through the core rings out', () => {
+  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const f = signalFeeder((n) => burstAt(n, 5 * SR, 2400)); // a 50 ms 1 kHz burst at 5 s, silence otherwise
+  core.handle({ t: 'input', ring: f.ring, inputRate: SR }); core.handle({ t: 'grid', grid: g120 });
+  run(core, 4.9, f.feed); core.handle({ t: 'action', ev: { id: 'echo', phase: 'down' } });
+  const held = run(core, 0.2, f.feed); expect(states(held.msgs).at(-1)!.fx.echo).toBe(true);
+  core.handle({ t: 'action', ev: { id: 'echo', phase: 'up' } }); const after = run(core, 1, f.feed);
+  expect(states(after.msgs).at(-1)!.fx.echo).toBe(false);
+  expect(rmsDb(after.out.subarray(0.2 * SR, 0.45 * SR))).toBeGreaterThan(-40); // the burst's repeats, though the input is silent then
+});
+test('releaseAll lets go of held rolls and effects', () => {
+  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const f = feeder(1000); core.handle({ t: 'input', ring: f.ring, inputRate: SR }); core.handle({ t: 'grid', grid: g120 });
+  run(core, 2, f.feed); core.handle({ t: 'action', ev: { id: 'roll_1_4', phase: 'down' } }); core.handle({ t: 'action', ev: { id: 'reverb', phase: 'down' } }); run(core, 0.5, f.feed);
+  core.handle({ t: 'releaseAll' }); const s = states(run(core, 0.5, f.feed).msgs).at(-1)!;
+  expect(s.tape.mode).toBe('live'); expect(s.fx.reverb).toBe(false);
+});
+test('the tempo is reported only when the grid is confident, to one decimal', () => {
+  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL });
+  core.handle({ t: 'grid', grid: { periodFrames: 23225.8, anchorFrame: 0, confident: false } }); expect(states(run(core, 0.1).msgs).at(-1)!.tempo).toBeNull();
+  core.handle({ t: 'grid', grid: { periodFrames: 23225.8, anchorFrame: 0, confident: true } }); expect(states(run(core, 0.1).msgs).at(-1)!.tempo).toBe(124);
+  core.handle({ t: 'grid', grid: null }); expect(states(run(core, 0.1).msgs).at(-1)!.tempo).toBeNull();
+});
+// config.test.ts: `tape` parsed field by field (a bad `loopEnd` → 'rejoin', a non-boolean `holdLatch` → false); every expected whole configuration gains `tape: { loopEnd: 'rejoin', holdLatch: false }`.
+```
+
+(`signalFeeder(gen)` feeds `gen(n)` frames of a signal through a ring as `feeder` does; `beatGatedTone` and `burstAt` are small generators in the test file. 60 × 48000 / 23225.8 is 124.0006, so 124 to one decimal.)
+
+```ts
+// engine.spec.ts
+test('a 120 BPM rhythm is followed: the engine reports 120 BPM within 15 s', async () => {
+  const rhythm = join(mkdtempSync(join(tmpdir(), 'minidj-')), 'rhythm.wav'); rhythmWav(rhythm, 120, 8);
+  const h = await launchApp({ fakeCapture: rhythm });
+  try { await expect.poll(async () => (await h.engineState())?.tempo ?? null, { timeout: 15000 }).not.toBeNull(); expect(Math.abs((await h.engineState())!.tempo! - 120)).toBeLessThan(1); }
+  finally { await h.close(); }
+});
+test('loop on and off through the engine', async () => {
+  // fake capture `wav`; dispatch loop_toggle down/up → tape.mode 'loop' within 5 s; again → 'live' within 5 s (the 2 s fallback cycle, no tempo in a steady tone)
+});
+```
+
+- [ ] **Step 2–4:** run (FAIL) → implement → run (PASS); `npm run typecheck && npm test && npm run build && xvfb-run -a npm run test:app`.
+- [ ] **Step 5: Commit** — `git commit -am "Play the tape, the loops and the effects in the engine, and follow the beat in a worker"` (add the worker).
+
+---
+
+### Task 9: The HUD and the menus
+
+**Files:** Modify `src/renderer/hud/Hud.tsx`, `src/renderer/hud/format.ts`, `src/main/windows/hudWindow.ts`; test `tests/unit/renderer/format.test.ts`, `tests/unit/main/hudMenu.test.ts`, `tests/app/hud.spec.ts`.
+
+**Interfaces:**
+- `formatTempo(bpm: number | null): string` → `'124 BPM'` (rounded to a whole number), `''` for null. Large view: the tempo right-aligned at x 268 on the source row (y 58), 12 px, muted colour, `data-testid="tempo"`; shown only when not empty.
+- `fxLine(e: EngineState): { text: string; colour: 'green' | 'muted' | 'orange' }[]` → the large view's line at y 124 (where `3-BAND EQ` was; ruling R5.3): first the loop part — `LOOP 4` (muted when not looping, green while looping, `ROLL 1/4` green while rolling, `BRAKE` green while braking or stopped), loop lengths written `1/8`, `1/4`, `1/2`, `1`, `2`, `4`, `8`; then, green, each active effect: `ECHO`, `REVERB`, `LP SWEEP`, `HP SWEEP`, `BASS KILL`; then, orange, the delay when behind: `-3.9 s` (one decimal). Each part a `<span>` with `data-testid="fx-<n>"`, separated by two spaces. The compact status line becomes the status, then ` · ` and the same parts that are green or orange (not the muted loop length), cut with an ellipsis to the window.
+- HUD menu: a submenu `When a loop ends` with radio items `Rejoin Spotify` / `Carry on from the loop` (`setLoopEnd`), and a checkbox `Hold effects stay on after a double press` (`setHoldLatch`).
+
+- [ ] **Step 1: Failing tests** — format tests for `formatTempo` and `fxLine` (each case above, exact strings and colours); menu tests for the three items and their commands; an app test that sends states (as the existing HUD tests do) and checks `tempo`, `fx-0` … texts, in both views, with screenshots `test-results/hud-large-fx.png` and `hud-compact-fx.png`.
+- [ ] **Step 2–4:** run (FAIL) → implement → run (PASS); the full check as in Task 8.
+- [ ] **Step 5: Commit** — `git commit -am "Show the tempo, the loop and the effects on the HUD, and the loop-end and latch choices in its menu"`
+
+---
+
+### Task 10: The Enter layer on the Windows runner
+
+**Files:** Modify `tests/app/windows-e2e.spec.ts` (the keypad test, all three legs).
+
+- [ ] **Step 1:** In "keypad keys work with another window in front, and only when armed", after the armed check: send `kpenter:down kp8:down` with the job's helper; poll the engine state until `fx.echo` is true (at most 5 s); send `kp8:up kpenter:up`; poll until `fx.echo` is false (at most 5 s); the witness saw none of these keys; and the filter's on/off did not change (Enter's tap was spoiled). Then `kpenter:down kp4 kpenter:up`: `tape.mode` becomes `loop` within 5 s, and the same again brings it back to `live` within 8 s.
+- [ ] **Step 2:** `npm run typecheck`, and `npx playwright test --config playwright.e2e.config.ts --list` lists the test.
+- [ ] **Step 3: Commit** — `git commit -am "Check the Enter layer through the real keyboard hook on the runner"`
+
+---
+
+### Task 11: Hand-over (the controller, after the green run)
+
+- [ ] Push; CI (linux, windows) and Windows proofs (proofs, installer, three e2e legs) green on one commit.
+- [ ] `README.md`: the Enter layer table, what loops, rolls, brake, catch-up and each effect do, rejoin and continue, the tempo on the HUD, the latch setting, the HUD's new line and menu items. `docs/preview-checklist.md`: new items for what only a PC can show — loops on real Spotify tracks land on the beat (several genres), the tempo shown matches the song, rejoin lands on the beat, continue's delay and catch-up (by key and at a gap between songs), each effect feels right and rings out, brake and bring-back, sweeps, bass kill, the latch, Enter's tap still toggling the filter. `docs/windows-proofs.md`: the run's number and what the Enter-layer check showed. This plan's amendments.
+
+## Rulings
+
+- **R5.1 Rejoin and continue happen at the end of the loop's cycle**, as design section 7 says, also when the loop is switched off early. *Cost if wrong:* switching off an 8-beat loop can take up to 8 beats; changing to "at the next beat" is one line in `LoopDeck`.
+- **R5.2 Effects come after the fader** (input → tape → EQ → filter → fader → bass kill, sweeps, echo, reverb), as on a DJ mixer: a tail rings on after a mute or a clutch, then dies away. *Cost if wrong:* a user expecting mute to silence a tail at once hears it ring for a second or two.
+- **R5.3 The large HUD's `3-BAND EQ` label gives its line to the loop and effects line**, as the design's mock-up shows. *Cost if wrong:* the old label is gone.
+- **R5.4 Effect parameters by ear:** echo 3/4 beat with feedback 0.5, reverb 4 beats (1.2 to 3.5 s), sweeps 2 s down and 0.5 s back, bass kill at 160 Hz, latch window 0.4 s. *Cost if wrong:* the owner's checklist will say; each is a constant.
+- **R5.5 Halving keeps the half that is playing; doubling reaches back** into what was recorded before the loop. *Cost if wrong:* a DJ used to "loop out moves" gear finds doubling extends backwards; the sound stays on the beat either way.
+- **R5.6 A roll replaces a running loop, and catch-up or brake end any loop.** *Cost if wrong:* a roll inside a loop is not possible.
+- **R5.7 The tracker's grid comes from the live input**, not from what plays (a loop does not feed it). *Cost if wrong:* none known; the grid describes tape positions, which is what loops cut.
+
+## Amendments made during execution
+
+(None yet.)
