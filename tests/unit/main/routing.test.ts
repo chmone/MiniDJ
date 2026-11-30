@@ -756,3 +756,15 @@ test('a take-hold that works inside the 30 s ends waking at once, and a later re
   expect(m.state).toMatchObject({ holding: false, problem: 'no-speakers' }); expect(m.state.waking).toBeUndefined();
   expect(f.order.filter((c) => c === 'status').length).toBe(0);
 });
+
+test('a refusal inside the 30 s after a wake is tried again after 2 s even once a take-hold has worked', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(0, eng(true));
+  await m.suspend(); await m.resume(); await at(0, eng(true)); await at(1000, eng(true));
+  expect(m.state.holding).toBe(true);
+  await at(1500, eng(false)); await at(4500, eng(false)); expect(m.state.holding).toBe(false);
+  f.fallback = null; await at(5000, eng(true)); f.order.length = 0;
+  const tries = () => f.order.filter((c) => c === 'status').length;
+  await at(6000, eng(true)); expect(tries()).toBe(1); expect(m.state.problem).toBe('no-speakers');
+  await at(7500, eng(true)); expect(tries()).toBe(1);
+  await at(8000, eng(true)); expect(tries()).toBe(2);
+});

@@ -403,7 +403,7 @@ export class RoutingManager extends EventEmitter {
     }
     const now = this.now();
     this.released = 'retry';
-    this.retryAt = now + (this.waking && this.wokeAt !== null && now - this.wokeAt < WAKE_WINDOW_MS ? WAKE_RETRY_MS : RETRY_INPUT_MS);
+    this.retryAt = now + (this.wokeAt !== null && now - this.wokeAt < WAKE_WINDOW_MS ? WAKE_RETRY_MS : RETRY_INPUT_MS);
     const refused = (problem: RoutingProblem, reason: string) => {
       this.problem = problem;
       this.event(`did not take hold of the cable: ${reason}`, false);
