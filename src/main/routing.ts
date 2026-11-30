@@ -468,7 +468,12 @@ export class RoutingManager extends EventEmitter {
       }
       if (!exes.includes(s.exe)) exes.push(s.exe);
     }
-    if (exes.length > 0) this.event(`cleared the routes Windows remembers for ${exes.join(', ')} before switching the cable on`);
+    if (exes.length > 0) {
+      // Told on every take-hold, but it must not stand in for the last refusal, which is told once.
+      const last = this.lastEvent;
+      this.event(`cleared the routes Windows remembers for ${exes.join(', ')} before switching the cable on`);
+      this.lastEvent = last;
+    }
   }
 
   /** Finds out whether the cable is on, and if it is (or that cannot be told), switches it off. */

@@ -600,3 +600,12 @@ test('a session list that fails before the cable goes on is logged once, and tak
   await at(0, eng(true)); expect(f.calls).not.toContain('set 10'); await at(2000, eng(true)); expect(f.calls).toContain('set 10');
   expect(log.filter((l) => l.includes('sessions broke'))).toHaveLength(1);
 });
+
+test('a refusal that stays the same is told once, even though the cleared routes are told on every attempt', async () => {
+  class Flaky extends Fake { override async cableVolumeFull(): Promise<void> { throw new Error('volume timed out'); } }
+  const f = new Flaky(); f.sessionsNow = [spotify()]; const { m, clock, events } = told(f);
+  await m.start(); m.onEngine(eng(true));
+  for (clock.t = 500; clock.t <= 70000; clock.t += 500) await m.tick();
+  expect(events.filter((e) => e === 'did not take hold of the cable: a helper call failed')).toHaveLength(1);
+  expect(events.filter((e) => e.startsWith('cleared the routes')).length).toBeGreaterThan(1);
+});
