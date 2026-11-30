@@ -21,6 +21,7 @@ const CLUTCH_FADE_DOWN_SECONDS = 0.3;
 const CLUTCH_FADE_UP_SECONDS = 0.4;
 const BASS_DROP_DB = [-12, 8] as const;
 const BASS_CUT_DB = [-12, 6] as const;
+const LONG_DIAL_MOVE_SECONDS = 0.15;
 const PEAK_FLOOR_DB = -200;
 
 function finiteOr(v: number, fallback: number): number {
@@ -196,14 +197,10 @@ export class MusicChannel {
         }
         break;
       case 'eq_reset': this.resetEq(); break;
-      case 'filter_center':
-        this.dialStep.cancel();
-        this.dial.moveTo(0);
-        break;
+      case 'filter_center': this.centreDial(); break;
       case 'reset_all':
         this.resetEq();
-        this.dialStep.cancel();
-        this.dial.moveTo(0);
+        this.centreDial();
         this.volumeStep.cancel();
         this.volume.moveTo(0);
         if (!this.filterOn) {
@@ -309,12 +306,29 @@ export class MusicChannel {
   }
 
   private step(control: StepControl, direction: 1 | -1, up: boolean): void {
+    if (!up && control === this.dialStep) {
+      // A tap that starts while the dial is still far from where it was heading must not sweep it in one tap time.
+      const long = Math.abs(this.dial.target + direction * 1 - this.dial.value) > BIG_FILTER_STEP;
+      this.dial.setTapSeconds(long ? Math.max(this.feel.tapSeconds, LONG_DIAL_MOVE_SECONDS) : this.feel.tapSeconds);
+    }
     if (up) control.up(direction); else control.down(direction);
   }
 
   private setLow(db: number): void {
     this.lowStep.cancel();
     this.low.moveTo(db);
+  }
+
+  /** A long dial move eases over at least 0.15 s: a sweep of many positions in one tap would click. */
+  private centreDial(): void {
+    this.dialStep.cancel();
+    this.moveDial(0);
+  }
+
+  /** Moves the dial, easing over at least 0.15 s when it has more than a big step to travel from where it is now. */
+  private moveDial(to: number): void {
+    const long = Math.abs(to - this.dial.value) > BIG_FILTER_STEP;
+    this.dial.moveTo(to, long ? Math.max(this.feel.tapSeconds, LONG_DIAL_MOVE_SECONDS) : this.feel.tapSeconds);
   }
 
   private cancelEqHolds(): void {
@@ -343,7 +357,7 @@ export class MusicChannel {
     this.dialStep.cancel();
     const from = this.dial.target;
     const to = from + delta;
-    this.dial.moveTo(from !== 0 && from * to <= 0 ? 0 : clamp(to, -FILTER_POS_LIMIT, FILTER_POS_LIMIT));
+    this.moveDial(from !== 0 && from * to <= 0 ? 0 : clamp(to, -FILTER_POS_LIMIT, FILTER_POS_LIMIT));
   }
 
   private fadeVolume(deltaDb: number): void {

@@ -152,3 +152,28 @@ test('reset all from the far ends puts no discontinuity in the sound', () => { /
     expect(ch.state()).toMatchObject(home);
   }
 });
+/** Plays 1 kHz through a channel prepared by `prep`, firing `steps` (action, sample offset after 4864) and returns the worst click ratio over 16 phases. */
+const worstClick = (prep: (ch: MusicChannel) => void, steps: [MusicActionId, number][]) => {
+  const steady = 2 * Math.sin(Math.PI * 1000 / SR); let worst = 0;
+  for (let phase = 0; phase < 16; phase++) {
+    const ch = make(); prep(ch);
+    const n = SR / 2; const l = sine(1000, 0.1, n, SR, (phase / 16) * 2 * Math.PI), r = l.slice();
+    for (let i = 0; i < n; i += 32) { for (const [id, at] of steps) if (i === 4864 + at) ch.handle({ id, phase: 'down' }); ch.process(l.subarray(i, i + 32), r.subarray(i, i + 32), 32); }
+    let peak = 0; for (const v of l) peak = Math.max(peak, Math.abs(v));
+    worst = Math.max(worst, maxDelta(l, 4800) / (steady * peak));
+  }
+  return worst;
+};
+test('a move across the centre while the dial is still arriving at it does not click', () => {
+  const ms = (t: number) => Math.round(t * SR / 32) * 32;
+  const cases: [string, (ch: MusicChannel) => void, [MusicActionId, number][]][] = [
+    ['centre then big up', (ch) => tap(ch, 'filter_down_big', 3), [['filter_center', 0], ['filter_up_big', ms(0.01)]]],
+    ['big up twice from -4', (ch) => tap(ch, 'filter_down_big'), [['filter_up_big', 0], ['filter_up_big', ms(0.01)]]],
+    ['reset all then plain up', (ch) => tap(ch, 'filter_down_big', 3), [['reset_all', 0], ['filter_up', ms(0.005)]]],
+  ];
+  for (const [name, prep, steps] of cases) expect(worstClick(prep, steps), name).toBeLessThan(1.08);
+});
+test('a long dial move takes 0.15 s and does not click', () => {
+  expect(worstClick((ch) => tap(ch, 'filter_down_big', 3), [['filter_center', 0]]), 'filter to centre').toBeLessThan(1.08);
+  expect(worstClick((ch) => tap(ch, 'filter_down_big', 3), [['reset_all', 0]]), 'reset all').toBeLessThan(1.08);
+});
