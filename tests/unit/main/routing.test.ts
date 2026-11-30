@@ -21,7 +21,7 @@ class Fake implements AudioCtl { available = true; cable: 'on' | 'off' | 'absent
 const eng = (audioFlowing: boolean, status: EngineState['input']['status'] = 'ok'): EngineState => ({ seq: 0, audioFlowing, input: { status, label: 'CABLE Output', fillMs: 80, underruns: 0 }, music: { gainDb: 0, muted: false, clutched: false, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, peakDb: [-20, -20] } });
 const spotify = (): SessionInfo => ({ pid: 10, exe: 'Spotify.exe', device: 'Speakers', deviceId: 'spk', active: true });
 const make = (f: Fake, apps = ['spotify.exe']) => { let t = 0; const m = new RoutingManager(f, { routedApps: () => apps, enabled: () => true, now: () => t }); return { m, at: async (ms: number, e?: EngineState) => { t = ms; if (e) m.onEngine(e); await m.tick(); } }; };
-test('start switches the cable on and routes the chosen apps', async () => { const f = new Fake(); f.sessionsNow = [spotify(), { ...spotify(), pid: 11, exe: 'chrome.exe' }]; const { m, at } = make(f); await m.start(); await at(0, eng(true)); await at(2000, eng(true)); expect(f.calls).toEqual(['on', 'full', 'set 10']); expect(m.state).toMatchObject({ cable: 'on', holding: true, apps: ['Spotify.exe'], problem: null }); });
+test('start switches the cable on and routes the chosen apps', async () => { const f = new Fake(); f.sessionsNow = [spotify(), { ...spotify(), pid: 11, exe: 'chrome.exe' }]; const { m, at } = make(f); await m.start(); await at(0, eng(true)); await at(2000, eng(true)); expect(f.calls).toEqual(['clear 10', 'on', 'full', 'set 10']); expect(m.state).toMatchObject({ cable: 'on', holding: true, apps: ['Spotify.exe'], problem: null }); });
 test('an app that starts later is routed on the next poll', async () => { const f = new Fake(); const { m, at } = make(f); await m.start(); await at(2000, eng(true)); f.sessionsNow = [spotify()]; await at(4000, eng(true)); expect(f.calls).toContain('set 10'); });
 test('it lets go when the engine stops and takes hold again when it recovers', async () => { const f = new Fake(); const { m, at } = make(f); await m.start(); await at(0, eng(true)); await at(1000, eng(false)); await at(3900, eng(false)); expect(m.state.holding).toBe(true); await at(4100, eng(false)); expect(f.cable).toBe('off'); expect(m.state.holding).toBe(false); await at(5000, eng(true)); await at(5900, eng(true)); expect(m.state.holding).toBe(false); await at(6100, eng(true)); expect(f.cable).toBe('on'); expect(m.state.holding).toBe(true); });
 test('a missing input for five seconds lets go, then retries every thirty', async () => { const f = new Fake(); const { m, at } = make(f); await m.start(); await at(0, eng(true, 'missing')); await at(4900, eng(true, 'missing')); expect(m.state.holding).toBe(true); await at(5100, eng(true, 'missing')); expect(f.cable).toBe('off'); await at(35000, eng(true, 'missing')); expect(f.cable).toBe('off'); await at(35200, eng(true, 'missing')); expect(f.cable).toBe('on'); });
@@ -103,9 +103,9 @@ test('a switch-on that fails part-way leaves the manager switching the cable off
 
 test('ticks do not overlap', async () => {
   let release!: () => void; let calls = 0;
-  class Slow extends Fake { override async sessions(): Promise<SessionInfo[]> { calls++; await new Promise<void>((r) => { release = r; }); return []; } }
+  class Slow extends Fake { slow = false; override async sessions(): Promise<SessionInfo[]> { if (!this.slow) return []; calls++; await new Promise<void>((r) => { release = r; }); return []; } }
   const f = new Slow(); let t = 0; const m = new RoutingManager(f, { routedApps: () => ['spotify.exe'], enabled: () => true, now: () => t, log: () => {} });
-  await m.start(); m.onEngine(eng(true));
+  await m.start(); f.slow = true; m.onEngine(eng(true));
   const first = m.tick(); t = 2500; await m.tick(); t = 5000; await m.tick();
   expect(calls).toBe(1); release(); await first;
 });
@@ -287,7 +287,7 @@ test('a cable that fails to switch off after a microphone block is tried again o
 test('a long silence with microphone access granted throughout never lets go', async () => {
   const f = new Fake(); f.sessionsNow = [spotify()]; const { m, at } = makeWith(f, { mic: () => 'granted' }); await m.start(); await at(0, eng(true));
   for (let t = 500; t <= 120000; t += 500) await at(t, eng(true, 'silent'));
-  expect(f.calls).toEqual(['on', 'full', 'set 10']); expect(m.state).toMatchObject({ cable: 'on', holding: true, apps: ['Spotify.exe'], problem: null });
+  expect(f.calls).toEqual(['clear 10', 'on', 'full', 'set 10']); expect(m.state).toMatchObject({ cable: 'on', holding: true, apps: ['Spotify.exe'], problem: null });
 });
 
 test('an unknown microphone answer while holding does not let go, whether the input is ok or silent', async () => {
@@ -296,7 +296,7 @@ test('an unknown microphone answer while holding does not let go, whether the in
   access = 'unknown';
   for (let t = 500; t <= 30000; t += 500) await at(t, eng(true));
   for (let t = 30500; t <= 60000; t += 500) await at(t, eng(true, 'silent'));
-  expect(f.calls).toEqual(['on', 'full', 'set 10']); expect(m.state).toMatchObject({ cable: 'on', holding: true, apps: ['Spotify.exe'], problem: null });
+  expect(f.calls).toEqual(['clear 10', 'on', 'full', 'set 10']); expect(m.state).toMatchObject({ cable: 'on', holding: true, apps: ['Spotify.exe'], problem: null });
 });
 
 // The final review, C1: Windows makes a remembered cable the default again when it is switched on, and a
@@ -326,7 +326,7 @@ test('a cable that Windows remembers as the default is moved back before anythin
   const { m, at } = make(f); await m.start();
   expect(m.state).toMatchObject({ cable: 'on', holding: true, problem: null }); expect(f.defaultDevice()).toBe('speakers');
   await at(0, eng(true));
-  expect(f.calls).toEqual(['on', 'full', 'set 10']); expect(defaultAtRoute).toEqual(['speakers']);
+  expect(f.calls).toEqual(['clear 10', 'on', 'full', 'set 10']); expect(defaultAtRoute).toEqual(['speakers']);
 });
 
 test('the cable becoming the default while holding is moved back within one poll', async () => {
@@ -336,7 +336,7 @@ test('the cable becoming the default while holding is moved back within one poll
   f.defaultIsCable = true; expect(f.defaultDevice()).toBe('cable');
   for (let t = 2100; t <= 4100; t += 500) await at(t, eng(true));
   expect(f.defaultDevice()).toBe('speakers'); expect(m.state).toMatchObject({ cable: 'on', holding: true, problem: null });
-  expect(f.calls).toEqual(['on', 'full', 'set 10']);
+  expect(f.calls).toEqual(['clear 10', 'on', 'full', 'set 10']);
 });
 
 test('the only other playback device going away while holding lets go with no-speakers; the cable is not switched on again until one is back', async () => {
@@ -358,9 +358,9 @@ test('an input stuck starting while holding lets go after five seconds, and clea
   const f = new Fake(); f.sessionsNow = [{ ...spotify(), deviceId: 'cable', device: 'CABLE Input' }];
   const { m, at } = make(f); await m.start();
   for (let t = 0; t <= 4500; t += 500) await at(t, eng(true, 'starting'));
-  expect(m.state.holding).toBe(true); expect(f.calls).toEqual(['on', 'full']);
+  expect(m.state.holding).toBe(true); expect(f.calls).toEqual(['clear 10', 'on', 'full']);
   await at(5000, eng(true, 'starting'));
-  expect(f.calls).toEqual(['on', 'full', 'clear 10', 'off']); expect(m.state).toMatchObject({ cable: 'off', holding: false, apps: [] });
+  expect(f.calls).toEqual(['clear 10', 'on', 'full', 'clear 10', 'off']); expect(m.state).toMatchObject({ cable: 'off', holding: false, apps: [] });
   // Tried again every thirty seconds, as for a missing input.
   await at(34900, eng(true, 'starting')); expect(f.cable).toBe('off');
   await at(35100, eng(true, 'starting')); expect(f.cable).toBe('on');
@@ -486,10 +486,11 @@ test('each take-hold and let-go is told with its reason', async () => {
   clock.t = 5600; m.onEngine(null); await m.tick();
   clock.t = 6000; m.onEngine(eng(true)); await m.tick(); clock.t = 7100; await m.tick();
   await m.stop();
+  const cleared = 'cleared the routes Windows remembers for Spotify.exe before switching the cable on';
   expect(events).toEqual([
-    'took hold of the cable: MiniDJ started', 'let go of the cable: the engine has passed no audio for 3 s',
-    'took hold of the cable: the engine passes audio again', 'let go of the cable: the engine is gone or stopped answering',
-    'took hold of the cable: the engine passes audio again', 'let go of the cable: MiniDJ is quitting',
+    cleared, 'took hold of the cable: MiniDJ started', 'let go of the cable: the engine has passed no audio for 3 s',
+    cleared, 'took hold of the cable: the engine passes audio again', 'let go of the cable: the engine is gone or stopped answering',
+    cleared, 'took hold of the cable: the engine passes audio again', 'let go of the cable: MiniDJ is quitting',
   ]);
 });
 
@@ -501,11 +502,12 @@ test('the other reasons to let go are told too, and a refusal is told once while
   access = 'granted'; clock.t = 70500; await m.tick();
   on = false; clock.t = 71000; await m.tick(); on = true; clock.t = 71500; await m.tick();
   clock.t = 72000; m.onEngine(eng(true, 'missing')); await m.tick(); clock.t = 77000; await m.tick();
+  const cleared = 'cleared the routes Windows remembers for Spotify.exe before switching the cable on';
   expect(events).toEqual([
-    'took hold of the cable: MiniDJ started', 'let go of the cable: Windows no longer lets MiniDJ record (microphone access)',
+    cleared, 'took hold of the cable: MiniDJ started', 'let go of the cable: Windows no longer lets MiniDJ record (microphone access)',
     'did not take hold of the cable: the microphone is blocked',
-    'took hold of the cable: the microphone may be used again', 'let go of the cable: routing was switched off',
-    'took hold of the cable: routing was switched on', 'let go of the cable: nothing heard from the cable for 5 s (input missing)',
+    cleared, 'took hold of the cable: the microphone may be used again', 'let go of the cable: routing was switched off',
+    cleared, 'took hold of the cable: routing was switched on', 'let go of the cable: nothing heard from the cable for 5 s (input missing)',
   ]);
 });
 
@@ -572,6 +574,29 @@ test('a system clock set back as the engine stops does not keep the cable held',
 test('a device that goes away while the cable is being switched on leaves the cable off, with no-speakers', async () => {
   class Vanishing extends Fake { override async cableOn() { const s = await super.cableOn(); this.fallback = null; return s; } }
   const f = new Vanishing(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start();
-  expect(f.calls).toEqual(['on', 'off']); expect(m.state).toMatchObject({ cable: 'off', holding: false, problem: 'no-speakers' });
-  await at(0, eng(true)); expect(f.calls).toEqual(['on', 'off']);
+  expect(f.calls).toEqual(['clear 10', 'on', 'off']); expect(m.state).toMatchObject({ cable: 'off', holding: false, problem: 'no-speakers' });
+  await at(0, eng(true)); expect(f.calls).toEqual(['clear 10', 'on', 'off']);
+});
+
+test('taking hold clears the routes Windows remembers for the routed apps before the cable goes on', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify(), { ...spotify(), pid: 11, exe: 'chrome.exe' }]; const events: string[] = [];
+  const m = new RoutingManager(f, { routedApps: () => ['spotify.exe'], enabled: () => true, now: () => 0, events: (t) => { events.push(t); } });
+  await m.start();
+  expect(f.order.slice(0, f.order.indexOf('on'))).toEqual(['status', 'avoid', 'sessions', 'clear 10']);
+  expect(events).toContain('cleared the routes Windows remembers for Spotify.exe before switching the cable on');
+  expect(events.indexOf('cleared the routes Windows remembers for Spotify.exe before switching the cable on')).toBeLessThan(events.indexOf('took hold of the cable: MiniDJ started'));
+});
+test('with no routed app running, nothing is cleared and nothing is told', async () => {
+  const f = new Fake(); f.sessionsNow = [{ ...spotify(), pid: 11, exe: 'chrome.exe' }]; const events: string[] = [];
+  const m = new RoutingManager(f, { routedApps: () => ['spotify.exe'], enabled: () => true, now: () => 0, events: (t) => { events.push(t); } });
+  await m.start();
+  expect(f.calls).toEqual(['on', 'full']); expect(events.some((e) => e.startsWith('cleared'))).toBe(false);
+});
+test('a session list that fails before the cable goes on is logged once, and taking hold goes on', async () => {
+  class Broken extends Fake { failSessions = 2; override async sessions(): Promise<SessionInfo[]> { if (this.failSessions-- > 0) throw new Error('sessions broke'); return super.sessions(); } }
+  const f = new Broken(); f.sessionsNow = [spotify()]; const log: string[] = []; const { m, at } = makeWith(f, { log }); await m.start();
+  expect(m.state.holding).toBe(true); expect(f.calls).toEqual(['on', 'full']);
+  // The first poll's list fails too; the next one, a poll later, routes Spotify.
+  await at(0, eng(true)); expect(f.calls).not.toContain('set 10'); await at(2000, eng(true)); expect(f.calls).toContain('set 10');
+  expect(log.filter((l) => l.includes('sessions broke'))).toHaveLength(1);
 });

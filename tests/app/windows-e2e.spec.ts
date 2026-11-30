@@ -429,7 +429,7 @@ const TONE_EXE = 'minidj-e2e-tone.exe';
 /** The routed player of the crash test below, likewise. */
 const CRASH_EXE = 'minidj-e2e-crash.exe';
 /** The longest silence the routed app may have on the speakers when MiniDJ starts after a crash. */
-const CRASH_SILENCE_LIMIT_MS = 15000;
+const CRASH_SILENCE_LIMIT_MS = 3000;
 /** A copy of the job's helper under the name `name`, in a folder of its own; returns its path. */
 function playerCopy(name: string): string {
   const dir = join(tmpdir(), name.replace(/\.exe$/, ''));
@@ -590,6 +590,10 @@ test('after MiniDJ is killed, the next MiniDJ takes the routed app back with onl
     const exited = b.waitForExit(); await b.main('__minidj.bus.command({ cmd: "quit" })'); await exited;
     const logFile = join(b.userData, 'minidj.log');
     say(`the new MiniDJ's log:\n${existsSync(logFile) ? readFileSync(logFile, 'utf8').trim() : '(none)'}`);
+    const log = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
+    const cleared = log.indexOf(`Routing: cleared the routes Windows remembers for ${CRASH_EXE} before switching the cable on`);
+    expect(cleared, 'the new MiniDJ cleared the remembered route').toBeGreaterThanOrEqual(0);
+    expect(log.indexOf('Routing: took hold of the cable', cleared)).toBeGreaterThan(cleared);
     second = null; await b.close();
   } finally {
     await closeLeftOpen(second); await closeLeftOpen(first);

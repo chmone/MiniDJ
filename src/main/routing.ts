@@ -348,6 +348,7 @@ export class RoutingManager extends EventEmitter {
         return;
       }
       this.movedBack(before.changed, ' while it was left switched on');
+      await this.clearRemembered();
       this.needOff = true;
       const on = this.noteCable(await this.ctl.cableOn());
       if (!on.present) {
@@ -438,6 +439,36 @@ export class RoutingManager extends EventEmitter {
       }
     }
     await this.switchOff();
+  }
+
+  /**
+   * Windows remembers an app's output route across a crash, so switching the cable on would move a
+   * routed app onto it before MiniDJ listens. The routed apps' routes are cleared first. Best effort.
+   */
+  private async clearRemembered(): Promise<void> {
+    let sessions: SessionInfo[];
+    try {
+      sessions = await this.ctl.sessions();
+    } catch (e) {
+      this.report(e);
+      return;
+    }
+    this.lastSessions = sessions;
+    const routed = sessions.filter((s) => this.isRouted(s));
+    const cleared = new Set<number>();
+    const exes: string[] = [];
+    for (const s of routed) {
+      if (cleared.has(s.pid)) continue;
+      cleared.add(s.pid);
+      try {
+        await this.ctl.routeClear(s.pid);
+      } catch (e) {
+        this.report(e);
+        continue;
+      }
+      if (!exes.includes(s.exe)) exes.push(s.exe);
+    }
+    if (exes.length > 0) this.event(`cleared the routes Windows remembers for ${exes.join(', ')} before switching the cable on`);
   }
 
   /** Finds out whether the cable is on, and if it is (or that cannot be told), switches it off. */
