@@ -28,8 +28,9 @@ export type RoutingProblem = null | 'helper-missing' | 'helper-blocked' | 'no-ca
 
 /**
  * Where the chosen apps' sound is going: the cable's switch, whether MiniDJ holds it, and the apps it
- * moved. `waking` is there (true) from Windows going to sleep until MiniDJ first tries to take hold
- * again after the wake (or finds routing off or no guard watching then, or quits); absent otherwise.
+ * moved. `waking` is there (true) from Windows going to sleep until MiniDJ has taken hold again
+ * after the wake, or 30 s have passed since it (or it finds routing off or no guard watching, or
+ * quits); absent otherwise.
  */
 export interface RoutingState { cable: 'on' | 'off' | 'absent' | 'unavailable'; holding: boolean; apps: string[]; problem: RoutingProblem; waking?: true }
 

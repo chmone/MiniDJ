@@ -18,6 +18,11 @@ export const INPUT_MISSING_AFTER_MS = 5000;
 export const RETAKE_AFTER_MS = 1000;
 /** After letting go for any other reason, or failing to take hold, how long until the next try. */
 export const RETRY_INPUT_MS = 30000;
+/** After a wake, a refused take-hold is tried again every WAKE_RETRY_MS for this long. */
+export const WAKE_WINDOW_MS = 30000;
+export const WAKE_RETRY_MS = 2000;
+/** Asleep, an engine that has passed audio this long since the sleep notice counts as a wake. */
+export const AWAKE_BY_FLOW_MS = 30000;
 /** A routed app still elsewhere this long after it was first routed is reported. */
 export const NOT_FOLLOWING_AFTER_MS = 6000;
 
@@ -77,14 +82,19 @@ export class RoutingManager extends EventEmitter {
   private holding = false;
   private released: Released = 'retry';
   private retryAt = Infinity;
-  /** After letting go of a cable found switched off by someone else, no retake before this. */
+  /** After letting go of a cable found switched off by someone else, or after a wake (RETAKE_AFTER_MS), no retake before this. */
   private retakeNotBefore = -Infinity;
   /** Asked to look at the cable again: while holding, find out whether it is still on. */
   private recheck = false;
   /** The cable may be on although it is not held: switch it off on the next tick. */
   private needOff = false;
-  /** From `suspend()` until the first try to take hold after `resume()`: published as `waking`. */
+  /**
+   * From `suspend()` until a take-hold succeeds after the wake, or WAKE_WINDOW_MS have passed since
+   * it (or routing goes off, there is no guard or helper, or `stop()`): published as `waking`.
+   */
   private waking = false;
+  /** When the last wake happened (`resume()` or an engine that ran on); null before any. */
+  private wokeAt: number | null = null;
   private cable: 'on' | 'off' | 'absent' = 'off';
   private renderId: string | null = null;
   private problem: RoutingProblem = null;
@@ -191,6 +201,9 @@ export class RoutingManager extends EventEmitter {
       this.released = 'asleep';
       this.problem = null;
       this.waking = true;
+      // Flow from before the sleep does not count: measure from the first report after the notice.
+      this.flowing = false;
+      this.flowSince = this.now();
     });
   }
 
@@ -203,9 +216,18 @@ export class RoutingManager extends EventEmitter {
     if (this.stopped) return;
     await this.exclusive(async () => {
       if (this.released !== 'asleep') return;
-      this.released = 'engine';
-      this.retakeNotBefore = this.now() + RETAKE_AFTER_MS;
+      this.wake();
     });
+  }
+
+  /** The wake: the cable is taken again once the engine has passed audio for RETAKE_AFTER_MS from now. */
+  private wake(): void {
+    const now = this.now();
+    this.released = 'engine';
+    this.retakeNotBefore = now + RETAKE_AFTER_MS;
+    this.wokeAt = now;
+    this.flowing = false;
+    this.flowSince = now;
   }
 
   /**
@@ -292,8 +314,13 @@ export class RoutingManager extends EventEmitter {
     // Asleep: nothing is taken before the wake, and no problem is named.
     if (this.released === 'asleep') {
       if (this.needOff) await this.switchOff();
+      if (this.flowing && now - this.flowSince >= AWAKE_BY_FLOW_MS) {
+        this.event(`Windows said it was going to sleep, but the engine has passed audio for ${AWAKE_BY_FLOW_MS / 1000} s since: taken as awake`, true);
+        this.wake();
+      }
       return;
     }
+    if (this.waking && this.wokeAt !== null && now - this.wokeAt >= WAKE_WINDOW_MS) this.waking = false;
     if (!this.o.enabled()) {
       if (this.holding) await this.letGo('disabled', 'routing was switched off');
       else if (this.needOff) await this.switchOff();
@@ -366,15 +393,17 @@ export class RoutingManager extends EventEmitter {
 
   /**
    * Switches the cable on (when the microphone, the cable and the speakers allow it) and holds it.
-   * `why` is told with the take-hold; a take-hold refused is told with its own reason. Taken or not,
-   * the first try after a wake ends `waking`.
+   * `why` is told with the take-hold; a take-hold refused is told with its own reason. A take-hold
+   * that works ends `waking`; a refusal within WAKE_WINDOW_MS of a wake is tried again after WAKE_RETRY_MS.
    */
   private async takeHold(why: string): Promise<void> {
-    this.waking = false;
-    if (this.noHelper()) return this.unavailable();
+    if (this.noHelper()) {
+      this.waking = false;
+      return this.unavailable();
+    }
     const now = this.now();
     this.released = 'retry';
-    this.retryAt = now + RETRY_INPUT_MS;
+    this.retryAt = now + (this.waking && this.wokeAt !== null && now - this.wokeAt < WAKE_WINDOW_MS ? WAKE_RETRY_MS : RETRY_INPUT_MS);
     const refused = (problem: RoutingProblem, reason: string) => {
       this.problem = problem;
       this.event(`did not take hold of the cable: ${reason}`, false);
@@ -428,6 +457,7 @@ export class RoutingManager extends EventEmitter {
       throw e;
     }
     this.event(`took hold of the cable: ${why}`);
+    this.waking = false;
     this.holding = true;
     this.released = 'retry';
     this.retryAt = Infinity;

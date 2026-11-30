@@ -80,6 +80,12 @@ test('after a wake, before MiniDJ has taken hold, the HUD says STARTING', () => 
   expect(statusText({ ...waking(app(engine())), engineStopped: true })).toBe('AUDIO STOPPED · RESTART MINIDJ');
 });
 
+test('a blocked helper is named even while Windows wakes; other problems wait behind STARTING', () => {
+  const waking = (s: AppState): AppState => ({ ...s, routing: { ...s.routing, holding: false, waking: true } });
+  expect(statusText(waking(withProblem(app(engine()), 'helper-blocked')))).toBe('HELPER LOST');
+  expect(statusText(waking(withProblem(app(engine()), 'no-speakers')))).toBe('STARTING');
+});
+
 test('the status says what matters most first', () => {
   expect(statusText(app(null))).toBe('STARTING');
   expect(statusText(app(engine({ audioFlowing: false }, { muted: true }, { status: 'missing' })))).toBe('STARTING');

@@ -17,12 +17,13 @@ const ROUTING_TEXT: Partial<Record<NonNullable<AppState['routing']['problem']>, 
 
 /**
  * What the music is doing, most important first: an engine that stopped for good comes before all
- * else, then STARTING (also from Windows going to sleep until MiniDJ has tried to take hold again
- * after the wake), and a routing problem, which explains a missing input, comes right after STARTING.
+ * else, then STARTING (also from Windows going to sleep until MiniDJ has taken hold again after the
+ * wake, or 30 s have passed since it; a blocked helper is named even then), and a routing problem,
+ * which explains a missing input, comes right after STARTING.
  */
 export function statusText(s: AppState): StatusText {
   if (s.engineStopped) return ENGINE_STOPPED_TEXT;
-  if (s.routing?.waking) return 'STARTING';
+  if (s.routing?.waking && s.routing.problem !== 'helper-blocked') return 'STARTING';
   const e = s.engine;
   if (!e || !e.audioFlowing || e.input.status === 'starting') return 'STARTING';
   const routing = s.routing?.problem ? ROUTING_TEXT[s.routing.problem] : undefined;
