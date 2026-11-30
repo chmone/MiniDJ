@@ -124,3 +124,15 @@ test('a layer key pressed with Alt is silent and starts no layer', () => { // F7
   const t = make(); expect(t.handle(ev('kp:*', true, 0, MOD_ALT))).toEqual([]);
   expect(t.handle(ev('kp:9', true, 10))).toEqual([{ id: 'high_up', phase: 'down' }]); expect(t.handle(ev('kp:*', false, 20))).toEqual([]);
 });
+test('a layer bit does not count while its own key is held here and started no layer', () => {
+  const t = make(); t.handle(ev('kp:*', true, 0)); t.handle(ev('kp:enter', true, 10)); t.handle(ev('kp:*', false, 20));
+  expect(t.handle(ev('kp:9', true, 30, MOD_ENTER))).toEqual([{ id: 'high_up', phase: 'down' }]);
+  const u = make(); u.handle(ev('kp:enter', true, 0)); u.handle(ev('kp:*', true, 10, MOD_ENTER)); u.handle(ev('kp:enter', false, 20));
+  expect(u.handle(ev('kp:9', true, 30, MOD_STAR))).toEqual([{ id: 'high_up', phase: 'down' }]);
+});
+test('a held key under the * layer acts once per press, whatever repeats or * does', () => {
+  const t = make(); t.handle(ev('kp:*', true, 0));
+  expect(t.handle(ev('kp:9', true, 10))).toEqual([{ id: 'high_up_big', phase: 'down' }]);
+  expect(t.handle(ev('kp:9', true, 20))).toEqual([]); expect(t.handle(ev('kp:*', false, 30))).toEqual([]);
+  expect(t.handle(ev('kp:9', true, 40))).toEqual([]); expect(t.handle(ev('kp:9', false, 50))).toEqual([{ id: 'high_up_big', phase: 'up' }]);
+});

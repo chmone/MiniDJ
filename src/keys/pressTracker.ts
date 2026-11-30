@@ -67,7 +67,8 @@ export class PressTracker {
    */
   private layerOf(ev: KeyEvent): KeyLayer | null {
     for (const h of this.held.values()) if (h.kind === 'layer') return h.layer;
-    return KEY_LAYERS.find((l) => (ev.mods & l.bit) !== 0) ?? null;
+    // A bit counts only while its own key is not held here: held, that key started no layer.
+    return KEY_LAYERS.find((l) => (ev.mods & l.bit) !== 0 && !this.held.has(`kp:${l.key}`)) ?? null;
   }
 
   /** Holds the key as an action's down, or as silent when nothing is assigned. */
