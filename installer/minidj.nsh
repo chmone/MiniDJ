@@ -8,10 +8,13 @@
 ; ended: it gives the music back to the speakers first (see below).
 ;
 ; Nothing here fails the install: each helper command's exit code is read, a failure is noted with
-; DetailPrint (the installer's log, where the build offers one), and the install carries on.
+; DetailPrint (the installer's log, where the build offers one), and the install carries on. Nor does
+; anything here wait for ever on the helper: each call has a time limit, after which the helper is
+; ended and the call counts as failed (see MINIDJ_CABLE_OFF_LIMIT_MS and MINIDJ_HELPER_LIMIT_MS).
 ;
 ; The helper exits 0 when all is well, 1 on any other failure, 3 when the cable is not installed and
-; 5 when access was denied; "failed" below means it could not be started at all.
+; 5 when access was denied; "error" below means it could not be started at all, and "timeout" that it
+; was ended at its time limit.
 ;
 ; The record lives in HKCU\Software\MiniDJ, which an upgrade (a silent uninstall, then a fresh install)
 ; leaves in place:
@@ -40,19 +43,34 @@
 !define MINIDJ_RUN_VALUE "MiniDJGuard"
 !define MINIDJ_SHORTCUT "$SMPROGRAMS\Restore normal sound (MiniDJ).lnk"
 
+; The helper's time limits, in milliseconds. Switching the cable off gives the music back to the
+; speakers and comes first whenever MiniDJ is about to stop, so it has a short limit of its own: a
+; helper stuck in Windows' sound service holds Setup or the uninstaller there for 10 s at most. The
+; other calls have 30 s.
+!define MINIDJ_CABLE_OFF_LIMIT_MS 10000
+!define MINIDJ_HELPER_LIMIT_MS 30000
+
 ; ---------------------------------------------------------------------------------------------------
 ; Building blocks, shared by the install and the uninstall
 ; ---------------------------------------------------------------------------------------------------
 
-; Runs the helper with ARGS, waits for it, and puts its exit code in OUT ("failed" if it did not start).
+; Runs the helper with ARGS, waits for it for MINIDJ_HELPER_LIMIT_MS at most, and puts the result in
+; OUT: its exit code, "error" if it did not start, or "timeout" if it was ended at the limit. nsExec
+; runs it without a console window and pushes exactly one result, popped here. Its limit counts from
+; the helper's last output; the helper prints only once it is done, so the limit counts from the start.
 ; Never used with --notify: that waits for the user to close a message box.
 !macro MiniDJ_Helper OUT ARGS
-  ClearErrors
-  ExecWait `"${MINIDJ_HELPER}" ${ARGS}` ${OUT}
-  ${If} ${Errors}
-    StrCpy ${OUT} "failed"
-  ${EndIf}
+  nsExec::Exec /TIMEOUT=${MINIDJ_HELPER_LIMIT_MS} `"${MINIDJ_HELPER}" ${ARGS}`
+  Pop ${OUT}
   DetailPrint `MiniDJ: helper ${ARGS}: exit ${OUT}`
+!macroend
+
+; Runs "audio cable off" as MiniDJ_Helper does, with the switch-off's own limit,
+; MINIDJ_CABLE_OFF_LIMIT_MS. Every caller carries on after "timeout" as after any other failure.
+!macro MiniDJ_CableOff OUT
+  nsExec::Exec /TIMEOUT=${MINIDJ_CABLE_OFF_LIMIT_MS} `"${MINIDJ_HELPER}" audio cable off`
+  Pop ${OUT}
+  DetailPrint `MiniDJ: helper audio cable off: exit ${OUT}`
 !macroend
 
 ; Runs the VB-CABLE setup with ARGS with administrator rights and waits for it to end. ShellExecuteEx
@@ -109,13 +127,14 @@ Var pid
 ;   1. When MiniDJ manages the cable (its own cable, a yes on record, or the marker the installed
 ;      version left), the installed helper switches it off: Spotify plays on the speakers again at
 ;      once, whichever version of MiniDJ is running and whether or not it answers. (Without a yes,
-;      as everywhere here, no cable command is run.)
+;      as everywhere here, no cable command is run.) A helper that has not switched it off within
+;      MINIDJ_CABLE_OFF_LIMIT_MS is ended, and step 2 follows as after any other failure.
 ;   2. A running MiniDJ is asked to quit cleanly: a second launch with --quit, which the running copy
 ;      hears and answers with its shutdown steps (routes cleared, the cable off, the guard told to
 ;      stand down), then exits. This waits for MiniDJ to be gone, for 10 s at most. (A MiniDJ that
 ;      does not know --quit, or does not answer, is ended by step 3.)
 ;   3. electron-builder's own check ends whatever is left.
-; Nothing here waits for ever on MiniDJ.
+; Nothing here waits for ever on MiniDJ or on the helper.
 !macro customCheckAppRunning
   Var /GLOBAL miniDJQuitExit         ; exit code of "audio cable off"
   Var /GLOBAL miniDJQuitRunning      ; 0 while a MiniDJ.exe is found (nsProcess)
@@ -131,7 +150,7 @@ Var pid
     ${OrIf} $miniDJQuitManage == 1
     ${OrIf} ${FileExists} "${MINIDJ_CABLE_DIR}\managed-by-minidj"
       ; Whether or not MiniDJ is found running: off is right whenever MiniDJ is about to stop.
-      !insertmacro MiniDJ_Helper $miniDJQuitExit "audio cable off"
+      !insertmacro MiniDJ_CableOff $miniDJQuitExit
     ${EndIf}
     ; 2.
     ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $miniDJQuitRunning
@@ -278,7 +297,7 @@ Var pid
   ; d. Act on the decision. Only "managed" (or "unknown" with a yes on record) lets the app use the cable.
   ${If} $miniDJCable == "managed"
     ; Switch it off until MiniDJ runs, guard it at sign-in, and tell the app it may use it.
-    !insertmacro MiniDJ_Helper $miniDJExit "audio cable off"
+    !insertmacro MiniDJ_CableOff $miniDJExit
     !insertmacro MiniDJ_AddGuard
     !insertmacro MiniDJ_Marker "managed-by-minidj"
 
@@ -359,7 +378,7 @@ Var pid
   ${If} $miniDJUnInstalledBy == 1
   ${OrIf} $miniDJUnManage == 1
   ${OrIf} ${FileExists} "${MINIDJ_CABLE_DIR}\managed-by-minidj"
-    !insertmacro MiniDJ_Helper $miniDJUnExit "audio cable off"
+    !insertmacro MiniDJ_CableOff $miniDJUnExit
   ${Else}
     DetailPrint "MiniDJ: the cable is not MiniDJ's to manage; it is left as it is"
   ${EndIf}
@@ -375,7 +394,8 @@ Var pid
   ; 3. An ordinary uninstall tells the user what happened, offers to remove MiniDJ's own driver, and
   ;    forgets the record. A silent one (an upgrade included) keeps the driver and the record.
   ${If} $miniDJUnSilent == 0
-    ; The switch-off was tried and did not work (3 would mean there is no cable to switch).
+    ; The switch-off was tried and did not work: an exit code other than 0, "error" or "timeout" (3
+    ; would mean there is no cable to switch).
     ${If} $miniDJUnExit != "skipped"
     ${AndIf} $miniDJUnExit != 0
     ${AndIf} $miniDJUnExit != 3

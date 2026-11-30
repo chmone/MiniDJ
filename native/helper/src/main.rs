@@ -8,6 +8,7 @@ mod dsp;
 mod fallback;
 mod keyid;
 mod steps;
+mod testhooks;
 mod watch;
 #[cfg(windows)]
 mod win;

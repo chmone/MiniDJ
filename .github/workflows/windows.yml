@@ -254,6 +254,12 @@ jobs:
         env:
           MINIDJ_E2E_RESULTS: windows-e2e-upgrade-results.json
         run: npx playwright test --config playwright.e2e.config.ts --grep "the installer left the machine as it found it"
+      # Setup's cable switch-off has a time limit of its own (10 s): with every switch-off stalled for 120 s,
+      # Setup must still finish, well inside the stall, with each stalled switch-off ended at its limit.
+      - name: Run Setup again with the cable switch-off stalled
+        if: always() && steps.install.outcome != 'skipped' && matrix.cable != 'declined'
+        timeout-minutes: 10
+        run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action Install -Upgrade -StallCableOffMs 120000 -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Setup $env:MINIDJ_E2E_SETUP -Label 'after the stalled upgrade'
       # As for the upgrade: in the managed legs the silent uninstall runs while MiniDJ plays a routed tone.
       - name: Uninstall MiniDJ silently while MiniDJ plays
         id: uninstall_running

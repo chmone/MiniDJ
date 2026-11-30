@@ -10,6 +10,9 @@ Called once per step of the job with -Action:
   Install           runs -Setup with /S, waits for it (time limit -TimeoutSeconds), and prints the state;
                     with -Upgrade (Setup run over the installed app) it first puts a file of its own in
                     the install folder and then requires it gone: the old version was uninstalled first.
+                    With -StallCableOffMs <ms>, every "audio cable off" of that Setup run first stalls
+                    for <ms> (the helper's test hook): Setup must still end with exit code 0 in less
+                    than <ms>, every stalled switch-off ended at its time limit and none left running.
                     It prints "MINIDJ-E2E-STARTED <ms since 1970> <file>" as it starts Setup (Uninstall
                     does the same for the uninstaller), for the spec that times the music coming back
                     while MiniDJ runs
@@ -45,6 +48,8 @@ param(
     [int] $TimeoutSeconds = 300,
     [switch] $NoAppRunning,
     [switch] $Upgrade,
+    # Install only: how long every "audio cable off" of that Setup run stalls first (0: no stall).
+    [int] $StallCableOffMs = 0,
     [string] $Results,
     # Test titles separated by '|' (pwsh -File passes every argument as one string).
     [string] $Passed = '',
@@ -296,9 +301,48 @@ try {
                 New-Item -ItemType File -Path $probe -Force | Out-Null
                 Check (Test-Path -LiteralPath $probe) "before the upgrade: put $probe beside MiniDJ.exe"
             }
-            $code = Invoke-Waited $Setup @('/S')
+            # With -StallCableOffMs, every "audio cable off" of this Setup run waits that long first, as a
+            # helper stuck in Windows' sound service would: the helper's test hook, which counts only with
+            # MINIDJ_TEST=1. Setup, and the old version's uninstaller that it runs, pass their environment
+            # on to the helper, so the hook's variables are set for this run only and removed after it.
+            $stallLog = $null
+            if ($StallCableOffMs -gt 0) {
+                $stallLog = Join-Path $env:TEMP "minidj-e2e-stall-$([guid]::NewGuid().ToString('N')).log"
+                $env:MINIDJ_TEST = '1'
+                $env:MINIDJ_TEST_STALL_CABLE_OFF_MS = "$StallCableOffMs"
+                $env:MINIDJ_TEST_STALL_LOG = $stallLog
+                Write-Host "every audio cable off of this Setup run stalls for $StallCableOffMs ms first; stall log: $stallLog"
+            }
+            $t0 = Get-Date
+            try {
+                $code = Invoke-Waited $Setup @('/S')
+            } finally {
+                if ($StallCableOffMs -gt 0) {
+                    Remove-Item -Path 'Env:MINIDJ_TEST', 'Env:MINIDJ_TEST_STALL_CABLE_OFF_MS', 'Env:MINIDJ_TEST_STALL_LOG' -ErrorAction SilentlyContinue
+                }
+            }
+            $tookMs = [int](((Get-Date) - $t0).TotalMilliseconds)
             $script:Notes.setupExit = $code
             Check ($code -eq 0) "Setup /S exit code $code"
+            if ($StallCableOffMs -gt 0) {
+                # Each switch-off has a time limit of its own, far shorter than the stall. So Setup ends
+                # well inside one stall, and every stalled helper was ended at its limit: its "start" line
+                # is in the log, no "end" line is, and none is still running (to switch the cable off in
+                # the middle of a later step).
+                $lines = @(if (Test-Path -LiteralPath $stallLog) { Get-Content -LiteralPath $stallLog | Where-Object { $_.Trim() } })
+                $script:Notes.stalledSetupMs = $tookMs
+                $script:Notes.stallLog = $lines
+                Write-Host "Setup with every cable switch-off stalled for $StallCableOffMs ms took $tookMs ms"
+                Write-Host "stall log ${stallLog}: $(if ($lines) { $lines -join '; ' } else { '(empty)' })"
+                Check ($tookMs -lt $StallCableOffMs) "Setup took $tookMs ms, less than one stall ($StallCableOffMs ms)"
+                $starts = @($lines | Where-Object { $_ -match '^start ' })
+                $ends = @($lines | Where-Object { $_ -match '^end ' })
+                Check ($starts.Count -ge 1) "the helper stalled in at least one switch-off ($($starts.Count) start lines)"
+                Check ($ends.Count -eq 0) "no stalled switch-off waited out its stall ($($ends.Count) end lines)"
+                $lingering = @(Get-CimInstance Win32_Process -Filter "Name = 'minidj-helper.exe'" | Where-Object { $_.CommandLine -like '*audio cable off*' })
+                Check ($lingering.Count -eq 0) "no stalled switch-off is still running ($(if ($lingering) { ($lingering | ForEach-Object { "[$($_.ProcessId)] $($_.CommandLine)" }) -join '; ' } else { 'none' }))"
+                foreach ($p in $lingering) { & taskkill /F /PID $p.ProcessId | Out-Host }
+            }
             $null = Wait-Until { Test-Path -LiteralPath $AppExe } 30 'the installed MiniDJ.exe'
             $state = Get-State
             Check $state.files.appExe "MiniDJ.exe is at $AppExe"
