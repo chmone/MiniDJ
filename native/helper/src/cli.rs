@@ -4,6 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 pub const DEFAULT_MATCH: &str = "VB-Audio Virtual Cable";
 const DEFAULT_TIMEOUT_MS: u64 = 3000;
+const DEFAULT_WINDOW_MS: u32 = 20;
+const MIN_WINDOW_MS: u32 = 5;
+const MAX_WINDOW_MS: u32 = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CableOp { Status, On, Off, VolumeFull }
@@ -30,6 +33,7 @@ pub enum Command {
     Keys,
     Tone { hz: f32, seconds: f32 },
     Listen { source: Source, hz: f32, seconds: f32 },
+    Gaps { source: Source, hz: f32, seconds: f32, window_ms: u32 },
     Witness { seconds: f32 },
     SendKeys { steps: Vec<KeyStep> },
     MutedCapture { seconds: f32 },
@@ -267,6 +271,16 @@ fn parse_guard(args: &[&str]) -> Result<Command, String> {
     }
 }
 
+/// The recording source named by `--capture` or `--loopback` (exactly one).
+fn source_of(o: &Opts, what: &str) -> Result<Source, String> {
+    match (o.text("--capture"), o.text("--loopback")) {
+        (Some(_), Some(_)) => Err(format!("{what}: give --capture or --loopback, not both")),
+        (Some(c), None) => Ok(Source::Capture(c)),
+        (None, Some(l)) => Ok(Source::Loopback(l)),
+        (None, None) => Err(format!("{what}: --capture or --loopback is required")),
+    }
+}
+
 fn parse_test(args: &[&str]) -> Result<Command, String> {
     let (&sub, rest) = args.split_first().ok_or("test: missing subcommand")?;
     match sub {
@@ -276,13 +290,15 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
         }
         "listen" => {
             let o = Opts::new(rest, &["--capture", "--loopback", "--hz", "--seconds"], &[])?;
-            let source = match (o.text("--capture"), o.text("--loopback")) {
-                (Some(_), Some(_)) => return Err("test listen: give --capture or --loopback, not both".into()),
-                (Some(c), None) => Source::Capture(c),
-                (None, Some(l)) => Source::Loopback(l),
-                (None, None) => return Err("test listen: --capture or --loopback is required".into()),
-            };
-            Ok(Command::Listen { source, hz: o.hz()?, seconds: o.seconds()? })
+            Ok(Command::Listen { source: source_of(&o, "test listen")?, hz: o.hz()?, seconds: o.seconds()? })
+        }
+        "gaps" => {
+            let o = Opts::new(rest, &["--capture", "--loopback", "--hz", "--seconds", "--window-ms"], &[])?;
+            let window_ms = if o.text("--window-ms").is_some() { o.number("--window-ms")? } else { DEFAULT_WINDOW_MS };
+            if !(MIN_WINDOW_MS..=MAX_WINDOW_MS).contains(&window_ms) {
+                return Err(format!("--window-ms: must be from {MIN_WINDOW_MS} to {MAX_WINDOW_MS}"));
+            }
+            Ok(Command::Gaps { source: source_of(&o, "test gaps")?, hz: o.hz()?, seconds: o.seconds()?, window_ms })
         }
         "witness" => {
             let o = Opts::new(rest, &["--seconds"], &[])?;
@@ -347,5 +363,11 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
     for bad in ["b", "kp", "kpx", "kp8:sideways", "ctrl+sleep:5", "sleep:-1", "ctrl+", "kp8:down:up"] { assert!(parse_sendkeys(&[bad]).is_err(), "{bad}"); }
     assert!(parse(&["test", "sendkeys", "kp1", "nope"]).is_err());
     assert_eq!(parse(&["test", "sendkeys", "kp1"]), Ok(Command::SendKeys { steps: vec![KeyStep::Press { key: SendKey::Kp(1), ctrl: false }] }));
+  }
+  #[test] fn parses_test_gaps() {
+    assert_eq!(parse(&["test", "gaps", "--loopback", "Scream", "--hz", "440", "--seconds", "45"]), Ok(Command::Gaps { source: Source::Loopback("Scream".into()), hz: 440.0, seconds: 45.0, window_ms: 20 }));
+    assert_eq!(parse(&["test", "gaps", "--capture", "CABLE Output", "--hz", "440", "--seconds", "2", "--window-ms", "10"]), Ok(Command::Gaps { source: Source::Capture("CABLE Output".into()), hz: 440.0, seconds: 2.0, window_ms: 10 }));
+    for bad in ["0", "4", "1001", "x", "-20", "20.5"] { assert!(parse(&["test", "gaps", "--loopback", "S", "--hz", "440", "--seconds", "2", "--window-ms", bad]).is_err(), "{bad}"); }
+    assert!(parse(&["test", "gaps", "--hz", "440", "--seconds", "2"]).is_err());
   }
 }

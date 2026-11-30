@@ -77,6 +77,7 @@ pub fn run(cmd: &Command) -> Result<Value> {
         Command::Keys => hook::run().map(|never| match never {}),
         Command::Tone { hz, seconds } => tone::run(*hz, *seconds),
         Command::Listen { source, hz, seconds } => listen::run(source, *hz, *seconds),
+        Command::Gaps { source, hz, seconds, window_ms } => listen::gaps(source, *hz, *seconds, *window_ms),
         Command::Witness { seconds } => witness::run(*seconds),
         Command::SendKeys { steps } => sendkeys::run(steps),
         Command::MutedCapture { seconds } => muted::run(*seconds),

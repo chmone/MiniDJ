@@ -22,6 +22,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { ExposedEngineBridge } from '../../src/preload/engine';
 import type { AppState, EngineState } from '../../src/shared/state';
+import { longestSilence, type GapRecording } from '../support/gaps';
 import { launchApp, type AppHandle } from '../support/launch';
 import { removeDir } from '../support/removeDir';
 
@@ -425,13 +426,19 @@ test('a routed app plays through MiniDJ', async () => {
 
 /** The routed tone player of the test below: a copy of the job's helper under a name of its own. */
 const TONE_EXE = 'minidj-e2e-tone.exe';
-function tonePlayerCopy(): string {
-  const dir = join(tmpdir(), 'minidj-e2e-tone');
+/** The routed player of the crash test below, likewise. */
+const CRASH_EXE = 'minidj-e2e-crash.exe';
+/** The longest silence the routed app may have on the speakers when MiniDJ starts after a crash. */
+const CRASH_SILENCE_LIMIT_MS = 15000;
+/** A copy of the job's helper under the name `name`, in a folder of its own; returns its path. */
+function playerCopy(name: string): string {
+  const dir = join(tmpdir(), name.replace(/\.exe$/, ''));
   mkdirSync(dir, { recursive: true });
-  const copy = join(dir, TONE_EXE);
+  const copy = join(dir, name);
   copyFileSync(jobHelper, copy);
   return copy;
 }
+function tonePlayerCopy(): string { return playerCopy(TONE_EXE); }
 
 // The final review, C1: switched on, a cable that Windows remembers as the default playback device is
 // the default again, and MiniDJ's engine plays on the default device: it would play into the cable and
@@ -537,6 +544,58 @@ test('a routed app plays through MiniDJ, and survives MiniDJ being killed', asyn
     tone.kill();
     const e = await removeDir(dataParent);
     if (e) say(`could not remove ${dataParent}: ${e.message}`);
+  }
+});
+
+// The owner's follow-up: MiniDJ killed while it holds the cable leaves the routed app's route in Windows'
+// memory. The next MiniDJ switches the cable on, and Windows moves the app onto it at once, whether or not
+// MiniDJ is listening yet. This measures the silence the app then has on the speakers, in 20 ms windows,
+// from a recording that starts before the new MiniDJ does. Its figure goes in docs/windows-proofs.md.
+test('after MiniDJ is killed, the next MiniDJ takes the routed app back with only a short silence', async () => {
+  test.skip(!managed, 'the declined leg: MiniDJ may not use the cable');
+  test.setTimeout(240000);
+  const player = playerCopy(CRASH_EXE);
+  const tone = spawn(player, ['test', 'tone', '--hz', '440', '--seconds', '220'], { windowsHide: true });
+  const env = { MINIDJ_ROUTED_APPS: CRASH_EXE, MINIDJ_INPUT_MATCH: 'CABLE Output' };
+  let first: AppHandle | null = null; let second: AppHandle | null = null;
+  try {
+    say(`test tone (${player}) started: ${await toneStarted(tone)}`);
+    expect(onScreamJob(440)).toBeGreaterThan(-45);
+    first = await launchApp({ executablePath: exe, env }); const a = first;
+    await expect.poll(async () => (await engineNow(a))?.input.status, { timeout: 30000 }).toBe('ok');
+    await expect.poll(() => probe440(a), { timeout: 15000 }).toBeGreaterThan(-45);
+    await a.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70); await a.dispatch({ id: 'music_mute', phase: 'down' });
+    const kill = spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+    say(`taskkill /F /T /IM MiniDJ.exe: exit ${kill.status}`); expect(kill.status).toBe(0);
+    await expect.poll(cableStateJob, { timeout: 5000 }).toBe('disabled');
+    await expect.poll(() => onScreamJob(440), { timeout: 10000 }).toBeGreaterThan(-45);
+    await a.waitForExit();
+    // The measurement: a recording of Scream from before the new MiniDJ starts until well after it hears the tone.
+    const recording = runHelperAsync(['test', 'gaps', '--loopback', 'Scream', '--hz', '440', '--seconds', '45', '--window-ms', '20'], 90000, jobHelper);
+    await sleep(1500);
+    const launchedAt = Date.now();
+    second = await launchApp({ executablePath: exe, env }); const b = second;
+    await expect.poll(async () => (await routingNow(b)).holding, { timeout: 30000 }).toBe(true);
+    await expect.poll(() => probe440(b), { timeout: 30000 }).toBeGreaterThan(-45);
+    say(`the new MiniDJ heard the tone ${Date.now() - launchedAt} ms after its launch began`);
+    const r = await recording;
+    expect(r.status).toBe(0);
+    const s = longestSilence(r.json as GapRecording, { fromMs: launchedAt });
+    say(`the longest silence on Scream after the launch began: ${s ? `${s.lengthMs} ms, starting ${s.startMs - launchedAt} ms after it${s.heardAgain ? '' : ', and the tone was not heard again before the recording ended'}` : 'none'}`);
+    expect(s?.heardAgain ?? true).toBe(true);
+    expect(s?.lengthMs ?? 0).toBeLessThan(CRASH_SILENCE_LIMIT_MS);
+    // Through MiniDJ: muted, Scream is silent.
+    await b.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70);
+    await b.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeGreaterThan(-45);
+    const exited = b.waitForExit(); await b.main('__minidj.bus.command({ cmd: "quit" })'); await exited;
+    const logFile = join(b.userData, 'minidj.log');
+    say(`the new MiniDJ's log:\n${existsSync(logFile) ? readFileSync(logFile, 'utf8').trim() : '(none)'}`);
+    second = null; await b.close();
+  } finally {
+    await closeLeftOpen(second); await closeLeftOpen(first);
+    // The player's route is not left in Windows' memory for the tests after this one.
+    runHelper(['audio', 'route', 'clear', '--exe', CRASH_EXE], jobHelper);
+    tone.kill();
   }
 });
 
