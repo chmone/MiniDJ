@@ -217,7 +217,7 @@ jobs:
         if: matrix.cable != 'declined'
         timeout-minutes: 3
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckDefaults -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'defaults with the cable on'
-      # Above the sum of the tests' own time limits (about 23 minutes in the fresh leg), so that a hung
+      # Above the sum of the tests' own time limits (about 26 minutes in the fresh leg), so that a hung
       # test ends by its own limit and the results are still written.
       - name: Test the installed app
         id: spec
@@ -285,6 +285,7 @@ jobs:
           $remembered = 'a cable remembered as the default is not left the default: Scream is the default once MiniDJ holds, and the tone plays through MiniDJ'
           $killed = 'a routed app plays through MiniDJ, and survives MiniDJ being killed'
           $crash = 'after MiniDJ is killed, the next MiniDJ takes the routed app back with only a short silence'
+          $sleep = 'Windows going to sleep lets go of the cable, and waking takes the routed app back'
           $keypad = 'keypad keys work with another window in front, and only when armed'
           $quit = 'quitting normally also switches the cable off'
           $declined = 'the declined leg: the app leaves the cable alone'
@@ -293,9 +294,9 @@ jobs:
           $upgradeRunning = 'Setup run again while MiniDJ plays gives the music back within five seconds'
           $uninstallRunning = 'the silent uninstall while MiniDJ plays gives the music back within five seconds'
           switch ($env:MINIDJ_E2E_CABLE) {
-            'fresh' { $passed = @($first, $routed, $remembered, $killed, $crash, $keypad, $quit, $mic, $micMidRun); $skipped = 3 }
-            'preinstalled' { $passed = @($first, $routed, $remembered, $killed, $crash, $keypad, $quit); $skipped = 5 }
-            'declined' { $passed = @($first, $keypad, $declined); $skipped = 9 }
+            'fresh' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $keypad, $quit, $mic, $micMidRun); $skipped = 3 }
+            'preinstalled' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $keypad, $quit); $skipped = 5 }
+            'declined' { $passed = @($first, $keypad, $declined); $skipped = 10 }
           }
           $passed = $passed -join '|'
           $failed = 0

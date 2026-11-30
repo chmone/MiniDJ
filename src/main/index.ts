@@ -1,4 +1,4 @@
-import { app, BrowserWindow, session, shell, systemPreferences } from 'electron';
+import { app, BrowserWindow, powerMonitor, session, shell, systemPreferences } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
 import { release } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -22,6 +22,7 @@ import { asksToQuit } from './secondLaunch';
 import { attachRouting, giveBackForQuit, RoutingManager, type MicAccess } from './routing';
 import { SettingsStore } from './settingsStore';
 import { ShutdownSteps } from './shutdown';
+import { attachSleep } from './sleep';
 import { helperLookupEnv, testUserData } from './testHooks';
 import { createTray } from './tray';
 import { EngineKeeper } from './engineKeeper';
@@ -81,6 +82,9 @@ function routeThroughCable(bus: Bus, helper: HelperCommand | null, o: { routedAp
   // not be launched) and the engine's audio flows, so the cable is never switched on for an
   // engine that is not running yet. Without a guard it is not switched on at all.
   void attachRouting(routing, bus, { startAfter: guardLaunched });
+  // Windows going to sleep: MiniDJ lets go of the cable, and takes hold again once it has woken and
+  // its audio flows. The guard keeps watching; its clock leaves out the time asleep.
+  attachSleep(powerMonitor, routing, o.events);
   const routingTimer = setInterval(() => void routing.tick(), ROUTING_TICK_MS);
   bus.on('command', (c: AppCommand) => { if (c.cmd === 'setRouting') void routing.tick(); });
   const giveBack = async () => {

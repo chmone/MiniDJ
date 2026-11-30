@@ -609,3 +609,75 @@ test('a refusal that stays the same is told once, even though the cleared routes
   expect(events.filter((e) => e === 'did not take hold of the cable: a helper call failed')).toHaveLength(1);
   expect(events.filter((e) => e.startsWith('cleared the routes')).length).toBeGreaterThan(1);
 });
+
+// The owner's follow-up: let go when Windows goes to sleep, and take hold again on wake.
+
+test('going to sleep lets go (route cleared, then cable off) and stays let go, naming no problem, until the wake', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(0, eng(true));
+  expect(f.calls).toContain('set 10'); f.calls.length = 0;
+  await m.suspend();
+  expect(f.calls).toEqual(['clear 10', 'off']); expect(m.state).toMatchObject({ cable: 'off', holding: false, apps: [], problem: null, waking: true });
+  for (let t = 500; t <= 60000; t += 500) await at(t, eng(true));
+  expect(f.calls).toEqual(['clear 10', 'off']); expect(m.state.waking).toBe(true);
+  await m.suspend(); expect(f.calls).toEqual(['clear 10', 'off']);
+});
+test('after the wake it takes hold once a second has passed and the engine has flowed for a second', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(0, eng(true));
+  await m.suspend(); await at(100000, eng(false)); await m.resume();
+  await at(100500, eng(true)); expect(f.cable).toBe('off');
+  await at(101400, eng(true)); expect(f.cable).toBe('off');
+  await at(101600, eng(true)); expect(f.cable).toBe('on'); expect(m.state.holding).toBe(true); expect(m.state.waking).toBeUndefined();
+});
+test('a wake with no sleep before it changes nothing', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(0, eng(true)); f.calls.length = 0;
+  await m.resume(); for (let t = 500; t <= 5000; t += 500) await at(t, eng(true));
+  expect(f.calls).toEqual([]); expect(m.state).toMatchObject({ holding: true }); expect(m.state.waking).toBeUndefined();
+});
+test('while asleep a switch-off that failed is tried again on every tick', async () => {
+  class Stubborn extends Fake { failOff = 2; override async cableOff() { if (this.failOff-- > 0) { this.calls.push('off'); throw new Error('off failed'); } return super.cableOff(); } }
+  const f = new Stubborn(); const { m, at } = makeWith(f); await m.start(); await at(0, eng(true));
+  await m.suspend(); expect(f.cable).toBe('on');
+  await at(500, eng(true)); expect(f.cable).toBe('on'); await at(1000, eng(true)); expect(f.cable).toBe('off');
+  expect(m.state).toMatchObject({ holding: false, cable: 'off', problem: null, waking: true });
+});
+test('a sleep before routing has started keeps it from taking hold until the wake', async () => {
+  const f = new Fake(); const { m, at } = make(f); await m.suspend(); await m.start();
+  await at(0, eng(true)); await at(5000, eng(true)); expect(f.calls).not.toContain('on');
+  await m.resume(); await at(6100, eng(true)); expect(f.cable).toBe('on');
+});
+test('the take-hold after a wake says why', async () => {
+  const f = new Fake(); const events: string[] = []; let t = 0;
+  const m = new RoutingManager(f, { routedApps: () => ['spotify.exe'], enabled: () => true, now: () => t, events: (e) => { events.push(e); } });
+  await m.start(); m.onEngine(eng(true)); await m.suspend(); t = 1000; await m.resume(); t = 2100; m.onEngine(eng(true)); await m.tick();
+  expect(events).toContain('let go of the cable: Windows is going to sleep'); expect(events).toContain('took hold of the cable: Windows has woken up');
+});
+
+// Beyond the brief: a let-go the sleep cut short, and nothing left "waking" for good.
+
+test('a switch-off that failed as Windows went to sleep is done first after the wake, and the cable is taken again only later', async () => {
+  class Stubborn extends Fake { failOff = 1; override async cableOff() { if (this.failOff-- > 0) { this.calls.push('off'); throw new Error('off failed'); } return super.cableOff(); } }
+  const f = new Stubborn(); f.sessionsNow = [spotify()]; const { m, clock } = bare(f); await m.start(); m.onEngine(eng(true)); await m.tick();
+  f.calls.length = 0; await m.suspend();
+  expect(f.calls).toEqual(['clear 10', 'off']); expect(m.state).toMatchObject({ cable: 'on', holding: false, waking: true });
+  // Asleep, nothing ticks. On the wake the first tick switches the cable off, and takes nothing yet.
+  clock.t = 100000; await m.resume(); await m.tick();
+  expect(f.calls).toEqual(['clear 10', 'off', 'off']); expect(m.state).toMatchObject({ cable: 'off', holding: false, waking: true });
+  clock.t = 101100; await m.tick();
+  expect(f.calls).toEqual(['clear 10', 'off', 'off', 'clear 10', 'on', 'full']); expect(m.state.holding).toBe(true); expect(m.state.waking).toBeUndefined();
+});
+test('after the wake, routing found off or no guard watching ends waking without a take-hold, and so does the quit', async () => {
+  const a = new Fake(); let on = true; const off = bare(a, { enabled: () => on }); await off.m.start(); off.m.onEngine(eng(true));
+  await off.m.suspend(); on = false; await off.m.tick(); expect(off.m.state.waking).toBe(true);
+  await off.m.resume(); await off.m.tick(); expect(off.m.state.waking).toBeUndefined(); expect(a.calls).toEqual(['on', 'full', 'off']);
+  const b = new Fake(); let guarded = true;
+  const unguarded = new RoutingManager(b, { routedApps: () => ['spotify.exe'], enabled: () => true, guarded: () => guarded, now: () => 0, log: () => {} });
+  await unguarded.start(); unguarded.onEngine(eng(true)); await unguarded.suspend(); guarded = false; await unguarded.resume(); await unguarded.tick();
+  expect(unguarded.state).toMatchObject({ holding: false, problem: 'no-guard' }); expect(unguarded.state.waking).toBeUndefined();
+  const c = new Fake(); const quitting = bare(c); await quitting.m.suspend(); expect(quitting.m.state.waking).toBe(true);
+  await quitting.m.stop(); expect(quitting.m.state.waking).toBeUndefined();
+});
+test('without a helper a sleep changes nothing, and nothing is left waking', async () => {
+  const f = new Fake(); f.available = false; const { m } = bare(f); await m.start(); await m.suspend();
+  expect(m.state).toMatchObject({ cable: 'unavailable', holding: false, problem: 'helper-missing' }); expect(m.state.waking).toBeUndefined();
+  await m.resume(); await m.tick(); expect(m.state.waking).toBeUndefined(); expect(f.calls).toEqual([]);
+});

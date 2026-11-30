@@ -73,6 +73,13 @@ test('an audio engine that stopped and could not be started again is said before
   expect(statusText(app(null))).toBe('STARTING');
 });
 
+test('after a wake, before MiniDJ has taken hold, the HUD says STARTING', () => {
+  const waking = (s: AppState): AppState => ({ ...s, routing: { ...s.routing, holding: false, waking: true } });
+  expect(statusText(waking(app(engine({}, {}, { status: 'missing' }))))).toBe('STARTING');
+  expect(statusText(app(engine({}, {}, { status: 'missing' })))).toBe('NO INPUT');
+  expect(statusText({ ...waking(app(engine())), engineStopped: true })).toBe('AUDIO STOPPED · RESTART MINIDJ');
+});
+
 test('the status says what matters most first', () => {
   expect(statusText(app(null))).toBe('STARTING');
   expect(statusText(app(engine({ audioFlowing: false }, { muted: true }, { status: 'missing' })))).toBe('STARTING');

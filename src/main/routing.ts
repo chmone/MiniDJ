@@ -42,9 +42,10 @@ export interface RoutingOptions {
 
 /**
  * Why the cable is not held: the engine stopped (retake when it flows again), routing is off, no
- * guard is watching (retake once one is), MiniDJ is ending, or wait for the next try.
+ * guard is watching (retake once one is), MiniDJ is ending, Windows is going to sleep or asleep
+ * (nothing is taken until it wakes), or wait for the next try.
  */
-type Released = 'engine' | 'disabled' | 'unguarded' | 'stopped' | 'retry';
+type Released = 'engine' | 'disabled' | 'unguarded' | 'stopped' | 'asleep' | 'retry';
 
 /** At most this many distinct messages are remembered as already logged. */
 const MAX_LOGGED = 50;
@@ -60,7 +61,8 @@ const MAX_LOGGED = 50;
  * switches the cable off) when the engine stops flowing, Windows stops letting MiniDJ record (the
  * microphone is blocked), the input goes missing, no playback device but the cable is left, routing
  * is switched off, no guard is watching, the cable is found switched off by someone else (see
- * `recheckCable()`), or `stop()` is called. All decisions happen in `tick()`; `onEngine()` only records.
+ * `recheckCable()`), Windows goes to sleep (`suspend()`, until `resume()`), or `stop()` is called. All
+ * decisions happen in `tick()`; `onEngine()` only records.
  * Neither throws: helper failures are logged once per distinct message. A helper call that fails
  * while the cable may be on leaves the manager switching it off on every tick until that succeeds.
  * Emits 'state' with each new RoutingState.
@@ -81,6 +83,8 @@ export class RoutingManager extends EventEmitter {
   private recheck = false;
   /** The cable may be on although it is not held: switch it off on the next tick. */
   private needOff = false;
+  /** From `suspend()` until the first try to take hold after `resume()`: published as `waking`. */
+  private waking = false;
   private cable: 'on' | 'off' | 'absent' = 'off';
   private renderId: string | null = null;
   private problem: RoutingProblem = null;
@@ -147,24 +151,60 @@ export class RoutingManager extends EventEmitter {
     });
   }
 
-  /** Takes hold of the cable now (unless it is held already, routing is off or MiniDJ is ending). */
+  /**
+   * Takes hold of the cable now (unless it is held already, routing is off, MiniDJ is ending, or
+   * Windows is asleep: then it is only marked started, and the wake takes hold).
+   */
   async start(): Promise<void> {
     if (this.stopped) return;
     this.started = true;
     await this.exclusive(async () => {
-      if (this.holding) return;
+      if (this.holding || this.released === 'asleep') return;
       if (!this.o.enabled()) {
         this.released = 'disabled';
+        this.waking = false;
         await this.offIfOn();
         return;
       }
       if (!this.guarded()) {
         this.released = 'unguarded';
         this.problem = 'no-guard';
+        this.waking = false;
         await this.offIfOn();
         return;
       }
       await this.takeHold('MiniDJ started');
+    });
+  }
+
+  /**
+   * Windows is going to sleep: lets go (routes cleared, then the cable off), or switches off a cable
+   * that is or may be on, and takes nothing until `resume()`. Ticks meanwhile only try again a
+   * switch-off that failed, and name no problem. Asleep already, or without a helper, it does nothing.
+   */
+  async suspend(): Promise<void> {
+    if (this.stopped) return;
+    await this.exclusive(async () => {
+      if (this.released === 'asleep' || this.noHelper()) return;
+      if (this.holding) await this.letGo('asleep', 'Windows is going to sleep');
+      else if (this.needOff || this.cable === 'on') await this.switchOff();
+      this.released = 'asleep';
+      this.problem = null;
+      this.waking = true;
+    });
+  }
+
+  /**
+   * Windows has woken up: after a `suspend()`, the cable is taken again RETAKE_AFTER_MS from now at the
+   * earliest, once the engine has passed audio for as long (as after letting go for the engine).
+   * Without a sleep before it, it does nothing.
+   */
+  async resume(): Promise<void> {
+    if (this.stopped) return;
+    await this.exclusive(async () => {
+      if (this.released !== 'asleep') return;
+      this.released = 'engine';
+      this.retakeNotBefore = this.now() + RETAKE_AFTER_MS;
     });
   }
 
@@ -217,6 +257,7 @@ export class RoutingManager extends EventEmitter {
     if (this.stopped) return;
     this.stopped = true;
     await this.exclusive(async () => {
+      this.waking = false;
       if (this.noHelper()) return;
       if (this.holding) await this.letGo('stopped', 'MiniDJ is quitting');
       else if (this.needOff || this.cable === 'on') await this.switchOff();
@@ -248,11 +289,17 @@ export class RoutingManager extends EventEmitter {
     // A helper that cannot be started is no missing one: everything goes on, every call fails (at
     // once until it is time to try the helper again), and what may be on is still taken as on.
     if (this.noHelper()) return this.unavailable();
+    // Asleep: nothing is taken before the wake, and no problem is named.
+    if (this.released === 'asleep') {
+      if (this.needOff) await this.switchOff();
+      return;
+    }
     if (!this.o.enabled()) {
       if (this.holding) await this.letGo('disabled', 'routing was switched off');
       else if (this.needOff) await this.switchOff();
       this.released = 'disabled';
       this.problem = null;
+      this.waking = false;
       return;
     }
     // No guard, no hold: if MiniDJ died now, nothing would give the music back to the speakers.
@@ -261,6 +308,7 @@ export class RoutingManager extends EventEmitter {
       else if (this.needOff) await this.switchOff();
       this.released = 'unguarded';
       this.problem = 'no-guard';
+      this.waking = false;
       return;
     }
     if (this.problem === 'no-guard') this.problem = null;
@@ -299,7 +347,8 @@ export class RoutingManager extends EventEmitter {
       await this.switchOff();
       if (this.needOff) return;
     }
-    // Every take-hold here waits for the engine to flow. A blocked microphone is asked again on every tick.
+    // Every take-hold here waits for the engine to flow. A blocked microphone is asked again on every
+    // tick. After a wake, `retakeNotBefore` holds the take-hold back for RETAKE_AFTER_MS (see `resume()`).
     const due = this.flowing && (
       this.released === 'disabled'
       || this.released === 'unguarded'
@@ -309,7 +358,7 @@ export class RoutingManager extends EventEmitter {
     if (!due) return;
     const why = this.released === 'disabled' ? 'routing was switched on'
       : this.released === 'unguarded' ? 'a guard is watching again'
-      : this.released === 'engine' ? 'the engine passes audio again'
+      : this.released === 'engine' ? (this.waking ? 'Windows has woken up' : 'the engine passes audio again')
       : this.problem === 'mic-blocked' ? 'the microphone may be used again'
       : 'trying again';
     await this.takeHold(why);
@@ -317,9 +366,11 @@ export class RoutingManager extends EventEmitter {
 
   /**
    * Switches the cable on (when the microphone, the cable and the speakers allow it) and holds it.
-   * `why` is told with the take-hold; a take-hold refused is told with its own reason.
+   * `why` is told with the take-hold; a take-hold refused is told with its own reason. Taken or not,
+   * the first try after a wake ends `waking`.
    */
   private async takeHold(why: string): Promise<void> {
+    this.waking = false;
     if (this.noHelper()) return this.unavailable();
     const now = this.now();
     this.released = 'retry';
@@ -560,7 +611,8 @@ export class RoutingManager extends EventEmitter {
    * The state as published. `cable` is what it is known or taken to be: a cable that was on, or may
    * have been, when the helper could no longer be started stays 'on' (the guard's beat and the quit
    * go by that); 'unavailable' only when there is no helper at all. A helper that cannot be started
-   * is named before any other problem: nothing can be put right without it.
+   * is named before any other problem: nothing can be put right without it. `waking` is there only
+   * while it is true.
    */
   private publish(): void {
     const next: RoutingState = {
@@ -569,6 +621,7 @@ export class RoutingManager extends EventEmitter {
       apps: this.holding ? [...this.apps] : [],
       problem: this.ctl.blocked === true ? 'helper-blocked' : this.problem,
     };
+    if (this.waking) next.waking = true;
     if (isDeepStrictEqual(next, this.current)) return;
     this.current = next;
     this.emit('state', this.state);

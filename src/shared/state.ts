@@ -26,8 +26,12 @@ export interface EngineState {
  */
 export type RoutingProblem = null | 'helper-missing' | 'helper-blocked' | 'no-cable' | 'no-speakers' | 'not-following' | 'mic-blocked' | 'no-guard' | 'not-set-up';
 
-/** Where the chosen apps' sound is going: the cable's switch, whether MiniDJ holds it, and the apps it moved. */
-export interface RoutingState { cable: 'on' | 'off' | 'absent' | 'unavailable'; holding: boolean; apps: string[]; problem: RoutingProblem }
+/**
+ * Where the chosen apps' sound is going: the cable's switch, whether MiniDJ holds it, and the apps it
+ * moved. `waking` is there (true) from Windows going to sleep until MiniDJ first tries to take hold
+ * again after the wake (or finds routing off or no guard watching then, or quits); absent otherwise.
+ */
+export interface RoutingState { cable: 'on' | 'off' | 'absent' | 'unavailable'; holding: boolean; apps: string[]; problem: RoutingProblem; waking?: true }
 
 /** The routing state before the routing manager has said anything. */
 export const initialRouting = (): RoutingState => ({ cable: 'off', holding: false, apps: [], problem: null });

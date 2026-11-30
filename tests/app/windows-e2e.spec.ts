@@ -154,6 +154,21 @@ const inFront = () => powershell('the window in front', [
 /** The helper's processes with their command lines, as Windows has them. */
 const helperProcesses = () => powershell('helper processes', "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name = 'minidj-helper.exe'\" | ForEach-Object { \"[$($_.ProcessId)] $($_.CommandLine)\" }");
 
+/**
+ * The process ids of the guards watching `beatFile`: the helper's processes whose command line has
+ * `guard watch`, `--foreground` (the detached copy, which does the watching) and the beat file,
+ * compared without regard to case, as Windows has them.
+ */
+function guardsWatching(beatFile: string): number[] {
+  const text = powershell(`helper processes (for the guards watching ${beatFile})`, "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name = 'minidj-helper.exe'\" | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }");
+  const wanted = ['guard watch', '--foreground', beatFile.toLowerCase()];
+  return text.split(/\r?\n/).flatMap((line) => {
+    const m = /^(\d+) (.*)$/.exec(line.trim());
+    const command = m?.[2]?.toLowerCase() ?? '';
+    return m && wanted.every((w) => command.includes(w)) ? [Number(m[1])] : [];
+  });
+}
+
 /** The engine's state, printed with the routing state. */
 async function engineNow(app: AppHandle): Promise<EngineState | null> {
   const e = await app.engineState();
@@ -428,6 +443,8 @@ test('a routed app plays through MiniDJ', async () => {
 const TONE_EXE = 'minidj-e2e-tone.exe';
 /** The routed player of the crash test below, likewise. */
 const CRASH_EXE = 'minidj-e2e-crash.exe';
+/** The routed player of the sleep test below, likewise. */
+const SLEEP_EXE = 'minidj-e2e-sleep.exe';
 /** The longest silence the routed app may have on the speakers when MiniDJ starts after a crash. */
 const CRASH_SILENCE_LIMIT_MS = 3000;
 /** A copy of the job's helper under the name `name`, in a folder of its own; returns its path. */
@@ -601,6 +618,44 @@ test('after MiniDJ is killed, the next MiniDJ takes the routed app back with onl
     runHelper(['audio', 'route', 'clear', '--exe', CRASH_EXE], jobHelper);
     tone.kill();
   }
+});
+
+// The owner's follow-up: MiniDJ lets go when Windows goes to sleep, and takes hold again on wake. A runner
+// cannot sleep, so Electron's own sleep and wake events are sent to the installed app; what MiniDJ then
+// does with the cable, the routes and the guard is the real thing. Real sleep is on the owner's checklist.
+test('Windows going to sleep lets go of the cable, and waking takes the routed app back', async () => {
+  test.skip(!managed, 'the declined leg: MiniDJ may not use the cable');
+  test.setTimeout(180000);
+  const player = playerCopy(SLEEP_EXE);
+  const tone = spawn(player, ['test', 'tone', '--hz', '440', '--seconds', '170'], { windowsHide: true });
+  let h: AppHandle | null = null;
+  try {
+    say(`test tone (${player}) started: ${await toneStarted(tone)}`);
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: SLEEP_EXE, MINIDJ_INPUT_MATCH: 'CABLE Output' } }); const app = h;
+    await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
+    await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
+    await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70); await app.dispatch({ id: 'music_mute', phase: 'down' });
+    const beatFile = join(app.userData, 'guard.beat'); const guards = guardsWatching(beatFile); say(`guards watching: ${guards.join(', ')}`); expect(guards).toHaveLength(1);
+    const sleptAt = Date.now();
+    await app.app.evaluate(({ powerMonitor }) => { powerMonitor.emit('suspend'); });
+    await expect.poll(cableStateJob, { timeout: 5000 }).toBe('disabled'); const offMs = Date.now() - sleptAt;
+    await expect.poll(() => onScreamJob(440), { timeout: 8000 }).toBeGreaterThan(-45); const backMs = Date.now() - sleptAt;
+    say(`after the sleep event: the cable read off at ${offMs} ms, and the tone was heard on Scream in a recording that ended at ${backMs} ms`);
+    expect(offMs).toBeLessThan(5000); expect(backMs).toBeLessThan(5000);
+    await expect.poll(() => hudStatus(app), { timeout: 5000 }).toBe('STARTING');
+    await sleep(3000); expect(cableStateJob()).toBe('disabled');
+    expect(guardsWatching(beatFile)).toEqual(guards);
+    const wokeAt = Date.now();
+    await app.app.evaluate(({ powerMonitor }) => { powerMonitor.emit('resume'); });
+    await expect.poll(async () => (await routingNow(app)).holding, { timeout: 15000 }).toBe(true); const holdMs = Date.now() - wokeAt;
+    await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45); const heardMs = Date.now() - wokeAt;
+    say(`after the wake event: MiniDJ held the cable at ${holdMs} ms and heard the tone at ${heardMs} ms`);
+    await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70);
+    await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeGreaterThan(-45);
+    const exited = app.waitForExit(); await app.main('__minidj.bus.command({ cmd: "quit" })'); await exited;
+    expect(cableState()).toBe('disabled');
+    h = null; await app.close();
+  } finally { await closeLeftOpen(h); tone.kill(); }
 });
 
 // The brief's keypad test, in every leg: the keypad needs no cable. Besides the brief's checks: whether
