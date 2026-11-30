@@ -5,7 +5,7 @@ export type KeypadKey = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9
 export const KEYPAD_KEYS: readonly KeypadKey[] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '/', '*', '-', '+', 'enter'];
 
 export interface Settings {
-  version: 1;
+  version: 2;
   hud: { view: 'compact' | 'large'; x: number | null; y: number | null; monitor: number; corner: 'bottom-left' | 'bottom-right'; opacity: number; guide: boolean };
   keypadSwitchOn: boolean;
   macroKeys: boolean;
@@ -27,7 +27,7 @@ function deepFreeze<T>(o: T): T {
 }
 
 export const DEFAULT_SETTINGS: Settings = deepFreeze<Settings>({
-  version: 1,
+  version: 2,
   hud: { view: 'large', x: null, y: null, monitor: 0, corner: 'bottom-right', opacity: 0.94, guide: true },
   keypadSwitchOn: true,
   macroKeys: false,
@@ -64,6 +64,9 @@ export function sanitizeSettings(raw: unknown): Settings {
   const keys = isRecord(r.musicKeys) ? r.musicKeys : {};
   const feel = isRecord(r.feel) ? r.feel : {};
 
+  // A file of another version was written in full by an earlier MiniDJ with that version's defaults:
+  // its old default hold timings move to the new ones, any timing the owner changed stays.
+  const migrate = r.version !== 2;
   const musicKeys = {} as Settings['musicKeys'];
   for (const k of KEYPAD_KEYS) {
     musicKeys[k] = k in keys ? oneOf(keys[k], [...MUSIC_ACTIONS, 'none'], 'none') : d.musicKeys[k];
@@ -79,7 +82,7 @@ export function sanitizeSettings(raw: unknown): Settings {
 
   const match = typeof r.musicInputMatch === 'string' ? r.musicInputMatch.trim() : '';
   return {
-    version: 1,
+    version: 2,
     hud: {
       view: oneOf(hud.view, ['compact', 'large'], d.hud.view),
       x: coordinate(hud.x),
@@ -94,8 +97,8 @@ export function sanitizeSettings(raw: unknown): Settings {
     musicKeys,
     feel: {
       tapSeconds: num(feel.tapSeconds, d.feel.tapSeconds, 0.01, 0.5),
-      holdDelaySeconds: num(feel.holdDelaySeconds, d.feel.holdDelaySeconds, 0.1, 2),
-      holdSecondsCentreToEnd: num(feel.holdSecondsCentreToEnd, d.feel.holdSecondsCentreToEnd, 1, 30),
+      holdDelaySeconds: num(migrate && feel.holdDelaySeconds === 0.35 ? d.feel.holdDelaySeconds : feel.holdDelaySeconds, d.feel.holdDelaySeconds, 0.1, 2),
+      holdSecondsCentreToEnd: num(migrate && feel.holdSecondsCentreToEnd === 6 ? d.feel.holdSecondsCentreToEnd : feel.holdSecondsCentreToEnd, d.feel.holdSecondsCentreToEnd, 1, 30),
     },
     routedApps,
     routingOn: bool(r.routingOn, d.routingOn),

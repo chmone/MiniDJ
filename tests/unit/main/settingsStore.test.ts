@@ -4,7 +4,7 @@ import { SettingsStore } from '../../../src/main/settingsStore'; import { DEFAUL
 const dir = () => mkdtempSync(join(tmpdir(), 'minidj-set-'));
 test('a missing file gives defaults and update persists', () => { const d = dir(); const a = new SettingsStore(d); expect(a.load()).toEqual(DEFAULT_SETTINGS); a.update((s) => { s.hud.view = 'compact'; }); expect(new SettingsStore(d).load().hud.view).toBe('compact'); expect(existsSync(join(d, 'settings.json.tmp'))).toBe(false); });
 test('a corrupt file is set aside and defaults are used', () => { const d = dir(); writeFileSync(join(d, 'settings.json'), '{not json'); expect(new SettingsStore(d).load()).toEqual(DEFAULT_SETTINGS); expect(readFileSync(join(d, 'settings.bad.json'), 'utf8')).toBe('{not json'); });
-test('an old file with missing and out-of-range values still loads', () => { const d = dir(); writeFileSync(join(d, 'settings.json'), JSON.stringify({ version: 0, hud: { opacity: -3 }, keypadSwitchOn: false })); const s = new SettingsStore(d).load(); expect(s.version).toBe(1); expect(s.hud.opacity).toBe(0.2); expect(s.keypadSwitchOn).toBe(false); expect(s.musicKeys['8']).toBe('high_down'); });
+test('an old file with missing and out-of-range values still loads', () => { const d = dir(); writeFileSync(join(d, 'settings.json'), JSON.stringify({ version: 0, hud: { opacity: -3 }, keypadSwitchOn: false })); const s = new SettingsStore(d).load(); expect(s.version).toBe(2); expect(s.hud.opacity).toBe(0.2); expect(s.keypadSwitchOn).toBe(false); expect(s.musicKeys['8']).toBe('high_down'); });
 
 test('valid JSON of the wrong shape is sanitised without a bad-file copy', () => {
   const d = dir(); writeFileSync(join(d, 'settings.json'), '[1,2]');

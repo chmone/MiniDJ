@@ -1,10 +1,11 @@
 import { expect, test } from 'vitest';
+import { DEFAULT_FEEL } from '../../../src/shared/actions';
 import { DEFAULT_SETTINGS, KEYPAD_KEYS, sanitizeSettings } from '../../../src/shared/settings';
 test('garbage becomes defaults', () => { for (const raw of [null, 5, 'x', [], { hud: 7, musicKeys: 'no', feel: null }]) expect(sanitizeSettings(raw)).toEqual(DEFAULT_SETTINGS); });
 test('valid fields survive and invalid ones are replaced one by one', () => {
   const s = sanitizeSettings({ hud: { view: 'compact', opacity: 7, corner: 'top', x: 10, y: 'a' }, macroKeys: true, musicKeys: { '8': 'clutch', '9': 'explode' }, feel: { tapSeconds: 99, holdDelaySeconds: 0.5 }, routedApps: ['a.exe', '', 3] });
   expect(s.hud.view).toBe('compact'); expect(s.hud.opacity).toBe(1); expect(s.hud.corner).toBe('bottom-right'); expect(s.hud.x).toBe(10); expect(s.hud.y).toBeNull(); expect(s.macroKeys).toBe(true);
-  expect(s.musicKeys['8']).toBe('clutch'); expect(s.musicKeys['9']).toBe('none'); expect(s.musicKeys['5']).toBe('mid_down'); expect(s.feel).toEqual({ tapSeconds: 0.5, holdDelaySeconds: 0.5, holdSecondsCentreToEnd: 6 }); expect(s.routedApps).toEqual(['a.exe']);
+  expect(s.musicKeys['8']).toBe('clutch'); expect(s.musicKeys['9']).toBe('none'); expect(s.musicKeys['5']).toBe('mid_down'); expect(s.feel).toEqual({ tapSeconds: 0.5, holdDelaySeconds: 0.5, holdSecondsCentreToEnd: 2 }); expect(s.routedApps).toEqual(['a.exe']);
 });
 test('the defaults are the HUD layout', () => { expect(DEFAULT_SETTINGS.musicKeys).toMatchObject({ '8': 'high_down', '9': 'high_up', '0': 'filter_down', '.': 'filter_up', '7': 'music_mute', '+': 'clutch', '-': 'bass_reset', 'enter': 'filter_toggle', '/': 'none', '*': 'none' }); });
 
@@ -19,7 +20,7 @@ test('the result shares nothing with the defaults or the input, and the defaults
   const b = sanitizeSettings(raw);
   b.routedApps.push('b.exe'); b.feel.tapSeconds = 0.2;
   expect(raw).toEqual({ routedApps: ['a.exe'], feel: { tapSeconds: 0.1 } });
-  expect(sanitizeSettings({ version: 7 }).version).toBe(1);
+  expect(sanitizeSettings({ version: 7 }).version).toBe(2);
 });
 test('hud position, monitor and booleans are checked', () => {
   const s = sanitizeSettings({ hud: { x: Infinity, y: -5.5, monitor: -1, guide: 'yes' }, keypadSwitchOn: 'no', macroKeys: 1, startWithWindows: true });
@@ -60,4 +61,16 @@ test('hostile input does not throw, pollute prototypes or leak into the result',
 test('a whitespace-only input match is invalid and a valid one is trimmed', () => {
   expect(sanitizeSettings({ musicInputMatch: '   ' }).musicInputMatch).toBe('CABLE Output');
   expect(sanitizeSettings({ musicInputMatch: '  Mix  ' }).musicInputMatch).toBe('Mix');
+});
+test('holds start after a quarter of a second and take two seconds from the centre to an end', () => {
+  expect(DEFAULT_FEEL).toEqual({ tapSeconds: 0.06, holdDelaySeconds: 0.25, holdSecondsCentreToEnd: 2 });
+  expect(DEFAULT_SETTINGS.feel).toEqual(DEFAULT_FEEL); expect(DEFAULT_SETTINGS.version).toBe(2);
+});
+test('a file from the preview (version 1) takes the new hold timings, and keeps timings that were changed', () => {
+  const preview = { version: 1, feel: { tapSeconds: 0.06, holdDelaySeconds: 0.35, holdSecondsCentreToEnd: 6 } };
+  expect(sanitizeSettings(preview)).toMatchObject({ version: 2, feel: { tapSeconds: 0.06, holdDelaySeconds: 0.25, holdSecondsCentreToEnd: 2 } });
+  expect(sanitizeSettings({ version: 1, feel: { holdDelaySeconds: 0.5, holdSecondsCentreToEnd: 9 } }).feel).toEqual({ tapSeconds: 0.06, holdDelaySeconds: 0.5, holdSecondsCentreToEnd: 9 });
+  // Saved by this version, the old timings are a choice and stay.
+  expect(sanitizeSettings({ version: 2, feel: { holdDelaySeconds: 0.35, holdSecondsCentreToEnd: 6 } }).feel).toEqual({ tapSeconds: 0.06, holdDelaySeconds: 0.35, holdSecondsCentreToEnd: 6 });
+  expect(sanitizeSettings(sanitizeSettings(preview))).toEqual(sanitizeSettings(preview));
 });

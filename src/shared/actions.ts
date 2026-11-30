@@ -27,4 +27,4 @@ export const ACTION_LABELS: Record<MusicActionId | 'none', string> = {
 };
 
 export interface Feel { tapSeconds: number; holdDelaySeconds: number; holdSecondsCentreToEnd: number }
-export const DEFAULT_FEEL: Feel = { tapSeconds: 0.06, holdDelaySeconds: 0.35, holdSecondsCentreToEnd: 6 };
+export const DEFAULT_FEEL: Feel = { tapSeconds: 0.06, holdDelaySeconds: 0.25, holdSecondsCentreToEnd: 2 };

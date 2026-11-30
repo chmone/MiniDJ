@@ -9,7 +9,23 @@ const tap = (ch: MusicChannel, id: MusicActionId, times = 1) => { for (let i = 0
 test('EQ taps step by 1.92 dB and stop at 12', () => { const ch = make(); tap(ch, 'high_up'); expect(ch.state().eqHighDb).toBeCloseTo(1.92, 4); tap(ch, 'high_up', 7); expect(ch.state().eqHighDb).toBe(12); tap(ch, 'low_down', 7); expect(ch.state().eqLowDb).toBe(-12); });
 test('volume taps step by 2 dB between -60 and +12', () => { const ch = make(); tap(ch, 'music_down'); expect(ch.state().gainDb).toBeCloseTo(-2, 4); tap(ch, 'music_up', 9); expect(ch.state().gainDb).toBe(12); tap(ch, 'music_down', 40); expect(ch.state().gainDb).toBe(-60); });
 test('filter taps move one position and stop at the ends', () => { const ch = make(); tap(ch, 'filter_down', 13); expect(ch.state().filterPos).toBe(-12); tap(ch, 'filter_up', 25); expect(ch.state().filterPos).toBe(12); });
-test('holding an EQ key turns 2 dB per second after the delay', () => { const ch = make(); ch.handle({ id: 'mid_up', phase: 'down' }); run(ch, 0.35 + 3); ch.handle({ id: 'mid_up', phase: 'up' }); const v = ch.state().eqMidDb; expect(v).toBeGreaterThan(1.92 + 5.7); expect(v).toBeLessThan(1.92 + 6.3); run(ch, 1); expect(ch.state().eqMidDb).toBeCloseTo(v, 3); });
+test('holding keys turns 6 dB per second on the EQ, 6 positions per second on the filter and 18 dB per second on the volume', () => {
+  const ch = make();
+  for (const id of ['mid_up', 'filter_down', 'music_down'] as const) ch.handle({ id, phase: 'down' });
+  run(ch, 0.25 + 1);
+  for (const id of ['mid_up', 'filter_down', 'music_down'] as const) ch.handle({ id, phase: 'up' });
+  const s = ch.state();
+  expect(s.eqMidDb).toBeGreaterThan(1.92 + 5.7); expect(s.eqMidDb).toBeLessThan(1.92 + 6.3);
+  expect(s.filterPos).toBeLessThan(-1 - 5.7); expect(s.filterPos).toBeGreaterThan(-1 - 6.3);
+  expect(s.gainDb).toBeLessThan(-2 - 17.1); expect(s.gainDb).toBeGreaterThan(-2 - 18.9);
+  run(ch, 1); expect(ch.state().eqMidDb).toBeCloseTo(s.eqMidDb, 3); expect(ch.state().filterPos).toBeCloseTo(s.filterPos, 3); expect(ch.state().gainDb).toBeCloseTo(s.gainDb, 3);
+});
+test('a hold starts a quarter of a second after the press', () => {
+  const ch = make(); ch.handle({ id: 'high_up', phase: 'down' });
+  run(ch, 0.24); expect(ch.state().eqHighDb).toBeCloseTo(1.92, 6);
+  run(ch, 0.11); expect(ch.state().eqHighDb).toBeCloseTo(1.92 + 0.1 * 6, 2);
+  ch.handle({ id: 'high_up', phase: 'up' });
+});
 test('a filter hold stops on the centre', () => { const ch = make(); tap(ch, 'filter_down', 2); ch.handle({ id: 'filter_up', phase: 'down' }); run(ch, 4); expect(ch.state().filterPos).toBe(0); ch.handle({ id: 'filter_up', phase: 'up' }); });
 test('filter toggle keeps the position', () => { const ch = make(); tap(ch, 'filter_down', 6); tap(ch, 'filter_toggle'); expect(ch.state().filterOn).toBe(false); expect(ch.state().filterPos).toBe(-6); tap(ch, 'filter_toggle'); expect(ch.state().filterOn).toBe(true); });
 test('bass actions follow the HUD', () => { const ch = make(); tap(ch, 'music_bass_drop'); expect(ch.state().eqLowDb).toBe(-12); tap(ch, 'music_bass_drop'); expect(ch.state().eqLowDb).toBe(8); tap(ch, 'bass_cut_boost'); expect(ch.state().eqLowDb).toBe(-12); tap(ch, 'bass_cut_boost'); expect(ch.state().eqLowDb).toBe(6); tap(ch, 'bass_reset'); expect(ch.state().eqLowDb).toBe(0); });

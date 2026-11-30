@@ -50,10 +50,15 @@ async function launchOnHook(f: ReturnType<typeof fakeHelper>): Promise<AppHandle
   return h;
 }
 
-/** Holds keypad 9 through the hook until the high band is turning (past the one step of a tap). */
+/**
+ * Takes the high band to its bottom, then holds keypad 9 through the hook until the band is turning
+ * (past the one step of a tap). A turn that nobody let go of would then need over 3 s to reach the top.
+ */
 async function holdNine(h: AppHandle, f: ReturnType<typeof fakeHelper>): Promise<void> {
+  for (let i = 0; i < 7; i++) { await h.dispatch({ id: 'high_down', phase: 'down' }); await h.dispatch({ id: 'high_down', phase: 'up' }); }
+  await expect.poll(() => high(h), LONG).toBe(-MUSIC_EQ_LIMIT_DB);
   f.send('{"k":"kp:9","m":0,"d":true}');
-  await expect.poll(() => high(h), { ...LONG, intervals: [50] }).toBeGreaterThan(2.2);
+  await expect.poll(() => high(h), { ...LONG, intervals: [50] }).toBeGreaterThan(-MUSIC_EQ_LIMIT_DB + 1.92 + 0.3);
 }
 
 /**
