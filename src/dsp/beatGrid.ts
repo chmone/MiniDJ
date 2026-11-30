@@ -9,12 +9,12 @@ export function beatFrames(grid: BeatGrid | null, beats: number, sampleRate: num
 
 /** The grid point anchor + k * spacing nearest to `frame`; a tie goes to the later point. */
 export function nearestPoint(grid: BeatGrid, frame: number, spacingFrames: number): number {
-  return grid.anchorFrame + Math.floor((frame - grid.anchorFrame) / spacingFrames + 0.5) * spacingFrames;
+  return grid.anchorFrame + Math.floor((frame - grid.anchorFrame) / spacingFrames + 0.5 + 1e-9) * spacingFrames;
 }
 
 /** The first grid point at or after `frame`. */
 export function nextPoint(grid: BeatGrid, frame: number, spacingFrames: number): number {
-  return grid.anchorFrame + Math.ceil((frame - grid.anchorFrame) / spacingFrames) * spacingFrames;
+  return grid.anchorFrame + Math.ceil((frame - grid.anchorFrame) / spacingFrames - 1e-9) * spacingFrames;
 }
 
 export function bpmOf(grid: BeatGrid, sampleRate: number): number {

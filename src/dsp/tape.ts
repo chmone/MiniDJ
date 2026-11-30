@@ -2,7 +2,8 @@
 export class Tape {
   readonly capacity: number;
   /** Absolute frame position after the last write. */
-  written = 0;
+  get written(): number { return this.writtenFrames; }
+  private writtenFrames = 0;
   private readonly planes: [Float32Array, Float32Array];
 
   constructor(o: { seconds: number; sampleRate: number }) {
@@ -14,25 +15,25 @@ export class Tape {
     const cap = this.capacity;
     // Only the last `capacity` frames of an oversized write can survive.
     const skip = frames > cap ? frames - cap : 0;
-    let idx = (this.written + skip) % cap;
+    let idx = (this.writtenFrames + skip) % cap;
     for (let i = skip; i < frames; i++) {
       this.planes[0][idx] = l[i]!;
       this.planes[1][idx] = r[i]!;
       if (++idx === cap) idx = 0;
     }
-    this.written += frames;
+    this.writtenFrames += frames;
   }
 
   has(frame: number, frames = 1): boolean {
-    return frame >= Math.max(0, this.written - this.capacity) && frame + frames <= this.written;
+    return frame >= Math.max(0, this.writtenFrames - this.capacity) && frame + frames <= this.writtenFrames;
   }
 
   read(frame: number, l: Float32Array, r: Float32Array, frames: number, offset = 0): void {
     const cap = this.capacity;
-    const lo = Math.max(0, this.written - cap);
+    const lo = Math.max(0, this.writtenFrames - cap);
     for (let i = 0; i < frames; i++) {
       const f = frame + i;
-      if (f >= lo && f < this.written) {
+      if (f >= lo && f < this.writtenFrames) {
         const idx = f % cap;
         l[offset + i] = this.planes[0][idx]!;
         r[offset + i] = this.planes[1][idx]!;

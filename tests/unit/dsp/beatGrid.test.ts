@@ -9,3 +9,12 @@ test('grid arithmetic', () => {
   expect(beatFrames({ ...g, periodFrames: 23225.8 }, 0.125, 48000)).toBeCloseTo(2903.225, 3); expect(beatFrames(null, 1, 48000)).toBe(24000);
   expect(bpmOf(g, 48000)).toBe(120); expect(bpmOf({ ...g, periodFrames: 23225.8 }, 48000)).toBeCloseTo(124.0, 1);
 });
+test('a frame on a grid point counts as that point, however far from the anchor', () => {
+  for (const p of [23225.8, 23999.7, 22050.3, 28800.123]) for (const a of [0, 1000, 12345.6]) for (const k of [1, 7, 1000, 123457, 400000]) {
+    const grid: BeatGrid = { periodFrames: p, anchorFrame: a, confident: true };
+    const on = a + k * p;
+    expect(nextPoint(grid, on, p)).toBe(on);
+    expect(nearestPoint(grid, on, p)).toBe(on);
+    expect(nextPoint(grid, on + 1, p)).toBe(a + (k + 1) * p);
+  }
+});

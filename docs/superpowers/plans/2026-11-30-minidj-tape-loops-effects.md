@@ -675,3 +675,763 @@ test('loop on and off through the engine', async () => {
 ## Amendments made during execution
 
 (None yet.)
+
+### Pre-flight amendments (made before Task 1; they override the task text above where they differ)
+
+**These amendments override the plan's task text where they differ.** The plan is `docs/superpowers/plans/2026-11-30-minidj-tape-loops-effects.md`; numbers in brackets are its line numbers. The findings (F1–F39) are in `preflight-scan.md`, next to this file, and the coordinator has ruled on all of them.
+
+Each task's section stands on its own. Read the plan's task text, then your own section here. "Simulated" means the figure was checked with reference code (a loop deck, brake, echo, Freeverb, sweeps, bass kill and latch, plus the repository's own `Svf`). That code ran outside the repository and is not part of it.
+
+---
+
+#### Plan-wide
+
+These change the plan's Global Constraints, Review Focus and Rulings. Tasks that depend on them repeat the point in their own sections.
+
+- **F9, Global Constraints [20].** Append: "(Exception: the reverb's decay without a tempo is 2.5 s; see Task 6.)"
+- **F37, Review Focus 1 [30].** Replace with:
+
+  "**The tempo changes, or the grid goes away, while a loop runs.** Expected: the running loop keeps its length and content (it was cut when pressed); only the next loop, roll, echo time or brake uses the grid of its own press. Pinned in Task 3 (two tests) and Task 6 (the echo keeps its time while it rings)."
+- **F37, Review Focus 4 [33].** Replace with:
+
+  "**Silence or noise in, instead of music.** Expected: no confident tempo and no BPM on the HUD (Task 5: 12 s of each). Loops, echo and the brake use the fixed 0.5 s beat (Tasks 3, 4, 6). A running loop is unchanged when the grid comes or goes (Task 3). Pinned in Tasks 3–6."
+- **F36, Review Focus 5 [34].** Replace with:
+
+  "**Every effect switched on and off over a steady tone**, alone (Task 6) and over a running loop with a mute (Task 8). Expected: no click. A tail that rings into a mute rings on through it and dies away, because effects come after the fader (R5.2)."
+- **F35, R5.6 [672].** Replace with:
+
+  "**R5.6 A roll replaces a running loop, and the brake ends any loop; catch-up acts only when delayed** (Task 3, Behaviour 7). *Cost if wrong:* a roll inside a loop is not possible, and catch-up during a loop does nothing."
+- **F38, new ruling R5.8.** "**R5.8 The latch covers echo, reverb, both sweeps and the bass kill; a loop roll always ends on release.** Spec section 5's 'any hold effect' is read as the effects. *Cost if wrong:* a user who double-presses a roll key gets an ordinary roll."
+- **F39, new ruling R5.9.** "**R5.9 The compact status line also names the active loop and effects** (`PLAYING · LOOP 4  ECHO`). This goes beyond spec section 5's 'only the EQ and filter rows' and the follow-ups' R0.5. *Cost if wrong:* the compact view shows a little more text, cut with an ellipsis."
+
+---
+
+#### Task 1: The tape and the beat grid
+
+- **F1, Interfaces [71].** Replace the definition of `has` in brackets with: `(f >= Math.max(0, written - capacity) && f + n <= written)`. A frame before 0 was never written and is never held.
+- **F1, test.** In `tests/unit/dsp/tape.test.ts`, the second test becomes:
+
+```ts
+test('a fractional position is interpolated, and a position not held reads silence', () => {
+  const t = new Tape({ seconds: 1, sampleRate: 48000 }); t.write(ramp(0, 4800), ramp(0, 4800), 4800);
+  expect(t.sample(0, 100.5)).toBeCloseTo(100.5, 6); expect(t.sample(1, 2000.25)).toBeCloseTo(2000.25, 6);
+  expect(t.sample(0, 4799.5)).toBe(0); expect(t.sample(0, -3)).toBe(0);
+  expect(t.has(-4, 4)).toBe(false); expect(t.has(0, 4800)).toBe(true); // a frame before 0 is never held, even before the tape is full
+});
+```
+
+- **F34, new test file `tests/unit/dsp/crossfade.test.ts`:**
+
+```ts
+import { expect, test } from 'vitest';
+import { raisedCosine } from '../../../src/dsp/crossfade';
+test('the raised-cosine ramp runs from 0 to 1 and stays there', () => {
+  expect(raisedCosine(0, 4)).toBe(0); expect(raisedCosine(1, 4)).toBeCloseTo(0.1464466, 6); expect(raisedCosine(2, 4)).toBeCloseTo(0.5, 12);
+  expect(raisedCosine(4, 4)).toBe(1); expect(raisedCosine(9, 4)).toBe(1);
+});
+```
+
+- **Files and commands.** Add `tests/unit/dsp/crossfade.test.ts` to Test, to the two `npx vitest run …` commands (Steps 2 and 4), and to Step 5's `git add`.
+
+---
+
+#### Task 2: Test signals
+
+- **F2, Interfaces [124].** After the list of sounds, add: "The pattern is the sum of its sounds times 0.75, so that a kick and a snare on the same beat stay under 1."
+  - Simulated: the house pattern at 120 BPM, summed unscaled, peaks at 1.04–1.15. That holds for exponential, −60 dB-at-the-end and linear decays, two snare mixes and five seeds.
+  - Times 0.75 it peaks at 0.78–0.86, inside the test's `(0.5, 1)` at [140].
+- **No test changes.**
+
+---
+
+#### Task 3: The loop deck
+
+- **F33, Interfaces (Produces).** Add `export const MAX_LOOP_SECONDS = (8 * 60) / 70; // the longest loop the deck's own copy holds: 8 beats at 70 BPM`. Add to Behaviour 3:
+  - "The deck's own copy holds `Math.ceil(MAX_LOOP_SECONDS * sampleRate) + Math.round(SEAM_SECONDS * sampleRate)` frames per channel, allocated in the constructor. That is 329,143 + 240 = 329,383 at 48 kHz.
+  - A loop or roll longer than `Math.ceil(MAX_LOOP_SECONDS * sampleRate)` is shortened to it. Only a grid slower than 70 BPM can ask for that, and the engine ignores such grids.
+  - `double()` also does nothing when twice the loop would not fit.
+  - Nothing is allocated after construction."
+- **F4 (for Task 4).** Keep the loop's own copy readable by the brake. In Task 4, a brake from a loop or roll reads it.
+- **F35.** Behaviour 7 stands: `catchUp()` acts only when delayed and not looping. R5.6 is amended plan-wide to match.
+- **F37, new test.** Place it in `tests/unit/dsp/loopDeck.test.ts`, after "a tempo change while a loop runs…". It uses the file's helpers (`deck`, `at`, `feed`, `music`), and the figures were simulated with a reference deck. That deck also reproduces the plan's Tests 1, 2, 4 and 13 exactly.
+
+  With the 120 BPM or the 23000-frame grid, the next loop's content would differ, so the last check discriminates.
+
+```ts
+test('a loop keeps its length and content when a new grid and then no grid arrive while it runs; only the next loop follows', () => { // Review Focus 1
+  const d = deck(); const m = music(at(60));
+  feed(d, m.l, m.r, 0, at(20.1)); d.loopToggle(); // the loop [at(16), at(20)): 4 beats of 24000 frames
+  feed(d, m.l, m.r, at(20.1), at(21)); d.setGrid({ periodFrames: 23000, anchorFrame: 0, confident: true });
+  feed(d, m.l, m.r, at(21), at(22)); d.setGrid(null);
+  const looping = feed(d, m.l, m.r, at(22), at(33));
+  const cycle = (k: number) => looping.l.subarray(at(24 + 4 * k) - at(22), at(28 + 4 * k) - at(22)); // the cycles that start at beats 24 and 28
+  expect(cycle(0)).toEqual(cycle(1));
+  expect(cycle(0).subarray(0, at(4) - 240)).toEqual(m.l.subarray(at(16), at(20) - 240)); // the same four beats; only the last 5 ms seam blends
+  expect(d.state()).toMatchObject({ mode: 'loop', loopBeats: 4, exiting: false });
+  d.loopToggle(); feed(d, m.l, m.r, at(33), at(37)); expect(d.state().mode).toBe('live'); // rejoined at beat 36, the cycle's end
+  feed(d, m.l, m.r, at(37), at(41.3)); d.loopToggle(); // no grid now: 4 x 0.5 s = 96000 frames, ending where the key was pressed (991200, not a beat)
+  const next = feed(d, m.l, m.r, at(41.3), at(53.3));
+  expect(next.l.subarray(96000, 192000)).toEqual(next.l.subarray(192000, 288000));
+  expect(next.l.subarray(96000, 192000 - 240)).toEqual(m.l.subarray(at(41.3) - 96000, at(41.3) - 240));
+});
+```
+
+---
+
+#### Task 4: Brake
+
+- **F3, Interfaces [336].** Replace "interpolated with `Tape.sample`" with:
+
+  "interpolated with `Tape.sample`, except where `Tape.sample` would need a frame not yet written. That happens when the head is within 2 frames of the newest frame written, as at the start of a brake from live. There the brake interpolates linearly between the two frames around its position."
+
+  Task 1's `Tape.sample` and its test do not change.
+  - Simulated on test 1 [341–349], as first written: `process` writes its block before reading, so the brake outputs 0 at frame 127 after the press. The largest step is 0.42 against the 0.0685 limit.
+  - With this rule the largest step is 0.0653. Zero crossings per 2400 frames are 95, 84, 74, 64, 54, 44, 35, 25, 15, and the output is silent after one beat. Tests 2–4 pass as written.
+- **F4, Interfaces [336].** Add: "From a loop or a roll, the brake reads the loop's own copy (Task 3), wrapping as the loop does, so a loop that has left the 90 s tape brakes like any other."
+- **F31, new test.** Place it after "without a confident tempo the brake takes half a second…". It uses the file's helpers.
+  - Simulated: at 24000 frames the mode is still `brake`. The last 2400 frames before that are at −9.1 dB. The deck is `stopped` and silent from 28800 frames; the largest step is 0.0653; it is back live at once at 201600.
+  - The 0.5 s fallback would read `stopped` at 24000, so the test discriminates.
+
+```ts
+test('the brake takes one beat of the tempo it follows, not the half second of no tempo', () => {
+  const d = new LoopDeck({ sampleRate: 48000 }); d.setGrid({ periodFrames: 28800, anchorFrame: 0, confident: true }); // 100 BPM
+  const l = sine(1000, 0.5, 28800 * 10), r = l.slice();
+  feed(d, l, r, 0, 28800 * 5); d.brakeToggle(); // 144000, a beat of this grid
+  const first = feed(d, l, r, 28800 * 5, 28800 * 5 + 24000);
+  expect(d.state().mode).toBe('brake'); // without a tempo it would have stopped by now
+  expect(rmsDb(first.l.subarray(21600, 24000))).toBeGreaterThan(-12); // still sounding: the level fade is the last tenth of 28800 frames
+  expect(maxDelta(first.l)).toBeLessThan(maxDelta(l) * 1.05);
+  const rest = feed(d, l, r, 28800 * 5 + 24000, 28800 * 7);
+  expect(d.state().mode).toBe('stopped'); expect(rmsDb(rest.l.subarray(4800))).toBeLessThan(-90); // silent from 28800 frames after the press
+  d.brakeToggle(); const back = feed(d, l, r, 28800 * 7, 28800 * 9); // 201600 is a beat of this grid: back at once, faded in
+  expect(back.l.subarray(480)).toEqual(l.subarray(28800 * 7 + 480, 28800 * 9));
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+});
+```
+
+---
+
+#### Task 5: Onsets and beat following
+
+- **F25, Files.** Add "Modify: `src/dsp/svf.ts`" and "Test: `tests/unit/dsp/svf.test.ts`". The onset detector's band-passes [385] need a mode `Svf` does not have.
+- **F25, Interfaces.** Add `Svf.setBandpass(hz: number, q: number, sampleRate: number)`: a band-pass with a constant 0 dB peak, coefficients `m0 = 0`, `m1 = k = 1/q`, `m2 = 0`. For Q 1 this is the plain band output.
+- **F25, test.** Add `import { gainDbAt } from '../../support/measure';` to `tests/unit/dsp/svf.test.ts`, then add:
+  - Simulated with the repository's `Svf` and the same measurement: 0.00 dB at the centre for both Q.
+  - Q 1: −19.97 dB at 100 Hz and −21.34 dB at 10 kHz. Q 4: −31.97 dB and −33.35 dB.
+
+```ts
+test('a band-pass passes its centre unchanged and cuts a decade away', () => {
+  for (const [q, decadeDb] of [[1, -18], [4, -30]] as const) {
+    const gain = (hz: number) => {
+      const f = [new Svf(), new Svf()] as const; f[0].setBandpass(1000, q, 48000); f[1].setBandpass(1000, q, 48000);
+      return gainDbAt((l, r, n) => { for (let i = 0; i < n; i++) { l[i] = f[0].process(l[i]!); r[i] = f[1].process(r[i]!); } }, hz);
+    };
+    expect(Math.abs(gain(1000))).toBeLessThan(0.1); expect(gain(100)).toBeLessThan(decadeDb); expect(gain(10000)).toBeLessThan(decadeDb);
+  }
+});
+```
+
+- **F37, test.** "Silence and noise give no confident tempo" [398–403] becomes:
+
+```ts
+test('twelve seconds of silence, and of seeded white noise, give no confident tempo', () => {
+  for (const x of [new Float32Array(12 * SR), seededNoise(12 * SR, 0.1)]) {
+    const grids = runGrids(x); // every grid() after each push, in order
+    expect(grids.every((g) => g === null || !g.confident)).toBe(true);
+  }
+});
+```
+
+- **Commit [421].** `git add src/dsp/beat src/dsp/svf.ts tests/unit/dsp/beat.test.ts tests/unit/dsp/svf.test.ts && git commit -m "Follow the beat: onset strengths and a tempo and phase tracker"`
+- **Note.** Task 8's app test allows 30 s from launch for a confident 120 BPM. It relies on what the six style tests assert: confidence within 12 s of music.
+
+---
+
+#### Task 6: Effects
+
+- **F26, Files.** Add "Modify: `src/shared/actions.ts`". This task now adds the new action ids, which used to be Task 7's first bullet [511]: `MusicFx.handle(id: MusicActionId, …)` and this task's tests use them, and `npm run typecheck` checks `src` and `tests`.
+  - **Ids:** `MUSIC_ACTIONS` gains, in this order: `loop_toggle`, `loop_halve`, `loop_double`, `roll_1`, `roll_1_2`, `roll_1_4`, `sweep_lp`, `sweep_hp`, `echo`, `reverb`, `brake`, `bass_kill`, `catch_up`.
+  - **Labels in `ACTION_LABELS`:** `Loop on / off`, `Loop length ÷ 2`, `Loop length × 2`, `Loop roll, 1 beat`, `Loop roll, ½ beat`, `Loop roll, ¼ beat`, `Low-pass sweep`, `High-pass sweep`, `Echo`, `Reverb`, `Brake / bring back`, `Bass kill`, `Catch up to live`.
+  - The settings, the UI link and the music channel accept or ignore these ids without further change.
+- **F7, Interfaces, `Sweep` [433].** Add: "While its position is within 5 % of the open end (in log-frequency), the output crossfades between the dry signal (at open) and the filtered one (at 5 %), as `MusicFilter` does near its centre. Entering and leaving the bypass therefore makes no step."
+  - Simulated with the click test [482–488], 16 phases: a sweep whose blend lasts only 32 frames reaches −42.9 dBFS (LP) against the −60 limit.
+  - With the 5 % blend: LP −86.6 dB, HP −106.3 dB, echo −104.5 dB, reverb −103.0 dB, bass kill −110.0 dB.
+- **F8, Interfaces, `HoldLatch` [435].** Add: "Downs made while latching is off are not remembered: turning latching on starts with no previous down." The test at [489–494] pins this; the reference passes the whole sequence.
+- **F9, `Reverb` [432].** The no-tempo decay of 2.5 s is an exception the Global Constraints now name.
+- **Helpers** (`tests/unit/dsp/fx.test.ts`), as the plan describes them. These are the versions the figures below were checked with:
+
+```ts
+import { Svf } from '../../../src/dsp/svf';
+const SR = 48000;
+const g120 = { periodFrames: 24000, anchorFrame: 0, confident: true };
+const run = (fx: { process(l: Float32Array, r: Float32Array, frames: number): void }, l: Float32Array, r: Float32Array, from: number, to: number) => {
+  for (let i = from; i < to; i += 128) { const n = Math.min(128, to - i); fx.process(l.subarray(i, i + n), r.subarray(i, i + n), n); }
+};
+const win = (x: Float32Array, fromS: number, toS: number) => x.subarray(Math.round(fromS * SR), Math.round(toS * SR));
+/** Peak in dBFS after a 4th-order Butterworth high-pass at 8 kHz, from 0.1 s on: a click shows there, a 437.3 Hz tone does not. */
+const clickDb = (x: Float32Array) => {
+  const a = new Svf(), b = new Svf(); a.setHighpass(8000, 0.5412, SR); b.setHighpass(8000, 1.3066, SR);
+  let peak = 0; for (let i = 0; i < x.length; i++) { const y = b.process(a.process(x[i]!)); if (i >= 0.1 * SR) peak = Math.max(peak, Math.abs(y)); }
+  return peak <= 1e-10 ? -200 : 20 * Math.log10(peak);
+};
+/** Least-squares slope of 50 ms RMS windows from 0.1 s, while within 60 dB of the first window: RT60 = -60 / slope. */
+const measuredRt60 = (x: Float32Array) => {
+  const w = 0.05 * SR; const pts: [number, number][] = []; let first: number | null = null;
+  for (let s = 0.1 * SR; s + w <= x.length; s += w) { const db = rmsDb(x.subarray(s, s + w)); first ??= db; if (db < first - 60) break; pts.push([s / SR, db]); }
+  const mt = pts.reduce((a, p) => a + p[0], 0) / pts.length, md = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+  let sxy = 0, sxx = 0; for (const [t, d] of pts) { sxy += (t - mt) * (d - md); sxx += (t - mt) ** 2; }
+  return -60 / (sxy / sxx);
+};
+const seededNoise = (frames: number, amplitude: number) => { let s = 1; const x = new Float32Array(frames); for (let i = 0; i < frames; i++) { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; x[i] = amplitude * (s / 2 ** 31 - 1); } return x; };
+```
+
+- **F6 and F31, test.** The first echo test [441–448] becomes the one below.
+  - The repeats are measured after the send's 10 ms opening. With the plan's window, the ramp alone gave −11.37 dB, which used 0.91 dB of the 1 dB tolerance.
+  - At 120 BPM, 3/4 of a beat is the same 18000 frames as no tempo, so the test runs on a 100 BPM grid (21600 frames) and without a grid.
+  - After the send closes, the grid is taken away: the time stays.
+  - Simulated, both cases: rep(1) −10.46, steps −6.03 and −6.03, rep(3) −22.51. Between 6 and 6.5 s: −102.4 dB and −113.5 dB. `ringing` true at the close and false at the end.
+
+```ts
+test('echo repeats a burst every three quarters of a beat of the tempo at its opening, each repeat about half the last, and rings out after release', () => {
+  for (const [grid, gap] of [[{ periodFrames: 28800, anchorFrame: 0, confident: true }, 21600], [null, 18000]] as const) { // 3/4 of a 100 BPM beat; 0.375 s without a tempo
+    const e = new Echo(SR); e.setGrid(grid); const l = new Float32Array(7 * SR); l.set(sine(1000, 0.5, 2400)); const r = l.slice();
+    e.setSend(true); run(e, l, r, 0, 2400); e.setSend(false); expect(e.ringing).toBe(true);
+    e.setGrid(null); // the time was taken when the send opened; it stays while the tail rings
+    run(e, l, r, 2400, 7 * SR);
+    const rep = (k: number) => toneDb(l.subarray(k * gap + 480, k * gap + 2400), 1000, SR); // from the end of the send's 10 ms opening
+    expect(Math.abs(rep(1) - -10.46)).toBeLessThan(1); // 0.5 x wet 0.6
+    expect(Math.abs(rep(2) - (rep(1) - 6.02))).toBeLessThan(2); expect(Math.abs(rep(3) - (rep(2) - 6.02))).toBeLessThan(2); expect(rep(3)).toBeGreaterThan(-40);
+    expect(rmsDb(win(l, 6, 6.5))).toBeLessThan(-80); expect(e.ringing).toBe(false);
+  }
+});
+```
+
+- **F5, test.** The reverb test [454–460] becomes the one below. The impulse moves past the send's opening: at frame 0 it meets a ramp that starts at (or near) 0.
+  - Simulated with a reference Freeverb tuned by the textbook formula, impulse at frame 480: RT60 1.78 s (target 2.0) and 2.22 s (target 2.5), both within 20 %.
+  - With the impulse at frame 0, the same reverb measures 6.31 s and 5.50 s: almost nothing enters, and the measurement runs into `rmsDb`'s −200 dB floor.
+
+```ts
+test('reverb tails decay smoothly to the length the tempo gives', () => {
+  for (const [grid, rt60] of [[g120, 2.0], [null, 2.5]] as const) {
+    const v = new Reverb(SR); v.setGrid(grid); const l = new Float32Array(4 * SR); l[480] = 0.5; const r = l.slice(); // the impulse arrives once the send's 10 ms opening is over
+    v.setSend(true); run(v, l, r, 0, 960); v.setSend(false); run(v, l, r, 960, 4 * SR);
+    expect(Math.abs(measuredRt60(l) - rt60) / rt60).toBeLessThan(0.2); // least-squares slope of 50 ms RMS windows from 0.1 s while within 60 dB of the first
+  }
+});
+```
+
+- **F30, test.** The high-pass sweep test [470] is written out.
+  - Simulated with the F7 blend: 100 Hz is −12.11 dB at 0.95 s and −57.02 dB at 1.95 s. It is back within 0.00 dB at 2.6–2.7 s. The 5 kHz reference moves 0.01 dB, and `active` is false.
+  - The LP test as written gives −9.48 dB, then a further −38.47 dB, 0.00 dB back, and 0.03 dB at 200 Hz.
+
+```ts
+test('a held high-pass sweep thins steadily, and released it comes back', () => {
+  const s = new Sweep(SR, 'hp'); const lo = sine(100, 0.25, 3 * SR), hi = sine(5000, 0.25, 3 * SR); const l = lo.map((x, i) => x + hi[i]!), r = l.slice(); const dry = l.slice();
+  s.setHeld(true); run(s, l, r, 0, 2 * SR); s.setHeld(false); run(s, l, r, 2 * SR, 3 * SR);
+  const at1 = toneDb(win(l, 0.9, 1.0), 100, SR), at2 = toneDb(win(l, 1.9, 2.0), 100, SR), dryLo = toneDb(win(dry, 0.9, 1.0), 100, SR);
+  expect(at1).toBeLessThan(dryLo - 9); expect(at2).toBeLessThan(dryLo - 40);
+  expect(Math.abs(toneDb(win(l, 2.6, 2.7), 100, SR) - dryLo)).toBeLessThan(0.5);
+  expect(Math.abs(toneDb(win(l, 0.9, 1.0), 5000, SR) - toneDb(win(dry, 0.9, 1.0), 5000, SR))).toBeLessThan(0.5);
+  expect(s.active).toBe(false);
+});
+```
+
+  Line 497 now reads: the high-pass test is written out above, with five expectations, as the low-pass test has.
+- **Unchanged and checked.** The echo mid-tail test gives −16.49 > −18.48. The bass kill gives −40.41 dB at 50 Hz held, 0.00 at 1 kHz, and 0.00 and 0.00 after release. At rest the output is exact.
+- **Commit [500].** `git add src/dsp/fx src/shared/actions.ts tests/unit/dsp/fx.test.ts && git commit -m "Add echo, reverb, filter sweeps, a bass kill and the hold latch"`
+
+---
+
+#### Task 7: Actions, settings and the Enter layer
+
+- **F26.** The 13 action ids and their labels were added in Task 6, so Interfaces' first bullet [511] is already done; do not add them again. `PressTracker`'s rules and `buildKeyTable`'s argument become `Pick<Settings, 'musicKeys' | 'musicEnterKeys' | 'macroKeys'>`. `KeyService` already passes the full settings, so it does not change.
+- **F29, Files.** Add "Modify: `src/renderer/hud/hud.css`". The guide's styles live there, and the cell's second, smaller, muted line needs a rule.
+- **F23, Test.** Add `tests/unit/main/hudMenu.test.ts`.
+- **F20 and F21, `tests/unit/keys/pressTracker.test.ts`.** Replace the whole file with the one below.
+  - The file's helper is `ev(key, down, timeMs, mods)`, so the plan's calls are rewritten in that order. Strike line 553's "`ev(key, down, mods, timeMs)` is the press tracker test file's helper; add it if it has none".
+  - Three existing tests are rewritten for the layer: a key under Enter now acts (`kp:/` tests silence); a key carrying the Enter bit uses the layer; and `releaseAll` also lifts `echo`.
+  - The three literals that build rules gain `musicEnterKeys`.
+
+```ts
+import { expect, test } from 'vitest';
+import { MOD_ALT, MOD_CTRL, MOD_ENTER, MOD_SHIFT, MOD_WIN, type KeyEvent, type KeyId } from '../../../src/keys/keyIds';
+import { PressTracker } from '../../../src/keys/pressTracker';
+import { DEFAULT_SETTINGS } from '../../../src/shared/settings';
+const ev = (key: KeyId, down: boolean, timeMs = 0, mods = 0): KeyEvent => ({ key, down, mods, timeMs });
+const make = (macroKeys = false) => new PressTracker({ musicKeys: DEFAULT_SETTINGS.musicKeys, musicEnterKeys: DEFAULT_SETTINGS.musicEnterKeys, macroKeys });
+test('press and release map to down and up', () => { const t = make(); expect(t.handle(ev('kp:8', true))).toEqual([{ id: 'high_down', phase: 'down' }]); expect(t.handle(ev('kp:8', false))).toEqual([{ id: 'high_down', phase: 'up' }]); });
+test('repeats and unassigned keys emit nothing', () => { const t = make(); t.handle(ev('kp:8', true)); expect(t.handle(ev('kp:8', true))).toEqual([]); expect(t.handle(ev('kp:/', true))).toEqual([]); expect(t.handle(ev('kp:/', false))).toEqual([]); });
+test('a release pairs with its press after settings change', () => { const t = make(); t.handle(ev('kp:8', true)); t.update({ musicKeys: { ...DEFAULT_SETTINGS.musicKeys, '8': 'clutch' }, musicEnterKeys: DEFAULT_SETTINGS.musicEnterKeys, macroKeys: false }); expect(t.handle(ev('kp:8', false))).toEqual([{ id: 'high_down', phase: 'up' }]); expect(t.handle(ev('kp:8', true))).toEqual([{ id: 'clutch', phase: 'down' }]); });
+test('Enter acts on a quick release', () => { const t = make(); expect(t.handle(ev('kp:enter', true, 1000))).toEqual([]); expect(t.handle(ev('kp:enter', false, 1200))).toEqual([{ id: 'filter_toggle', phase: 'down' }, { id: 'filter_toggle', phase: 'up' }]); });
+test('Enter held too long does nothing', () => { const t = make(); t.handle(ev('kp:enter', true, 1000)); expect(t.handle(ev('kp:enter', false, 1600))).toEqual([]); });
+test('a key pressed under Enter cancels the tap; a layer key with no assignment does nothing itself', () => { const t = make(); t.handle(ev('kp:enter', true, 1000)); expect(t.handle(ev('kp:/', true, 1050))).toEqual([]); expect(t.handle(ev('kp:/', false, 1100))).toEqual([]); expect(t.handle(ev('kp:enter', false, 1150))).toEqual([]); });
+test('Ctrl is an alias only with macro keys on', () => { expect(make().handle(ev('kp:8', true, 0, MOD_CTRL))).toEqual([]); expect(make(true).handle(ev('kp:8', true, 0, MOD_CTRL))).toEqual([{ id: 'high_down', phase: 'down' }]); });
+test('Alt with a keypad key does nothing', () => { expect(make(true).handle(ev('kp:8', true, 0, MOD_ALT))).toEqual([]); });
+test('releaseAll lifts everything that is down', () => { const t = make(); t.handle(ev('kp:8', true)); t.handle(ev('kp:2', true)); expect(t.releaseAll()).toEqual([{ id: 'high_down', phase: 'up' }, { id: 'low_down', phase: 'up' }]); expect(t.releaseAll()).toEqual([]); expect(t.handle(ev('kp:8', false))).toEqual([]); });
+
+test('Shift, Win and Ctrl together with another modifier do nothing, and the release stays silent', () => {
+  for (const mods of [MOD_SHIFT, MOD_WIN, MOD_CTRL | MOD_ALT, MOD_CTRL | MOD_SHIFT]) {
+    const t = make(true);
+    expect(t.handle(ev('kp:8', true, 0, mods))).toEqual([]);
+    expect(t.handle(ev('kp:8', true, 0, 0))).toEqual([]);
+    expect(t.handle(ev('kp:8', false))).toEqual([]);
+  }
+});
+test('a release is paired by key, whatever modifiers are held at release', () => {
+  const t = make(true);
+  t.handle(ev('kp:8', true, 0, MOD_CTRL));
+  expect(t.handle(ev('kp:8', false, 0, MOD_ALT))).toEqual([{ id: 'high_down', phase: 'up' }]);
+});
+test('a key carrying the Enter bit belongs to the Enter layer even if Enter is not down here', () => {
+  const t = make();
+  expect(t.handle(ev('kp:8', true, 0, MOD_ENTER))).toEqual([{ id: 'echo', phase: 'down' }]);
+  expect(t.handle(ev('kp:8', false))).toEqual([{ id: 'echo', phase: 'up' }]);
+  expect(t.handle(ev('kp:/', true, 10, MOD_ENTER))).toEqual([]);
+  expect(t.handle(ev('kp:/', false, 20))).toEqual([]);
+});
+test('the Enter bit cancels a tracked Enter tap', () => {
+  const t = make();
+  t.handle(ev('kp:enter', true, 1000));
+  t.handle(ev('kp:8', true, 1010, MOD_ENTER));
+  expect(t.handle(ev('kp:enter', false, 1100))).toEqual([]);
+});
+test('Enter with Ctrl and macro keys behaves as Enter alone', () => {
+  const t = make(true);
+  t.handle(ev('kp:enter', true, 1000, MOD_CTRL));
+  expect(t.handle(ev('kp:enter', false, 1100, MOD_CTRL))).toEqual([{ id: 'filter_toggle', phase: 'down' }, { id: 'filter_toggle', phase: 'up' }]);
+});
+test('an unassigned Enter emits nothing', () => {
+  const t = new PressTracker({ musicKeys: { ...DEFAULT_SETTINGS.musicKeys, enter: 'none' }, musicEnterKeys: DEFAULT_SETTINGS.musicEnterKeys, macroKeys: false });
+  t.handle(ev('kp:enter', true, 1000));
+  expect(t.handle(ev('kp:enter', false, 1100))).toEqual([]);
+});
+test('Enter tap boundary is exclusive at 500 ms', () => {
+  const t = make();
+  t.handle(ev('kp:enter', true, 0));
+  expect(t.handle(ev('kp:enter', false, 500))).toEqual([]);
+  t.handle(ev('kp:enter', true, 0));
+  expect(t.handle(ev('kp:enter', false, 499))).toHaveLength(2);
+});
+test('releases of keys never seen down emit nothing', () => {
+  const t = make();
+  expect(t.handle(ev('kp:8', false))).toEqual([]);
+  expect(t.handle(ev('kp:enter', false, 100))).toEqual([]);
+});
+test('releaseAll forgets Enter and returns ups in press order', () => {
+  const t = make();
+  t.handle(ev('kp:2', true));
+  t.handle(ev('kp:enter', true, 0));
+  t.handle(ev('kp:8', true));
+  expect(t.releaseAll()).toEqual([{ id: 'low_down', phase: 'up' }, { id: 'echo', phase: 'up' }]);
+  expect(t.handle(ev('kp:enter', false, 10))).toEqual([]);
+  expect(t.handle(ev('kp:2', true))).toEqual([{ id: 'low_down', phase: 'down' }]);
+});
+
+// The Enter layer (Task 7). The file's helper is ev(key, down, timeMs, mods).
+test('the Enter layer sends its own actions, and Enter alone still toggles the filter', () => {
+  const t = new PressTracker(DEFAULT_SETTINGS);
+  expect(t.handle(ev('kp:enter', true, 0))).toEqual([]); expect(t.handle(ev('kp:4', true, 50))).toEqual([{ id: 'loop_toggle', phase: 'down' }]);
+  expect(t.handle(ev('kp:4', false, 90))).toEqual([{ id: 'loop_toggle', phase: 'up' }]); expect(t.handle(ev('kp:enter', false, 120))).toEqual([]);
+  expect(t.handle(ev('kp:enter', true, 1000))).toEqual([]); expect(t.handle(ev('kp:enter', false, 1200))).toEqual([{ id: 'filter_toggle', phase: 'down' }, { id: 'filter_toggle', phase: 'up' }]);
+});
+test('a held layer effect ends on its own release even when Enter came up first', () => { // Review Focus 2
+  const t = new PressTracker(DEFAULT_SETTINGS);
+  t.handle(ev('kp:enter', true, 0)); expect(t.handle(ev('kp:8', true, 10))).toEqual([{ id: 'echo', phase: 'down' }]);
+  expect(t.handle(ev('kp:enter', false, 300))).toEqual([]); expect(t.handle(ev('kp:8', false, 900))).toEqual([{ id: 'echo', phase: 'up' }]);
+});
+test('keys the hook reports with the Enter modifier use the layer', () => {
+  const t = new PressTracker(DEFAULT_SETTINGS); expect(t.handle(ev('kp:0', true, 0, MOD_ENTER))).toEqual([{ id: 'reverb', phase: 'down' }]);
+  expect(t.handle(ev('kp:0', false, 400, MOD_ENTER))).toEqual([{ id: 'reverb', phase: 'up' }]); expect(t.handle(ev('kp:*', true, 500, MOD_ENTER))).toEqual([]);
+});
+```
+
+- **F22, `tests/unit/keys/table.test.ts`.** Replace the whole file with the one below. The three existing tests pass `musicEnterKeys`, and their counts (14, 28) and order stand, because Enter is already assigned. The plan's new test follows them.
+
+```ts
+import { expect, test } from 'vitest';
+import { MOD_CTRL } from '../../../src/keys/keyIds'; import { buildKeyTable } from '../../../src/keys/table'; import { DEFAULT_SETTINGS } from '../../../src/shared/settings';
+test('one entry per assigned key', () => { const t = buildKeyTable({ musicKeys: DEFAULT_SETTINGS.musicKeys, musicEnterKeys: DEFAULT_SETTINGS.musicEnterKeys, macroKeys: false }); expect(t).toHaveLength(14); expect(t).toContainEqual({ key: 'kp:enter', mods: 0, numLockOff: true }); expect(t.some((e) => e.key === 'kp:/' || e.key === 'kp:*')).toBe(false); });
+test('macro keys add Ctrl entries that ignore Num Lock', () => { const t = buildKeyTable({ musicKeys: DEFAULT_SETTINGS.musicKeys, musicEnterKeys: DEFAULT_SETTINGS.musicEnterKeys, macroKeys: true }); expect(t).toHaveLength(28); expect(t).toContainEqual({ key: 'kp:8', mods: MOD_CTRL, numLockOff: false }); });
+test('plain entries come first, in keypad order, then the Ctrl entries', () => {
+  const t = buildKeyTable({ musicKeys: DEFAULT_SETTINGS.musicKeys, musicEnterKeys: DEFAULT_SETTINGS.musicEnterKeys, macroKeys: true });
+  expect(t.slice(0, 14).every((e) => e.mods === 0)).toBe(true);
+  expect(t.slice(14).every((e) => e.mods === MOD_CTRL)).toBe(true);
+  expect(t[0]?.key).toBe('kp:0');
+  expect(t[13]?.key).toBe('kp:enter');
+  expect(t[14]?.key).toBe('kp:0');
+});
+test('Enter is captured whenever the layer has an assignment', () => {
+  const s = { ...DEFAULT_SETTINGS, musicKeys: { ...DEFAULT_SETTINGS.musicKeys, enter: 'none' as const } };
+  expect(buildKeyTable(s)).toContainEqual({ key: 'kp:enter', mods: 0, numLockOff: true });
+  const none = { ...s, musicEnterKeys: Object.fromEntries(Object.keys(s.musicEnterKeys).map((k) => [k, 'none'])) as typeof s.musicEnterKeys };
+  expect(buildKeyTable(none).some((e) => e.key === 'kp:enter')).toBe(false);
+});
+```
+
+- **F23, `tests/unit/main/hudMenu.test.ts`.** The test "the guide table lists every keypad key with its action label" (lines 119–127) becomes the one below. `guideKeys` returns 16 keys plus 15 layer entries `enter+<k>`; unassigned layer keys are labelled `No assignment`.
+
+```ts
+test('the guide table lists every keypad key with its action label, and the Enter layer', () => {
+  const s = sanitizeSettings({ musicKeys: { ...DEFAULT_SETTINGS.musicKeys, '/': 'music_normalize' } });
+  const keys = guideKeys(s);
+  expect(keys).toHaveLength(31);
+  expect(keys).toContainEqual({ key: '9', label: 'Highs +1.92 dB' });
+  expect(keys).toContainEqual({ key: 'enter', label: 'Toggle music filter' });
+  expect(keys).toContainEqual({ key: '*', label: 'No assignment' });
+  expect(keys).toContainEqual({ key: '/', label: 'Normalize EQ and gain' });
+  expect(keys).toContainEqual({ key: 'enter+4', label: 'Loop on / off' });
+  expect(keys).toContainEqual({ key: 'enter+.', label: 'Brake / bring back' });
+  expect(keys).toContainEqual({ key: 'enter+/', label: 'No assignment' });
+  expect(keys.some((k) => k.key === 'enter+enter')).toBe(false);
+});
+```
+
+- **F10, the guide app test.** This replaces line 553's sentence starting "The app test: the guide shows `HOLD ENTER`…".
+  - The ids follow the Interfaces: `guide-layer-<k>`, and the legend `Second line: with keypad Enter held`. `HOLD ENTER` is dropped.
+  - Append the test to `tests/app/hud.spec.ts`. It uses the file's `GUIDE`, defined at line 23.
+
+```ts
+test('the guide shows the Enter layer on a second line of each key, with a legend, and nothing in it is cut off', async () => {
+  const h = await launchApp(); const guide = await h.windowByPath('/guide/');
+  try {
+    await expect(guide.getByTestId('guide-layer-4')).toHaveText('Loop on / off');
+    await expect(guide.getByTestId('guide-layer-8')).toHaveText('Echo');
+    await expect(guide.getByTestId('guide-layer-.')).toHaveText('Brake / bring back');
+    await expect(guide.getByTestId('guide-layer-*')).toHaveText('');
+    await expect(guide.getByTestId('guide-key-9')).toContainText('Highs +1.92 dB');
+    await expect(guide.getByText('Second line: with keypad Enter held')).toBeVisible();
+    expect(await h.main<number[]>(`${GUIDE}.getSize()`)).toEqual([366, 360]);
+    // Every cell, and everything in it, shows whole: nothing overflows its box.
+    const cutOff = await guide.evaluate(() => [...document.querySelectorAll('[data-testid^="guide-key-"], [data-testid^="guide-key-"] *')]
+      .filter((el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)
+      .map((el) => el.getAttribute('data-testid') ?? el.className));
+    expect(cutOff).toEqual([]);
+    await guide.screenshot({ path: 'test-results/guide-layer.png' });
+  } finally { await h.close(); }
+});
+```
+
+---
+
+#### Task 8: The engine plays it
+
+- **F27, Interfaces.** Add how `tape` reaches the core:
+  - `startEngine`'s options gain `tape?: { loopEnd: LoopEnd; holdLatch: boolean }`.
+  - The host passes `tape` in each new worklet node's `processorOptions`, beside `feel` and `music`. It keeps the latest value from `{ cmd: 'tape' }` for a rebuilt node, and forwards each `{ cmd: 'tape' }` to the core as `{ t: 'tape', … }`.
+  - The worklet reads `processorOptions.tape`. `EngineCore` takes it as an option, `EngineCore({ sampleRate, feel, music?, tape? })`, with defaults `rejoin` and `false`.
+- **F13, Interfaces [571].** Replace "and keeps it for a rebuilt worklet node" with: "A rebuilt worklet node is sent `{ t: 'grid', grid: null }`, because its core counts frames from 0 again and the last grid's anchor belongs to the old clock. The worker treats a hop number lower than the last one as a gap and clears its tracker; the restarted core's hops trigger that."
+- **F28, Interfaces [569–570].** Add: "The core checks the new messages as it checks `input` and `probe`, and ignores:
+  - a `grid` message whose `grid` is neither `null` nor an object with a finite `periodFrames` between 70 and 180 BPM at its sample rate, a finite `anchorFrame` and a boolean `confident`;
+  - a `tape` message whose `loopEnd` is not `rejoin` or `continue`, or whose `holdLatch` is not a boolean;
+  - an `onsets` message whose `ring` fails `isRing`."
+- **F33, Interfaces [570].** Add: "The core makes the onset detector's `emit` callback once, in its constructor, and passes that same function to every `OnsetDetector.process` call. No closure is made per call."
+- **F14 [615].** Read "60 × 48000 / 23225.8 is 124.00003" (23225.8 × 124 = 2,879,999.2), so 124 to one decimal.
+- **F15 [615].** `signalFeeder(gen)` writes `gen(i)` for each absolute input frame `i`; see the helpers below.
+- **`tests/unit/engine/core.test.ts`, imports.**
+  - Make the measure import `import { rmsDb, sine, toneDb } from '../../support/measure';`.
+  - Make the actions import `import { DEFAULT_FEEL, type MusicActionId } from '../../../src/shared/actions';`.
+  - Add `import { Svf } from '../../../src/dsp/svf';`.
+- **Helpers.** Append these after the file's `states` (line 19). `run`, `feeder` and `states` are the file's own.
+
+```ts
+const g120 = { periodFrames: 24000, anchorFrame: 0, confident: true };
+/** Like `feeder`, for any signal: `gen(i)` is the sample at absolute input frame `i`, the same on both channels. */
+const signalFeeder = (gen: (i: number) => number) => { const ring = createRing(SR); const w = new RingWriter(ring); let n = 0; return { ring, feed: (k: number) => { const x = new Float32Array(k); for (let i = 0; i < k; i++) x[i] = gen(n + i); n += k; w.write(x, x, k); } }; };
+/** 1 kHz at 0.25 for the first half of each 24000-frame beat, plus 8 kHz at 0.05 throughout. */
+const beatGatedTone = (i: number) => (i % 24000 < 12000 ? 0.25 * Math.sin((2 * Math.PI * 1000 * i) / SR) : 0) + 0.05 * Math.sin((2 * Math.PI * 8000 * i) / SR);
+/** A 1 kHz burst at 0.5 for `frames` frames from frame `from`, silence otherwise. */
+const burstAt = (i: number, from: number, frames: number) => (i >= from && i < from + frames ? 0.5 * Math.sin((2 * Math.PI * 1000 * (i - from)) / SR) : 0);
+/** Peak in dBFS after a 4th-order Butterworth high-pass at 8 kHz, from 0.1 s on: a click shows there, a 437.3 Hz tone does not. */
+const clickDb = (x: Float32Array) => {
+  const a = new Svf(), b = new Svf(); a.setHighpass(8000, 0.5412, SR); b.setHighpass(8000, 1.3066, SR);
+  let peak = 0; for (let i = 0; i < x.length; i++) { const y = b.process(a.process(x[i]!)); if (i >= 0.1 * SR) peak = Math.max(peak, Math.abs(y)); }
+  return peak <= 1e-10 ? -200 : 20 * Math.log10(peak);
+};
+```
+
+- **F11, test.** The plan's first core test [581–590] becomes the one below.
+  - The EQ is now changed after the loop exists, so the test fails if the tape sits after the EQ.
+  - Simulated (deck, the repository's shelf, limiter delay): the two cycles are identical, and 8 kHz goes from −26.02 dB to −20.26 dB, a rise of 5.76 dB.
+  - The shelf gives +5.8 dB at its 8 kHz corner. The scan's "+5.16 dB" came from taking the peak of an 8 kHz tone sampled 6 times a cycle; it was not a gain.
+
+```ts
+test('the core loops what came in, before the EQ, and reports it', () => {
+  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const f = signalFeeder(beatGatedTone);
+  core.handle({ t: 'input', ring: f.ring, inputRate: SR }); core.handle({ t: 'grid', grid: g120 });
+  run(core, 10, f.feed); core.handle({ t: 'action', ev: { id: 'loop_toggle', phase: 'down' } }); core.handle({ t: 'action', ev: { id: 'loop_toggle', phase: 'up' } });
+  const before = run(core, 4, f.feed); // two cycles of 96000 frames, the first beginning with the switch into the loop
+  expect(states(before.msgs).at(-1)!.tape).toMatchObject({ mode: 'loop', loopBeats: 4 });
+  for (let i = 0; i < 6; i++) { core.handle({ t: 'action', ev: { id: 'high_up', phase: 'down' } }); core.handle({ t: 'action', ev: { id: 'high_up', phase: 'up' } }); }
+  const after = run(core, 6, f.feed); // three more cycles; the EQ moves early in the first
+  let worst = 0; for (let i = 96000; i < 192000; i++) worst = Math.max(worst, Math.abs(after.out[i]! - after.out[i + 96000]!));
+  expect(worst).toBeLessThan(1e-5); // still a loop of 4 beats of 24000 frames
+  const hi = (x: Float32Array) => toneDb(x.subarray(96000, 192000), 8000, SR);
+  expect(hi(after.out) - hi(before.out)).toBeGreaterThan(4); // the high shelf (+11.52 dB, +5.8 dB at its 8 kHz corner) acts on the loop: the tape is before the EQ
+});
+```
+
+- **F12, test.** The echo core test [591–599] becomes the one below.
+  - The input reaches the core about 80 ms late (the elastic reader's fill, `src/dsp/elastic.ts:3`). With the plan's 0.2 s hold, only 960 of the burst's 2400 frames enter the echo at 80 ms, and none at 160 ms.
+  - Simulated with this test's 0.4 s hold: the window reads −23.5, −21.2 and −21.2 dB for delays of 0, 80 and 160 ms.
+
+```ts
+test('echo held and released through the core rings out', () => {
+  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const f = signalFeeder((i) => burstAt(i, 5 * SR, 2400)); // a 50 ms burst written at 5 s; the core plays it about 80 ms later
+  core.handle({ t: 'input', ring: f.ring, inputRate: SR }); core.handle({ t: 'grid', grid: g120 });
+  run(core, 4.9, f.feed); core.handle({ t: 'action', ev: { id: 'echo', phase: 'down' } });
+  const held = run(core, 0.4, f.feed); expect(states(held.msgs).at(-1)!.fx.echo).toBe(true);
+  core.handle({ t: 'action', ev: { id: 'echo', phase: 'up' } }); const after = run(core, 1, f.feed);
+  expect(states(after.msgs).at(-1)!.fx.echo).toBe(false);
+  expect(rmsDb(after.out.subarray(0.1 * SR, 0.4 * SR))).toBeGreaterThan(-40); // the burst's first repeat, 3/4 beat after it, while the input is silent
+});
+```
+
+- **The plan's "releaseAll" and "tempo" core tests [600–611]** stay as written.
+- **F28, new test.** Messages that must be ignored. A bad grid accepted would turn the tempo or the loop into NaN.
+
+```ts
+test('malformed grid, tape and onset messages are ignored', () => {
+  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const f = feeder(1000);
+  core.handle({ t: 'input', ring: f.ring, inputRate: SR }); core.handle({ t: 'grid', grid: g120 });
+  const before = run(core, 3, f.feed).out;
+  const bad = [{ t: 'grid' }, { t: 'grid', grid: 'x' }, { t: 'grid', grid: { periodFrames: Number.NaN, anchorFrame: 0, confident: true } },
+    { t: 'grid', grid: { periodFrames: 1e9, anchorFrame: 0, confident: true } }, { t: 'grid', grid: { periodFrames: 24000, anchorFrame: Infinity, confident: true } },
+    { t: 'grid', grid: { periodFrames: 24000, anchorFrame: 0, confident: 'yes' } }, { t: 'tape', loopEnd: 'sometimes', holdLatch: true },
+    { t: 'tape', loopEnd: 'rejoin', holdLatch: 'yes' }, { t: 'onsets', ring: {} }, { t: 'onsets' }];
+  for (const m of bad) expect(() => core.handle(m as never)).not.toThrow();
+  core.handle({ t: 'action', ev: { id: 'loop_toggle', phase: 'down' } }); core.handle({ t: 'action', ev: { id: 'loop_toggle', phase: 'up' } });
+  const { out, msgs } = run(core, 3, f.feed);
+  expect(out.every(Number.isFinite)).toBe(true);
+  expect(states(msgs).at(-1)!.tempo).toBe(120); expect(states(msgs).at(-1)!.tape).toMatchObject({ mode: 'loop', loopBeats: 4 });
+  const lvl = (x: Float32Array) => toneDb(x.subarray(SR), 1000, SR); expect(Math.abs(lvl(out) - lvl(before))).toBeLessThan(0.5); // a 4-beat loop of the same tone
+});
+```
+
+- **F36, new test.** This pins Review Focus 5 as amended plan-wide.
+  - **Change from the ruling.** The ruling's measure, "every step under 1.3× the tone's largest step", cannot be used. Simulated: the echo's repeats add to the looped tone, and the largest step reaches 2.53× the tone's without any click.
+  - The test therefore uses Task 6's click measure: peak after a 4th-order 8 kHz high-pass under −60 dBFS. Simulated: −92.7 dB; the 437.3 Hz tail in the muted window −18.6 dB; peak level 0.632, under the limiter's 0.8913.
+
+```ts
+test('effects and mute over a running loop never click, and a tail rings on through a mute', () => { // Review Focus 5, ruling R5.2
+  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const f = feeder(437.3); // 0.25
+  core.handle({ t: 'input', ring: f.ring, inputRate: SR }); core.handle({ t: 'grid', grid: g120 });
+  const tap = (id: MusicActionId) => { core.handle({ t: 'action', ev: { id, phase: 'down' } }); core.handle({ t: 'action', ev: { id, phase: 'up' } }); };
+  const parts: Float32Array[] = []; const play = (seconds: number) => { const o = run(core, seconds, f.feed); parts.push(o.out); return o; };
+  run(core, 2, f.feed); play(1); tap('loop_toggle'); // at 3 s: a 4-beat loop of the tone
+  for (const id of ['echo', 'reverb', 'sweep_lp', 'sweep_hp', 'bass_kill'] as const) {
+    core.handle({ t: 'action', ev: { id, phase: 'down' } }); play(0.3); core.handle({ t: 'action', ev: { id, phase: 'up' } }); play(0.7);
+  }
+  tap('music_mute'); play(0.5); tap('music_mute'); play(0.5);
+  core.handle({ t: 'action', ev: { id: 'echo', phase: 'down' } }); play(0.3); core.handle({ t: 'action', ev: { id: 'echo', phase: 'up' } }); play(0.1);
+  tap('music_mute'); const muted = play(0.4); tap('music_mute'); const end = play(0.5);
+  expect(states(end.msgs).at(-1)!.tape.mode).toBe('loop');
+  const all = new Float32Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0; for (const p of parts) { all.set(p, o); o += p.length; }
+  expect(clickDb(all)).toBeLessThan(-60);
+  expect(toneDb(muted.out.subarray(0.05 * SR, 0.35 * SR), 437.3, SR)).toBeGreaterThan(-30); // the dry tone is muted; the echo's tail rings on (R5.2)
+});
+```
+
+- **`tests/app/engine.spec.ts`, import.** Add `import { rhythmWav } from '../support/rhythm';`. The file already imports `mkdtempSync`, `tmpdir` and `join`.
+- **F32, test.** The rhythm test [619–624] becomes the one below.
+  - The poll checks the condition itself, so a tempo that drops back to null between two reads cannot fail it.
+  - The limit allows up to 10 s for the engine and input to come up, as the other tests here do, plus the 12 s of music within which Task 5 pins confidence. 30 s leaves 8 s spare inside the 60 s test limit.
+
+```ts
+test('a 120 BPM rhythm is followed: the engine reports 120 BPM', async () => {
+  const rhythm = join(mkdtempSync(join(tmpdir(), 'minidj-')), 'rhythm.wav'); rhythmWav(rhythm, 120, 8);
+  const h = await launchApp({ fakeCapture: rhythm });
+  try {
+    await expect.poll(async () => { const t = (await h.engineState())?.tempo ?? null; return t !== null && Math.abs(t - 120) < 1; }, { timeout: 30000 }).toBe(true);
+  } finally { await h.close(); }
+});
+```
+
+- **F30, test.** The "loop on and off" test [625–627] is written out below.
+  - It uses the rhythm WAV. The probe hears the rhythm while looping: simulated, its 1 s RMS is −24 to −16 dBFS at any offset, varying ±0.1 dB.
+  - Each wait keeps at least 2 s spare. The loop's mode is set at the press. The 4-beat cycle is 2 s, with or without a confident 120, plus at most half a beat waiting for its end beat, so the exit lands within about 2.25 s of a 5 s limit.
+
+```ts
+test('loop on and off through the engine', async () => {
+  const rhythm = join(mkdtempSync(join(tmpdir(), 'minidj-')), 'rhythm.wav'); rhythmWav(rhythm, 120, 8);
+  const h = await launchApp({ fakeCapture: rhythm });
+  try {
+    await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 10000 }).toBe('ok');
+    const live = await h.probe([60], 1); expect(live.rmsDb[0]).toBeGreaterThan(-40);
+    await h.dispatch({ id: 'loop_toggle', phase: 'down' }); await h.dispatch({ id: 'loop_toggle', phase: 'up' });
+    await expect.poll(async () => (await h.engineState())?.tape.mode, { timeout: 5000 }).toBe('loop');
+    const looped = await h.probe([60], 1); // the loop replays the rhythm
+    expect((await h.engineState())!.tape.mode).toBe('loop');
+    expect(Math.abs(looped.rmsDb[0] - live.rmsDb[0])).toBeLessThan(6);
+    await h.dispatch({ id: 'loop_toggle', phase: 'down' }); await h.dispatch({ id: 'loop_toggle', phase: 'up' });
+    await expect.poll(async () => (await h.engineState())?.tape.mode, { timeout: 5000 }).toBe('live');
+  } finally { await h.close(); }
+});
+```
+
+---
+
+#### Task 9: The HUD and the menus
+
+- **F24, Interfaces [642].** The new menu items go after `Opacity`: a separator, then the submenu `When a loop ends`, then the checkbox `Hold effects stay on after a double press`. The routing items (when present) and `Show keybinds` follow.
+  - Each radio item sends its own value with `setLoopEnd`, and the checkbox sends the opposite of the current `holdLatch`.
+- **F24, `tests/unit/main/hudMenu.test.ts`.** Four existing label lists gain the two labels. Replace them as follows.
+  - Lines 27–30 ("the menu has the items in order…"):
+
+```ts
+  expect(items.filter((i) => i.type !== 'separator').map((i) => i.label)).toEqual([
+    'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
+    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+  ]);
+```
+
+  - Lines 62–65 ("the routing items…"):
+
+```ts
+  expect(labels(win)).toEqual([
+    'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
+    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+  ]);
+```
+
+  - Lines 81–84 ("a missing cable offers…"):
+
+```ts
+  expect(labels(noCable)).toEqual([
+    'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
+    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Set up the audio cable…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+  ]);
+```
+
+  - Lines 104–111 ("without Setup's yes…"):
+
+```ts
+  expect(labels(win)).toEqual([
+    'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
+    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Set up the audio cable…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+  ]);
+  expect(labels(other)).toEqual([
+    'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
+    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Send apps through MiniDJ', 'Set up the audio cable…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+  ]);
+```
+
+- **The plan's menu tests** ("the three items and their commands", [644]). Add this test, which uses the file's `menu` helper:
+
+```ts
+test('the loop-end choice and the latch sit after Opacity, reflect the settings and send their commands', () => {
+  const { items, sent, find, click } = menu(sanitizeSettings({ loopEnd: 'continue', holdLatch: true }));
+  const order = items.filter((i) => i.type !== 'separator').map((i) => i.label);
+  expect(order.indexOf('When a loop ends')).toBe(order.indexOf('Opacity') + 1);
+  expect(order.indexOf('Hold effects stay on after a double press')).toBe(order.indexOf('Opacity') + 2);
+  const loopEnd = find('When a loop ends').submenu as MenuItemConstructorOptions[];
+  expect(loopEnd.map((m) => [m.label, m.type, m.checked])).toEqual([['Rejoin Spotify', 'radio', false], ['Carry on from the loop', 'radio', true]]);
+  expect(find('Hold effects stay on after a double press')).toMatchObject({ type: 'checkbox', checked: true });
+  click(find('Rejoin Spotify', loopEnd)); click(find('Carry on from the loop', loopEnd)); click(find('Hold effects stay on after a double press'));
+  expect(sent).toEqual([{ cmd: 'setLoopEnd', end: 'rejoin' }, { cmd: 'setLoopEnd', end: 'continue' }, { cmd: 'setHoldLatch', on: false }]);
+  const plain = menu();
+  expect((plain.find('When a loop ends').submenu as MenuItemConstructorOptions[]).map((m) => m.checked)).toEqual([true, false]);
+  expect(plain.find('Hold effects stay on after a double press').checked).toBe(false);
+});
+```
+
+- **F18, Interfaces [641].**
+  - The large view's loop and effects line is one container with `data-testid="effects"`, from x 20, cut with an ellipsis at x 345.
+  - Its parts are the `<span data-testid="fx-<n>">` elements, numbered from 0.
+- **F17, Interfaces [641].** The compact line is "the status, then, when any part is shown, ` · ` and those parts".
+  - With no green or orange part it is the status alone, which the existing compact test at `hud.spec.ts:165` still requires.
+  - It is plain text inside `status-text`, with no `fx-<n>` elements in the compact view.
+- **F16, Interfaces [644].** `tempo` is checked in the large view only; the compact view has none. In the compact view, the parts are checked through the text of `status-text`.
+- **F39.** Ruling R5.9, added plan-wide, covers the compact line naming the loop and effects.
+- **The app test** [644] is written out below. Append it to `tests/app/hud.spec.ts`; it uses the file's `HUD` and `ENGINE`, defined at line 23. Playwright collapses runs of spaces when comparing text, so the two spaces between parts compare as one.
+
+```ts
+test('the tempo, the loop and the effects show on the HUD, and the longest line stays inside, in both views', async () => {
+  const h = await launchApp(); const hud = await h.windowByPath('/hud/');
+  try {
+    await expect.poll(async () => (await h.engineState()) !== null).toBe(true);
+    // Only the states sent here reach the page (as in the tests above): stop the engine's, and wait out the bus's stale notice.
+    await h.main(`${ENGINE}.webContents.ipc.removeAllListeners("engine:state")`);
+    await expect.poll(() => h.main<boolean>('__minidj.bus.engineState?.audioFlowing ?? false'), { timeout: 10000 }).toBe(false);
+    const tape = (o: object = {}) => ({ loopBeats: 4, mode: 'live', rollBeats: null, exiting: false, behindMs: 0, ...o });
+    const fx = (o: object = {}) => ({ echo: false, reverb: false, sweepLp: false, sweepHp: false, bassKill: false, ...o });
+    const show = (engine: object) => h.main(`(() => { const s = __minidj.bus.appState; s.engine = { ...s.engine, audioFlowing: true, input: { ...s.engine.input, status: "ok" }, ...${JSON.stringify(engine)} }; s.routing = { ...s.routing, problem: null }; ${HUD}.webContents.send("ui:state", s); })()`);
+    const looping = { tempo: 124, tape: tape({ mode: 'loop' }), fx: fx({ echo: true }) };
+    const behind = { tempo: null, tape: tape({ mode: 'delayed', behindMs: 3900 }), fx: fx() };
+    const everything = { tempo: 124, tape: tape({ mode: 'roll', rollBeats: 0.25, behindMs: 60000 }), fx: fx({ echo: true, reverb: true, sweepLp: true, sweepHp: true, bassKill: true }) };
+    const parts = hud.locator('[data-testid^="fx-"]');
+    // Large view: the tempo on the source row, the parts on their own line.
+    await show(looping); await expect(hud.getByTestId('tempo')).toHaveText('124 BPM'); await expect(parts).toHaveText(['LOOP 4', 'ECHO']);
+    await show(behind); await expect(hud.getByTestId('tempo')).toHaveCount(0); await expect(parts).toHaveText(['LOOP 4', '-3.9 s']);
+    await show(everything); await expect(parts).toHaveText(['ROLL 1/4', 'ECHO', 'REVERB', 'LP SWEEP', 'HP SWEEP', 'BASS KILL', '-60.0 s']);
+    const line = (await hud.getByTestId('effects').boundingBox())!; expect(line.x + line.width).toBeLessThanOrEqual(345 + 1);
+    await hud.screenshot({ path: 'test-results/hud-large-fx.png' });
+    // Compact view: the green and orange parts follow the status in its line; no tempo.
+    await h.main('__minidj.bus.command({ cmd: "toggleHudView" })'); await expect.poll(() => h.main<number[]>(`${HUD}.getSize()`)).toEqual([240, 154]);
+    await show(looping); await expect(hud.getByTestId('status-text')).toHaveText('PLAYING · LOOP 4  ECHO'); await expect(hud.getByTestId('tempo')).toHaveCount(0);
+    await show(behind); await expect(hud.getByTestId('status-text')).toHaveText('PLAYING · -3.9 s');
+    await show({ tempo: null, tape: tape(), fx: fx() }); await expect(hud.getByTestId('status-text')).toHaveText('PLAYING');
+    await show(everything); await expect(hud.getByTestId('status-text')).toContainText('PLAYING · ROLL 1/4  ECHO');
+    const box = (await hud.getByTestId('status-text').boundingBox())!; expect(box.x).toBeGreaterThanOrEqual(11); expect(box.x + box.width).toBeLessThanOrEqual(240 - 11);
+    await hud.screenshot({ path: 'test-results/hud-compact-fx.png' });
+  } finally { await h.close(); }
+});
+```
+
+---
+
+#### Task 10: The Enter layer on the Windows runner
+
+All three changes are in `tests/app/windows-e2e.spec.ts`. The key tokens already parse (`native/helper/src/cli.rs:102–125`).
+
+- **Predicates.** Add these beside `isKp9` (line 330). The scan codes come from `cli.rs` `SendKey::codes`.
+
+```ts
+/** Keypad 8 and 4 (not the arrows that share their scan codes), and keypad Enter (the extended Enter). */
+const isKp8 = (e: WitnessEvent) => e.scan === 0x48 && (e.flags & 1) === 0;
+const isKp4 = (e: WitnessEvent) => e.scan === 0x4b && (e.flags & 1) === 0;
+const isKpEnter = (e: WitnessEvent) => e.scan === 0x1c && (e.flags & 1) === 1;
+```
+
+- **Witness lifetime (line 704).** Change `startWitness(100)` to `startWitness(115)`. The witness must outlive the new steps (up to 23.5 s of polls) and the Num Lock check after them, inside the test's 120 s limit.
+- **F19, the Enter-layer steps.** Insert after `expect(whileArmed.filter(isKp9)).toEqual([]);` (line 723), before `from = witness.events.length;` of the Num Lock part.
+  - The filter check now follows the quick presses. There Enter is held for about 90 ms (30 ms per event, `native/helper/src/win/sendkeys.rs:14`), so a plain Enter tap would toggle the filter.
+
+```ts
+    // The Enter layer through the real hook: Enter held, then 8 (echo, held); then the quick Enter-4 (loop on, then off).
+    const layer = async () => { const e = (await app.engineState())!; say(`fx.echo: ${e.fx.echo}; tape.mode: ${e.tape.mode}; filterOn: ${e.music.filterOn}`); return e; };
+    const filterOn = (await layer()).music.filterOn;
+    from = witness.events.length;
+    sendKeys('kpenter:down', 'kp8:down');
+    await expect.poll(async () => (await layer()).fx.echo, { timeout: 5000 }).toBe(true);
+    sendKeys('kp8:up', 'kpenter:up');
+    await expect.poll(async () => (await layer()).fx.echo, { timeout: 5000 }).toBe(false);
+    // Enter is down for about 90 ms around a key of its layer: a tap of Enter alone would toggle the filter; this must not.
+    sendKeys('kpenter:down', 'kp4', 'kpenter:up');
+    await expect.poll(async () => (await layer()).tape.mode, { timeout: 5000 }).toBe('loop');
+    expect((await layer()).music.filterOn).toBe(filterOn);
+    sendKeys('kpenter:down', 'kp4', 'kpenter:up');
+    await expect.poll(async () => (await layer()).tape.mode, { timeout: 8000 }).toBe('live');
+    expect((await layer()).music.filterOn).toBe(filterOn);
+    // Anything that did get through has reached the witness by now.
+    await sleep(500);
+    const underEnter = witness.events.slice(from);
+    say(`the witness saw, with the Enter layer: ${keysText(underEnter)}`);
+    expect(underEnter.filter((e) => isKp8(e) || isKp4(e) || isKpEnter(e))).toEqual([]);
+```
+
+- **Step 2** stays as written: `npm run typecheck`, and `--list` shows the test.
+
+---
+
+#### Task 11: Hand-over
+
+- **`README.md`.** In addition to the plan's list:
+  - The latch covers echo, reverb, both sweeps and the bass kill; a loop roll always ends on release (R5.8).
+  - A tail that rings into a mute rings on through it and dies away (R5.2).
+  - Catch-up acts only while MiniDJ plays behind Spotify (R5.6).
+  - The compact view's status line also names the active loop and effects (R5.9).
+- **`docs/preview-checklist.md`.** Add two items:
+  - An echo or reverb tail heard through a mute rings on and dies away; say whether that feels right.
+  - The guide's second line (the Enter layer) is readable on the PC's display scaling.
+- **This plan's "Amendments made during execution"** records the pre-flight: this file and `preflight-scan.md`, with the coordinator's rulings on F1–F39.
+  - It notes two departures from the scan's proposals. F36's test uses the click measure (peak after an 8 kHz high-pass), not a 1.3× step bound. F11's shelf figure is +5.8 dB, not +5.16 dB.
