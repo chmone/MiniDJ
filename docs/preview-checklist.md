@@ -38,10 +38,10 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 - [ ] **8. The HUD stays on top.** Run a game in borderless-windowed mode (or any full-screen-sized window). The HUD stays above it, and clicking or dragging it does not take focus from the game.
   Note: ____________________
 
-- [ ] **9. The tray icon.** The MiniDJ icon is in the tray (check the hidden icons arrow). Clicking it hides the HUD, clicking again shows it. Its menu has Hide HUD / Show HUD, Keypad keys, Show keybinds and Quit MiniDJ, and each works. Show keybinds shows the key guide window, and the HUD's right-click menu can hide it again. Hiding the HUD does not stop the music.
+- [ ] **9. The tray icon.** The MiniDJ icon is in the tray (check the hidden icons arrow). Clicking it hides the HUD, clicking again shows it. Its menu has Hide HUD / Show HUD, Keypad keys, Show keybinds and Quit MiniDJ, and each works. Show keybinds shows the key guide window, and the HUD's right-click menu can hide it again. Hiding the HUD does not stop the music. Hold the mouse over the icon: its tooltip says `MiniDJ · PLAYING` while Spotify plays through MiniDJ (or the same word as the HUD at other times).
   Note: ____________________
 
-- [ ] **10. Opacity, size and position.** Right-click the HUD. Try several Opacity choices, Compact view and Large view, and the two corners. The HUD changes each time. Quit and start MiniDJ again from the Start menu: it comes back as you left it.
+- [ ] **10. Opacity, size and position.** Right-click the HUD. Try several Opacity choices, Compact view and Large view, and the two corners. The HUD changes each time. In the compact view its last line shows the music status (for example `PLAYING`), and the word fits. Quit and start MiniDJ again from the Start menu: it comes back as you left it.
   Note: ____________________
 
 - [ ] **11. Two monitors with different scaling (if you have two).** Drag the HUD from one monitor to the other (for example one at 100% and one at 150% scaling). It stays sharp, does not jump or change size oddly, and the text is not cut off. Right-click, Monitor: you can send it to either monitor.
@@ -58,7 +58,7 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 - [ ] **14. End MiniDJ from Task Manager.** Open Task Manager (Ctrl+Shift+Esc). On the Processes tab, under Apps, right-click MiniDJ and choose End task. If you see `minidj-helper.exe` listed on its own (under Background processes), leave it running: it is MiniDJ's safety program, and it is what gives Spotify its sound back. Spotify carries on through your speakers within a few seconds. Count roughly how many seconds it was silent: ______ s. (The test machine could not show anything faster than about two seconds; real-world silence should be a few seconds at most.)
   Note: ____________________
 
-- [ ] **15. Start MiniDJ again while Spotify plays.** Right after item 14, start MiniDJ from the Start menu. Spotify goes quiet for a short silence while MiniDJ takes it back, then plays through MiniDJ again. How long was the silence? ______ s
+- [ ] **15. Start MiniDJ again while Spotify plays.** Right after item 14, start MiniDJ from the Start menu. Spotify goes quiet for only a moment while MiniDJ takes it back (on the test machine, about a fifth of a second), then plays through MiniDJ again. How long was the silence? ______ s
   Note: ____________________
 
 - [ ] **16. Windows' microphone switch.** While MiniDJ runs and Spotify plays through it, open Windows settings, Privacy & security, Microphone, and switch off **Let desktop apps access your microphone**. On the test machine MiniDJ noticed within about a second, the HUD showed `MIC BLOCKED`, and the music played through the speakers again within a few seconds. Watch and write down what the HUD says and how long Spotify was silent, as a real PC may differ. Right-click the HUD: if it says `MIC BLOCKED`, "Allow microphone access…" opens that same page. Switch the setting back on: on the test machine MiniDJ took the music back within a few seconds. Check that it does so here too, and that the HUD then says `PLAYING`.
@@ -71,7 +71,8 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 - [ ] **18. The "Restore normal sound" shortcut.** With MiniDJ running and Spotify playing through it, open the Start menu and run **Restore normal sound (MiniDJ)**. A box that says "Normal sound restored." appears in front, and Spotify plays through your speakers. Then watch for a minute: does MiniDJ take Spotify back by itself, and what does the HUD say? (It should say `NO INPUT`, and MiniDJ should take Spotify back about 35 seconds later, after a short silence.) If it does not, quit MiniDJ and start it again.
   Note: ____________________
 
-- [ ] **19. Sleep and wake.** With MiniDJ running and Spotify playing, put the PC to sleep and wake it. Spotify plays, either directly or through MiniDJ, and it comes back through MiniDJ within a few seconds with the HUD saying `PLAYING`.
+- [ ] **19. Sleep and wake.** With MiniDJ running and Spotify playing through it, put the PC to sleep (Start, Power, Sleep). Just before the PC sleeps, Spotify moves to your speakers. Wake the PC: the HUD says `STARTING` for a few seconds, then MiniDJ takes Spotify back and the HUD says `PLAYING`. Spotify should never be silent for more than a few seconds. If you use Bluetooth or USB headphones, try it once with them as well. If your PC offers Hibernate, try that too: after you switch the PC on and sign in, MiniDJ should take Spotify back in the same way. How many seconds after the wake did the HUD say `PLAYING`? ______ s
+  If something went differently, send the log file: it says when Windows told MiniDJ it was going to sleep and waking up.
   Note: ____________________
 
 ## Restarting
@@ -142,15 +143,17 @@ On GitHub's Windows machine, automated runs showed the following:
 - MiniDJ coped with Windows' microphone switch being turned off and on.
 - Setup and the uninstaller, run while MiniDJ played, put the sound back on the speakers within about one and a half seconds.
 - A VB-CABLE that Windows remembered as the default playback device was moved off again.
+- After MiniDJ was killed, a new MiniDJ cleared the routes Windows remembered before it switched the cable on, and took the tone back after a silence of about a fifth of a second.
+- With Windows' sleep and wake signals sent to it, MiniDJ gave the tone back to the speakers within about two seconds and took it back through MiniDJ about three seconds after the wake.
+- Setup with its cable switch-off made to hang on purpose still finished, in under a minute.
 
-Those runs used a test tone, a virtual sound device and keys sent by a program, on Windows Server, with the app in its test mode. Only your PC can show how MiniDJ behaves on Windows 10 or 11 at home: Spotify itself and your own speakers or headphones, a real keyboard (including Shift with the keypad), and a game in front. It can also show the questions and messages of an ordinary install and uninstall, including Windows' permission prompt, and MiniDJ started from the Start menu. A frozen MiniDJ, sleep, long sessions and anything faster than the two-second recordings could show are also yours to check. That is what this checklist is for. The full record is in `docs/windows-proofs.md`.
+Those runs used a test tone, a virtual sound device and keys sent by a program, on Windows Server, with the app in its test mode. Only your PC can show how MiniDJ behaves on Windows 10 or 11 at home: Spotify itself and your own speakers or headphones, a real keyboard (including Shift with the keypad), and a game in front. It can also show the questions and messages of an ordinary install and uninstall, including Windows' permission prompt, and MiniDJ started from the Start menu. A frozen MiniDJ, real sleep and hibernation, long sessions and anything faster than the two-second recordings could show are also yours to check. That is what this checklist is for. The full record is in `docs/windows-proofs.md`.
 
 ## Known limits of the preview
 
 - The installer is not signed, so Windows shows "Windows protected your PC".
-- There are no updates: install the next preview over this one.
+- There are no updates: install the next preview over this one. Installing this preview over the first one runs the first one's uninstaller, which still waits without a time limit for the cable to switch off; from this preview on, every step of Setup and the uninstaller has a limit.
 - Only keypad Music mode is in: no link (streaming), loops, effects or decks, and no settings window.
 - MiniDJ does not start with Windows; start it from the Start menu.
 - Spotify is the only app sent through MiniDJ.
-- If MiniDJ's sound engine stops and is started again (the HUD says `STARTING` for a moment), the EQ, filter and volume come back at their starting values: they are not remembered.
 - Setup and the uninstaller ask their questions (existing cable, removing the driver) only in an ordinary install; a silent install leaves an existing cable alone.

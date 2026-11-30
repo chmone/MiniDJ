@@ -275,6 +275,66 @@ Setup and the uninstaller end every program in MiniDJ's install folder, the guar
   - With Spotify as the routed app, this cannot happen.
 - **The limit applied:** the tone back on Scream within 5 s of Setup or the uninstaller starting.
 
+## The preview follow-ups
+
+After the first preview, the owner asked for a few small changes: give Spotify back before Windows sleeps and take it again on wake; after a crash or a power cut, clear the routes Windows remembers before switching the cable on, and measure the silence before and after; give Setup's "switch the cable off" step a time limit of its own; keep the EQ, filter and volume when the sound engine is started again; and show the music status in the compact HUD and in the tray icon's tooltip. The runner checks for them were added to the installed-app run above.
+
+### Which runs these are
+
+- **Before:** run 46357431009 (Windows proofs #34), commit 46211e0, the first commit with the silence measurement and before any of the owner's changes. All five jobs passed.
+- **After:** run 46386421851 (Windows proofs #45), commit 64c6995, with all of the changes. All five jobs passed, and so did CI (Linux and Windows) on the same commit.
+- Both on GitHub's hosted Windows machines (Windows Server 2025; the after run's image was windows-2025-vs2026 20261123.321.1), each leg on a machine of its own, so "before" and "after" come from different machines of the same kind.
+
+### A new MiniDJ after a crash: the silence
+
+The check: a tone routed through MiniDJ; MiniDJ killed outright (`taskkill /F /T`); the guard switches the cable off and the tone is back on Scream; a recording of Scream in 20 ms windows starts; a new MiniDJ is launched. The figure is the longest run of windows in which the tone was not heard (at or below -45 dB) after the launch began.
+
+| | fresh | preinstalled |
+| --- | --- | --- |
+| Before (run #34) | 180 ms, starting 778 ms after the launch began | 220 ms, starting 901 ms after |
+| After (run #45) | 180 ms, starting 1401 ms after | 200 ms, starting 1462 ms after |
+| The new MiniDJ heard the tone, after the launch began (before / after) | 1976 ms / 2026 ms | 2017 ms / 2008 ms |
+
+- **What changed:** before, Windows still remembered the route from the killed MiniDJ, so switching the cable on moved the tone onto it at once, whether or not the new MiniDJ was listening yet. Now the new MiniDJ first clears the routes Windows remembers for the apps it routes, and moves the tone itself once it hears the cable. Its log says so, in this order, in both legs: `Routing: cleared the routes Windows remembers for minidj-e2e-crash.exe before switching the cable on`, then `Routing: took hold of the cable: MiniDJ started`.
+- **The silence stayed short** (it was short before too, on this machine): about a fifth of a second, while the tone moves from Scream onto the cable and through MiniDJ. The gain is on a real PC, where an app can take longer to start sending to a cable that has just been switched on.
+- **The tone through MiniDJ follows the cable's clock.** MiniDJ keeps its input steady with a slow correction of up to half a percent, so after a minute or so the tone it plays runs at the cable's clock rather than the speakers'. On these virtual devices the two differed by a few hundredths to a few tenths of a percent (a few cents of pitch, which nobody can hear). A check that measured exactly 440 Hz over 2 s then read the tone low, and failed once (run 46384350668); the checks that MiniDJ itself plays the tone now look at the overall level, and the tone played straight on Scream is still checked at 440 Hz.
+- **What the runner found on the way.** The first run with the clearing (run 46360537019, #35) failed: the tone stayed on Scream although the new MiniDJ held the cable and heard it. Printing the tone player's sound sessions (run 46363802946, #37) showed why: Windows still listed an old, inactive session of the player on the cable beside its active one on Scream, `[8276] Speakers (Scream (WDM)) (active); [8276] CABLE Input (VB-Audio Virtual Cable) (inactive)`, and MiniDJ counted any session on the cable as "already there". MiniDJ now decides per program by its active sessions (an app with no active session, a paused one, as before). From run 46366456216 (#38) on, every run passed.
+
+### Sleep and wake
+
+A runner cannot sleep, so Electron's own sleep and wake events were sent to the installed MiniDJ; what MiniDJ then did with the cable, the routes and the guard was the real thing.
+
+| | fresh | preinstalled |
+| --- | --- | --- |
+| After the sleep event: the cable read off | 150 ms | 150 ms |
+| …and the tone was heard on Scream, in a recording that ended | at 2186 ms | at 2182 ms |
+| After the wake event: MiniDJ held the cable | 1919 ms | 1922 ms |
+| …and heard the tone through it | 2922 ms | 2908 ms |
+
+- Between the two events the HUD said `STARTING`, the cable stayed off, and the guard went on watching (the same one process before and after).
+- After the wake MiniDJ took the cable once a second had passed and its engine had passed audio for a second, as built: about 1.9 s after the wake event. (The app test on Linux checks that the log then says `Routing: took hold of the cable: Windows has woken up`.)
+- The guard now counts only time the machine is awake: a machine that slept through a few missing heartbeats is not taken for a frozen MiniDJ.
+
+### Setup with the cable switch-off stalled
+
+Setup's and the uninstaller's calls to the helper now have time limits: 10 s for switching the cable off, 30 s for the others, after which the helper is ended and Setup goes on as it does when the helper fails. To prove it, a second upgrade in each managed leg ran with the helper's test hook set to make every `audio cable off` wait 120 s first.
+
+| | fresh | preinstalled |
+| --- | --- | --- |
+| Setup's exit code and time | 0, after 48.4 s | 0, after 50.1 s |
+| Stalled switch-offs (each `start` line in the stall log) | 4 | 4 |
+| Switch-offs that waited the whole stall (`end` lines) | 0 | 0 |
+| A stalled helper still running afterwards | none | none |
+
+- The four switch-offs of an upgrade are Setup's own first step, the old version's uninstaller as it starts and in its first step, and the new install's step that switches the cable off before it starts MiniDJ.
+- Each was ended at its 10 s limit, so the upgrade took about 40 s longer than usual, not the 8 minutes that four stalls would have taken.
+- The checks after it (the record, the markers, the sign-in check, the shortcut, the defaults, MiniDJ's files) were as after an ordinary upgrade, and the silent uninstall after it gave the music back within five seconds as before.
+
+### Checked on Linux, not on the runner
+
+- **An engine started again keeps the controls.** The app test kills the engine's page process and checks that the new engine starts with the same volume, EQ, filter (position and switch), mute and clutch, and that it sounds the same at 100 Hz, 1 kHz and 8 kHz (within 0.5 dB). Which way the bass drop and bass cut toggles go next is not kept.
+- **The compact HUD's status line and the tray tooltip** (`MiniDJ · PLAYING` and so on) are checked by the app and unit tests, with every status word fitting inside the compact HUD.
+
 ## What this does not prove
 
 - Every run here was on Windows Server 2025 on hosted build machines, not on Windows 10 or 11 on a home PC.
@@ -287,6 +347,8 @@ Setup and the uninstaller end every program in MiniDJ's install folder, the guar
 - The installed app was started by the test tool, in its test mode. Nothing here shows it started as a person starts it, from the Start menu or by Setup when it ends. Only the third run's upgrade and uninstall checks had its settings in their usual place.
 - Setup and the uninstaller were run over a MiniDJ of the same build, silently. A MiniDJ from before this change, which does not know `--quit`, was not tried. For such a MiniDJ, Setup still switches the cable off first; it then waits up to 10 s for MiniDJ to quit, and ends it.
 - The cable becoming the default while MiniDJ holds it, for example when the only headset is unplugged, was not tried on the machine. The routing unit tests cover it, and the preview checklist asks for it.
-- Times come from two-second recordings, so they cannot show anything faster than about two seconds.
+- Times come from two-second recordings, so they cannot show anything faster than about two seconds (the crash silence is the exception: it was measured in 20 ms windows).
+- Sleep and wake were Electron's events sent to MiniDJ, not a real sleep: nothing here shows how long Windows gives MiniDJ before it sleeps, whether a PC with Modern Standby sends the events at all, or hibernation.
+- Setup's time limits were proven with a switch-off made to wait on purpose, not with a sound system that really hung.
 
 These points are checked by hand in the preview checklist (`docs/preview-checklist.md`).

@@ -19,6 +19,8 @@ The preview is for Windows 10 and 11. It is not signed and does not update itsel
 
 Installing does not change your default speakers or microphone, with one exception. If VB-CABLE was already on your PC, you let MiniDJ use it, and it was your default speakers (CABLE Input) or your default microphone (CABLE Output), it stops being the default. MiniDJ keeps the cable switched off whenever MiniDJ is closed, so Windows uses your other devices then. While MiniDJ runs, it moves your default speakers off the cable, because MiniDJ itself plays on your default speakers, and it does the same for your default microphone if you have another one. If you uninstall MiniDJ and want VB-CABLE as your default again, set it in Windows sound settings.
 
+Setup never waits for ever on Windows' sound system: if switching the cable off takes more than 10 seconds (or another of its steps more than 30), it gives up on that step and carries on, as it does when the step fails.
+
 If you answered No, or refused the Windows permission prompt, MiniDJ still installs and runs. The HUD says `NOT SET UP` (after a No or a refused prompt) or, if the cable later disappears, `NO CABLE`. The right-click menu has "Set up the audio cable…", which explains that you need to run Setup again.
 
 ### Allow desktop apps to use the microphone
@@ -50,11 +52,11 @@ Right-click the HUD for its menu: switching the keypad on and off, compact or la
 
 ### What the HUD tells you
 
-The line under the music name shows what the music is doing:
+The line under the music name shows what the music is doing. In the compact view it is the HUD's last line. Hold the mouse over the tray icon and its tooltip says the same, for example `MiniDJ · PLAYING`.
 
 | HUD says | What it means, and what to do |
 | --- | --- |
-| `STARTING` | MiniDJ is getting its sound going. Wait a few seconds. It also shows while MiniDJ's sound engine is being started again after it stopped. Spotify plays through your speakers meanwhile, and once the engine runs, MiniDJ takes Spotify back with its controls at their starting values: the EQ flat, the filter at CENTER, the volume at +0.0 dB, and nothing muted or faded. |
+| `STARTING` | MiniDJ is getting its sound going. Wait a few seconds. It also shows while MiniDJ's sound engine is being started again after it stopped, and after Windows wakes from sleep until MiniDJ has Spotify back. Spotify plays through your speakers meanwhile. Once the engine runs, MiniDJ takes Spotify back with your controls where you left them: the volume, the EQ, the filter, mute and the clutch. |
 | `PLAYING` | Spotify is coming through MiniDJ. |
 | `MUTED` | You muted it with `7`. Press `7` again. |
 | `CLUTCH` | The clutch is down. Press `+` again. |
@@ -77,6 +79,10 @@ The badge at the top of the HUD shows the keypad:
 | `NUM LOCK ON` | Turn Num Lock off. |
 | `KEYPAD OFF` | The keypad switch is off. Switch it on from the HUD's right-click menu or the tray menu. |
 | `KEYS UNAVAILABLE` | MiniDJ could not get the keyboard. Restart MiniDJ; if it stays, tell whoever gave you the preview. |
+
+### When the PC sleeps
+
+When Windows goes to sleep, MiniDJ first gives Spotify back to your speakers and switches the cable off, so nothing depends on MiniDJ while the PC sleeps. When the PC wakes, the HUD says `STARTING`, and MiniDJ takes Spotify back within a few seconds. If your speakers or headphones take a moment to come back after the wake (Bluetooth ones often do), MiniDJ tries again every two seconds for half a minute, and after that every half minute as usual.
 
 ## If Spotify has no sound
 
