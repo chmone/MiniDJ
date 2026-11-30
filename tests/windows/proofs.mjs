@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs the Windows proofs (P1 to P19) against a built helper:
+// Runs the Windows proofs (P1 to P20) against a built helper:
 //
 //   node tests/windows/proofs.mjs [--this-machine-is-throwaway] <path-to-minidj-helper.exe>
 //
@@ -662,6 +662,7 @@ const KEY_EVENTS = {
   kp8: (e) => e.scan === 0x48 && (e.flags & 1) === 0,
   kp9: (e) => e.scan === 0x49 && (e.flags & 1) === 0,
   a: (e) => e.vk === 0x41,
+  kpmul: (e) => e.scan === 0x37 && (e.flags & 1) === 0,
   kpenter: (e) => e.vk === 0x0d && (e.flags & 1) === 1,
 };
 const sawKey = (events, name) => events.some((e) => typeof e.vk === 'number' && KEY_EVENTS[name](e));
@@ -736,6 +737,7 @@ const NUMLOCK_OFF_TABLE = [
   { k: 'kp:8', m: 0, nl: true },
   { k: 'kp:enter', m: 0, nl: true },
 ];
+const STAR_TABLE = [{ k: 'kp:*', m: 0, nl: true }];
 
 // ---------------------------------------------------------------------------------------------
 // The proofs
@@ -1136,6 +1138,28 @@ const PROOFS = [
       ];
       const keysOk = sameKeys(out.keys, want);
       const witnessOk = !sawKey(out.witness, 'kpenter') && !sawKey(out.witness, 'kp9');
+      return {
+        pass: out.code === 0 && keysOk && witnessOk,
+        detail: `keys printed: ${keysText(out.keys)}; witness saw: ${witnessText(out.witness)}`,
+      };
+    },
+  },
+  {
+    id: 'P20',
+    name: 'keypad keys under a held keypad *',
+    required: true,
+    limitS: 60,
+    async run(ctx) {
+      const s = await keySession(ctx, false, STAR_TABLE);
+      const out = await sendKeys(ctx, s, ['kpmul:down', 'kp9', 'kpmul:up']);
+      const want = [
+        { k: 'kp:*', m: 0, d: true },
+        { k: 'kp:9', m: 32, d: true },
+        { k: 'kp:9', m: 32, d: false },
+        { k: 'kp:*', m: 0, d: false },
+      ];
+      const keysOk = sameKeys(out.keys, want);
+      const witnessOk = !sawKey(out.witness, 'kpmul') && !sawKey(out.witness, 'kp9');
       return {
         pass: out.code === 0 && keysOk && witnessOk,
         detail: `keys printed: ${keysText(out.keys)}; witness saw: ${witnessText(out.witness)}`,

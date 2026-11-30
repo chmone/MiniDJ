@@ -9,6 +9,7 @@ pub const MOD_ALT: u8 = 2;
 pub const MOD_SHIFT: u8 = 4;
 pub const MOD_WIN: u8 = 8;
 pub const MOD_ENTER: u8 = 16;
+pub const MOD_STAR: u8 = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry { pub key: KeyId, pub mods: u8, pub num_lock_off: bool }
@@ -33,6 +34,7 @@ pub struct Decider {
     num_lock_on: bool,
     down: HashMap<KeyId, Pressed>,
     enter_swallowed: bool,
+    star_swallowed: bool,
 }
 
 impl Decider {
@@ -42,6 +44,7 @@ impl Decider {
             num_lock_on,
             down: HashMap::new(),
             enter_swallowed: false,
+            star_swallowed: false,
         }
     }
 
@@ -61,10 +64,11 @@ impl Decider {
             })
     }
 
-    /// Forgets every held key and the Enter layer, for when key-ups may have been lost.
+    /// Forgets every held key and the Enter and `*` layers, for when key-ups may have been lost.
     /// Returns a release for each held key that was reported, with the modifiers of its press.
     pub fn release_all(&mut self) -> Vec<KeyOut> {
         self.enter_swallowed = false;
+        self.star_swallowed = false;
         self.down
             .drain()
             .filter_map(|(key, p)| p.emitted_mods.map(|mods| KeyOut { key, mods, down: false }))
@@ -79,6 +83,9 @@ impl Decider {
                     if key == KeyId::KpEnter {
                         self.enter_swallowed = false;
                     }
+                    if key == KeyId::KpMul {
+                        self.star_swallowed = false;
+                    }
                     Decision {
                         swallow: p.swallow,
                         emit: p.emitted_mods.map(|m| KeyOut { key, mods: m, down: false }),
@@ -91,14 +98,26 @@ impl Decider {
         }
         let armed = self.config.switch_on && !self.num_lock_on;
         let under_enter = self.enter_swallowed && key != KeyId::KpEnter && armed;
-        let mods = if under_enter { mods | MOD_ENTER } else { mods };
-        let pressed = if under_enter || self.applies(key, mods) {
+        let under_star = !under_enter && self.star_swallowed && key != KeyId::KpMul && armed;
+        let mods = if under_enter {
+            mods | MOD_ENTER
+        } else if under_star {
+            mods | MOD_STAR
+        } else {
+            mods
+        };
+        let pressed = if under_enter || under_star || self.applies(key, mods) {
             Pressed { swallow: true, emitted_mods: Some(mods) }
         } else {
             Pressed { swallow: false, emitted_mods: None }
         };
-        if key == KeyId::KpEnter && pressed.swallow {
-            self.enter_swallowed = true;
+        // Only a layer key swallowed outside any layer starts its own layer.
+        if pressed.swallow && !under_enter && !under_star {
+            if key == KeyId::KpEnter {
+                self.enter_swallowed = true;
+            } else if key == KeyId::KpMul {
+                self.star_swallowed = true;
+            }
         }
         self.down.insert(key, pressed);
         Decision {
@@ -152,6 +171,47 @@ pub fn key_line(out: &KeyOut) -> String {
     assert_eq!(d.key(KeyId::KpEnter, true, 0), Decision { swallow: true, emit: out(KeyId::KpEnter, 0, true) });
     assert_eq!(d.key(k9, true, 0), Decision { swallow: true, emit: out(k9, MOD_ENTER, true) }); assert_eq!(d.key(k9, false, 0), Decision { swallow: true, emit: out(k9, MOD_ENTER, false) });
     assert_eq!(d.key(KeyId::KpEnter, false, 0), Decision { swallow: true, emit: out(KeyId::KpEnter, 0, false) }); assert!(!d.key(k9, true, 0).swallow);
+  }
+  #[test] fn keys_under_star_never_leak() {
+    let mut d = Decider::new(false); d.set_config(cfg(&[("kp:*", 0, true), ("kp:8", 0, true)])); let k9 = KeyId::Kp(9);
+    assert_eq!(d.key(KeyId::KpMul, true, 0), Decision { swallow: true, emit: out(KeyId::KpMul, 0, true) });
+    assert_eq!(d.key(k9, true, 0), Decision { swallow: true, emit: out(k9, MOD_STAR, true) }); assert_eq!(d.key(k9, false, 0), Decision { swallow: true, emit: out(k9, MOD_STAR, false) });
+    assert_eq!(d.key(K8, true, MOD_CTRL), Decision { swallow: true, emit: out(K8, MOD_CTRL | MOD_STAR, true) }); d.key(K8, false, 0);
+    assert_eq!(d.key(KeyId::KpMul, false, 0), Decision { swallow: true, emit: out(KeyId::KpMul, 0, false) }); assert!(!d.key(k9, true, 0).swallow);
+  }
+  #[test] fn the_first_layer_key_held_wins() {
+    let mut d = Decider::new(false); d.set_config(cfg(&[("kp:*", 0, true), ("kp:enter", 0, true)])); let k9 = KeyId::Kp(9);
+    d.key(KeyId::KpMul, true, 0);
+    assert_eq!(d.key(KeyId::KpEnter, true, 0), Decision { swallow: true, emit: out(KeyId::KpEnter, MOD_STAR, true) });
+    d.key(KeyId::KpMul, false, 0);
+    assert_eq!(d.key(k9, true, 0), PASS); d.key(k9, false, 0); // Enter, pressed under *, started no layer of its own
+    d.key(KeyId::KpEnter, false, 0); d.key(KeyId::KpEnter, true, 0);
+    assert_eq!(d.key(KeyId::KpMul, true, 0), Decision { swallow: true, emit: out(KeyId::KpMul, MOD_ENTER, true) });
+    assert_eq!(d.key(k9, true, 0), Decision { swallow: true, emit: out(k9, MOD_ENTER, true) });
+    d.key(KeyId::KpEnter, false, 0); d.key(k9, false, 0);
+    assert_eq!(d.key(KeyId::Kp(3), true, 0), PASS); // nor did * pressed under Enter
+  }
+  #[test] fn a_star_pressed_under_enter_leaves_no_bit_behind() {
+    let mut d = Decider::new(false); d.set_config(cfg(&[("kp:*", 0, true), ("kp:enter", 0, true), ("kp:9", 0, true)])); let k9 = KeyId::Kp(9);
+    d.key(KeyId::KpEnter, true, 0); d.key(KeyId::KpMul, true, 0); d.key(KeyId::KpEnter, false, 0);
+    assert_eq!(d.key(k9, true, 0), Decision { swallow: true, emit: out(k9, 0, true) }); // reported without bit 32
+  }
+  #[test] fn the_star_layer_ends_with_num_lock_the_switch_and_release_all() {
+    let k9 = KeyId::Kp(9);
+    let mut d = Decider::new(false); d.set_config(cfg(&[("kp:*", 0, true)])); d.key(KeyId::KpMul, true, 0);
+    assert_eq!(d.key(k9, true, 0), Decision { swallow: true, emit: out(k9, MOD_STAR, true) }); d.key(k9, false, 0);
+    d.set_num_lock(true); assert_eq!(d.key(k9, true, 0), PASS);
+    let mut e = Decider::new(false); e.set_config(cfg(&[("kp:*", 0, true)])); e.key(KeyId::KpMul, true, 0);
+    assert_eq!(e.key(k9, true, 0), Decision { swallow: true, emit: out(k9, MOD_STAR, true) }); e.key(k9, false, 0);
+    let mut off = cfg(&[("kp:*", 0, true)]); off.switch_on = false; e.set_config(off); assert_eq!(e.key(k9, true, 0), PASS);
+    let mut f = Decider::new(false); f.set_config(cfg(&[("kp:*", 0, true)])); f.key(KeyId::KpMul, true, 0);
+    assert_eq!(f.key(k9, true, 0), Decision { swallow: true, emit: out(k9, MOD_STAR, true) }); f.key(k9, false, 0);
+    assert_eq!(f.release_all(), vec![KeyOut { key: KeyId::KpMul, mods: 0, down: false }]); assert_eq!(f.key(k9, true, 0), PASS);
+  }
+  // A guard: passes before and after the change.
+  #[test] fn a_star_that_is_not_captured_starts_no_layer() {
+    let mut d = Decider::new(false); d.set_config(cfg(&[("kp:8", 0, true)]));
+    assert_eq!(d.key(KeyId::KpMul, true, 0), PASS); assert_eq!(d.key(KeyId::Kp(9), true, 0), PASS); assert_eq!(d.key(K8, true, 0), Decision { swallow: true, emit: out(K8, 0, true) });
   }
   #[test] fn enter_layer_ends_when_the_switch_turns_off() {
     let mut d = Decider::new(false); d.set_config(cfg(&[("kp:enter", 0, true)])); let k9 = KeyId::Kp(9);

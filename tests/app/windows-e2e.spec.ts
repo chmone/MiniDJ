@@ -328,6 +328,9 @@ const guardEvents = (log: string) => log.split(/\r?\n/).filter((l) => l.trim()).
 type WitnessEvent = { vk: number; scan: number; flags: number };
 /** Keypad 9, with Num Lock on or off: its scan code, and not the extended key (Page Up) that shares it. */
 const isKp9 = (e: WitnessEvent) => e.scan === 0x49 && (e.flags & 1) === 0;
+/** Keypad * (not Print Screen, the extended key that shares its scan code) and keypad / (the extended one). */
+const isKpMul = (e: WitnessEvent) => e.scan === 0x37 && (e.flags & 1) === 0;
+const isKpDiv = (e: WitnessEvent) => e.scan === 0x35 && (e.flags & 1) === 1;
 const keysText = (events: WitnessEvent[]) => events.map((e) => `vk 0x${e.vk.toString(16)} scan 0x${e.scan.toString(16)}${e.flags & 0x80 ? ' up' : ' down'}${e.flags & 1 ? ' ext' : ''}`).join(', ') || 'nothing';
 
 /**
@@ -721,6 +724,16 @@ test('keypad keys work with another window in front, and only when armed', async
     const whileArmed = witness.events.slice(from);
     say(`the witness saw, with the keypad armed: ${keysText(whileArmed)}`);
     expect(whileArmed.filter(isKp9)).toEqual([]);
+    // The * layer through the real hook: * held, then 9, raises the treble 6 dB; / alone brings everything home;
+    // then 9 again, so that the Num Lock checks below start from 1.92 as before. None of these keys reaches the window in front.
+    from = witness.events.length;
+    sendKeys('kpmul:down', 'kp9', 'kpmul:up'); await expect.poll(() => treble()).toBeCloseTo(7.92, 1);
+    sendKeys('kpdiv'); await expect.poll(() => treble()).toBeCloseTo(0, 1);
+    sendKeys('kp9'); await expect.poll(() => treble()).toBeCloseTo(1.92, 1);
+    await sleep(2000);
+    const withStar = witness.events.slice(from);
+    say(`the witness saw, with the * layer and /: ${keysText(withStar)}`);
+    expect(withStar.filter((e) => isKpMul(e) || isKpDiv(e) || isKp9(e))).toEqual([]);
     from = witness.events.length;
     sendKeys('numlock', 'kp9'); await sleep(800); expect(await treble()).toBeCloseTo(1.92, 1);
     // With Num Lock on the keypad types again: the same key now reaches the window in front.
