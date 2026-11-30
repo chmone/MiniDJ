@@ -25,7 +25,7 @@ test('the filter shows every table value and in-between positions while the dial
 const engine = (over: Partial<EngineState> = {}, music: Partial<EngineState['music']> = {}, input: Partial<EngineState['input']> = {}): EngineState => ({
   seq: 1, audioFlowing: true,
   input: { status: 'ok', label: 'Cable', fillMs: 80, underruns: 0, ...input },
-  music: { gainDb: 0, muted: false, clutched: false, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, peakDb: [-20, -20], ...music },
+  music: { gainDb: 0, muted: false, clutched: false, fadedOut: false, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, peakDb: [-20, -20], ...music },
   ...over,
 });
 const app = (e: EngineState | null, keypad: Partial<AppState['keypad']> = {}): AppState => ({

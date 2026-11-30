@@ -1,6 +1,6 @@
 import { DEFAULT_FEEL, type Feel } from '../shared/actions';
 import { EngineCore } from './core';
-import type { ToCore } from './protocol';
+import type { MusicSettings, ToCore } from './protocol';
 
 // The standard library has no types for the audio worklet scope.
 declare class AudioWorkletProcessor {
@@ -13,9 +13,9 @@ declare const sampleRate: number;
 class EngineProcessor extends AudioWorkletProcessor {
   private readonly core: EngineCore;
 
-  constructor(options?: { processorOptions?: { feel: Feel } }) {
+  constructor(options?: { processorOptions?: { feel: Feel; music?: MusicSettings | null } }) {
     super(options);
-    this.core = new EngineCore({ sampleRate, feel: options?.processorOptions?.feel ?? DEFAULT_FEEL });
+    this.core = new EngineCore({ sampleRate, feel: options?.processorOptions?.feel ?? DEFAULT_FEEL, music: options?.processorOptions?.music ?? null });
     this.port.onmessage = (e: MessageEvent<ToCore>) => this.core.handle(e.data);
   }
 

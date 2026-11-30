@@ -30,7 +30,7 @@ const state = (seq: number): EngineState => ({
   seq,
   audioFlowing: true,
   input: { status: 'ok', label: 'Cable', fillMs: 80, underruns: 0 },
-  music: { gainDb: 0, muted: false, clutched: false, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, peakDb: [-20, -20] },
+  music: { gainDb: 0, muted: false, clutched: false, fadedOut: false, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, peakDb: [-20, -20] },
 });
 
 const testStore = () => new SettingsStore(mkdtempSync(join(tmpdir(), 'minidj-bus-')));

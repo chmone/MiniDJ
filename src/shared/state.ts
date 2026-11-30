@@ -2,6 +2,8 @@ export interface MusicState {
   gainDb: number;
   muted: boolean;
   clutched: boolean;
+  /** The clutch fade (`music_clutch_fade`) is down. */
+  fadedOut: boolean;
   eqLowDb: number;
   eqMidDb: number;
   eqHighDb: number;

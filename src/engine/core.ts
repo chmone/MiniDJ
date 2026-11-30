@@ -4,7 +4,7 @@ import { ProgramBus } from '../dsp/mixer';
 import { Probe } from '../dsp/probe';
 import type { Feel } from '../shared/actions';
 import type { RingHandles } from '../shared/ring';
-import { STATE_INTERVAL_FRAMES, type FromCore, type ToCore } from './protocol';
+import { STATE_INTERVAL_FRAMES, type FromCore, type MusicSettings, type ToCore } from './protocol';
 
 const LEVEL_FLOOR_DB = -200;
 const DETACH_FADE_SECONDS = 0.005;
@@ -35,9 +35,9 @@ export class EngineCore {
   private levelFrames = 0;
   private outbox: FromCore[] = [];
 
-  constructor(o: { sampleRate: number; feel: Feel }) {
+  constructor(o: { sampleRate: number; feel: Feel; music?: MusicSettings | null }) {
     this.sampleRate = o.sampleRate;
-    this.channel = new MusicChannel(o.sampleRate, o.feel);
+    this.channel = new MusicChannel(o.sampleRate, o.feel, o.music);
     this.bus = new ProgramBus(o.sampleRate);
     this.fadeFrames = Math.max(1, Math.round(DETACH_FADE_SECONDS * o.sampleRate));
   }

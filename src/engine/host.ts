@@ -4,7 +4,7 @@ import type { EngineBridge, EngineCommand } from '../preload/engine';
 import type { Feel } from '../shared/actions';
 import type { EngineState, MusicState } from '../shared/state';
 import { InputCapture } from './input';
-import { ENGINE_SAMPLE_RATE, type CoreInputState, type FromCore, type ToCore } from './protocol';
+import { ENGINE_SAMPLE_RATE, type CoreInputState, musicSettingsOf, type FromCore, type MusicSettings, type ToCore } from './protocol';
 
 /** States go to the main process at most this often… */
 const STATE_MIN_INTERVAL_MS = 33;
@@ -19,11 +19,13 @@ const REBUILD_DELAY_MS = 250;
  * Runs the engine in this window: an audio context at 48 kHz whose worklet hosts the engine core,
  * fed by the input capture. Forwards actions and commands from the bridge and reports state to it.
  */
-export async function startEngine(bridge: EngineBridge, opts: { inputMatch: string; feel: Feel; testMode?: boolean }): Promise<void> {
+export async function startEngine(bridge: EngineBridge, opts: { inputMatch: string; feel: Feel; music?: MusicSettings | null; testMode?: boolean }): Promise<void> {
   const ctx = new AudioContext({ sampleRate: ENGINE_SAMPLE_RATE, latencyHint: 'playback' });
   await ctx.audioWorklet.addModule(workletUrl);
 
   let feel = opts.feel;
+  // Where the music channel is now (or, before the core's first report, where it was told to start).
+  let music: MusicSettings | null = opts.music ?? null;
   let node: AudioWorkletNode | null = null;
   let seq = 0;
   let core: { music: MusicState; input: CoreInputState } | null = null;
@@ -55,7 +57,7 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
   const capture = new InputCapture({ match: opts.inputMatch, createWorker: () => new InputWorker(), toCore, onChange: requestSend });
 
   const build = () => {
-    const n = new AudioWorkletNode(ctx, 'minidj-engine', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { feel } });
+    const n = new AudioWorkletNode(ctx, 'minidj-engine', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { feel, music } });
     n.port.onmessage = (e: MessageEvent<FromCore>) => {
       if (n !== node) return;
       const msg = e.data;
@@ -64,6 +66,7 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
       } else if (msg.t === 'state') {
         const now = performance.now();
         core = { music: msg.music, input: msg.input };
+        music = musicSettingsOf(msg.music);
         coreAt = now;
         capture.update(msg.input, now);
         requestSend();

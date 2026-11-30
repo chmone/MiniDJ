@@ -5,6 +5,7 @@ import {
   MUSIC_EQ_LIMIT_DB, MUSIC_EQ_STEP_DB, MUSIC_GAIN_MAX_DB, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_STEP_DB, MUTE_FADE_SECONDS,
 } from '../shared/music';
 import type { MusicState } from '../shared/state';
+import type { MusicSettings } from '../engine/protocol';
 import { Glide } from './glide';
 import { MusicEq } from './musicEq';
 import { MusicFilter } from './musicFilter';
@@ -69,17 +70,18 @@ export class MusicChannel {
   private peakL = 0;
   private peakR = 0;
 
-  constructor(private readonly sampleRate: number, feel: Feel) {
+  /** `start`: where every value and switch begins, without a glide; omitted, all at their starting positions. */
+  constructor(private readonly sampleRate: number, feel: Feel, start?: MusicSettings | null) {
     this.feel = sanitise(feel);
     this.eq = new MusicEq(sampleRate);
     this.filter = new MusicFilter(sampleRate);
     const tapSeconds = this.feel.tapSeconds;
     const glide = (value: number, min: number, max: number) => new Glide({ value, min, max, sampleRate, tapSeconds });
-    this.low = glide(0, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB);
-    this.mid = glide(0, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB);
-    this.high = glide(0, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB);
-    this.dial = glide(0, -FILTER_POS_LIMIT, FILTER_POS_LIMIT);
-    this.volume = glide(0, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_MAX_DB);
+    this.low = glide(start?.eqLowDb ?? 0, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB);
+    this.mid = glide(start?.eqMidDb ?? 0, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB);
+    this.high = glide(start?.eqHighDb ?? 0, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB);
+    this.dial = glide(start?.filterPos ?? 0, -FILTER_POS_LIMIT, FILTER_POS_LIMIT);
+    this.volume = glide(start?.gainDb ?? 0, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_MAX_DB);
     const delay = this.feel.holdDelaySeconds;
     const eqSpec = () => ({ step: MUSIC_EQ_STEP_DB, holdRatePerSecond: 0 });
     this.lowStep = new StepControl(this.low, eqSpec(), delay);
@@ -88,10 +90,16 @@ export class MusicChannel {
     this.dialStep = new StepControl(this.dial, { step: 1, holdRatePerSecond: 0, detent: 0 }, delay);
     this.volumeStep = new StepControl(this.volume, { step: MUSIC_GAIN_STEP_DB, holdRatePerSecond: 0 }, delay);
     this.applyHoldRates();
-    this.clutchAmount = glide(0, 0, 1);
-    this.fadeOffset = glide(0, CLUTCH_FADE_DB, 0);
-    this.muteGain = glide(1, 0, 1);
-    this.filterMix = glide(1, 0, 1);
+    this.clutched = start?.clutched ?? false;
+    this.fadedOut = start?.fadedOut ?? false;
+    this.muted = start?.muted ?? false;
+    this.filterOn = start?.filterOn ?? true;
+    this.clutchAmount = glide(this.clutched ? 1 : 0, 0, 1);
+    this.fadeOffset = glide(this.fadedOut ? CLUTCH_FADE_DB : 0, CLUTCH_FADE_DB, 0);
+    this.muteGain = glide(this.muted ? 0 : 1, 0, 1);
+    this.filterMix = glide(this.filterOn ? 1 : 0, 0, 1);
+    this.eq.set(this.low.value, this.mid.value, this.high.value);
+    this.filter.set(this.dial.value * this.filterMix.value);
     this.faderGain = this.computeFaderGain();
   }
 
@@ -223,6 +231,7 @@ export class MusicChannel {
       gainDb: this.volume.value,
       muted: this.muted,
       clutched: this.clutched,
+      fadedOut: this.fadedOut,
       eqLowDb: this.low.value,
       eqMidDb: this.mid.value,
       eqHighDb: this.high.value,

@@ -25,6 +25,7 @@ import { ShutdownSteps } from './shutdown';
 import { attachSleep } from './sleep';
 import { helperLookupEnv, testUserData } from './testHooks';
 import { createTray } from './tray';
+import { musicSettingsOf, type MusicSettings } from '../engine/protocol';
 import { EngineKeeper } from './engineKeeper';
 import { keptEngineWindow } from './windows/engineWindow';
 import { HudWindow } from './windows/hudWindow';
@@ -208,12 +209,16 @@ function start(): void {
     // The engine window, made again after a growing wait whenever its page process dies or the
     // window is destroyed, other than while the app is ending. Its configuration is the one of the
     // moment. Routing takes the apps back by its own rules once audio flows again.
+    let keptMusic: MusicSettings | null = null;
     const keeper = new EngineKeeper({
-      make: () => keptEngineWindow({ inputMatch: inputMatch(), feel: current.feel, testMode }, (wc) => bus.attachEngine(wc)),
+      make: () => keptEngineWindow({ inputMatch: inputMatch(), feel: current.feel, music: keptMusic, testMode }, (wc) => bus.attachEngine(wc)),
       quitting: () => quitting || quit.ending,
       setStopped: (stopped) => bus.setEngineStopped(stopped),
     });
-    bus.on('engine', (s: EngineState | null) => { if (s?.audioFlowing) keeper.flowing(); });
+    bus.on('engine', (s: EngineState | null) => {
+      if (s?.music) keptMusic = musicSettingsOf(s.music);
+      if (s?.audioFlowing) keeper.flowing();
+    });
     keeper.start();
     const link = new UiLink(bus);
     const hud = new HudWindow(bus, link, current, quit);

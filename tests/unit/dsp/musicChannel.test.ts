@@ -45,3 +45,17 @@ test('mashing keys keeps every value finite and in range', () => {
   const s = ch.state(); for (const v of [s.eqLowDb, s.eqMidDb, s.eqHighDb]) { expect(v).toBeGreaterThanOrEqual(-12); expect(v).toBeLessThanOrEqual(12); } expect(Math.abs(s.filterPos)).toBeLessThanOrEqual(12); expect(s.gainDb).toBeGreaterThanOrEqual(-60); expect(s.gainDb).toBeLessThanOrEqual(12);
 });
 test('releaseAll stops every hold', () => { const ch = make(); ch.handle({ id: 'high_up', phase: 'down' }); run(ch, 1); ch.releaseAll(); const v = ch.state().eqHighDb; run(ch, 1); expect(ch.state().eqHighDb).toBeCloseTo(v, 3); });
+test('a channel started from saved settings reports them and sounds as one turned there', () => {
+  const saved = { gainDb: -4, eqLowDb: 0, eqMidDb: 0, eqHighDb: 3.84, filterPos: -3, filterOn: true, muted: false, clutched: false, fadedOut: false };
+  const restored = new MusicChannel(SR, DEFAULT_FEEL, saved);
+  expect(restored.state()).toMatchObject(saved);
+  const turned = make(); tap(turned, 'music_down', 2); tap(turned, 'high_up', 2); tap(turned, 'filter_down', 3); run(turned, 1);
+  expect(Math.abs(level(restored, 0.5) - level(turned, 0.5))).toBeLessThan(0.05);
+});
+test('a channel started muted, clutched or faded is so from its first frame', () => {
+  const base = { gainDb: 0, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, muted: false, clutched: false, fadedOut: false };
+  const open = level(make(), 0.2);
+  expect(level(new MusicChannel(SR, DEFAULT_FEEL, { ...base, muted: true }), 0.06)).toBeLessThan(-100);
+  expect(level(new MusicChannel(SR, DEFAULT_FEEL, { ...base, clutched: true }), 0.06)).toBeCloseTo(open - 30, 0);
+  expect(level(new MusicChannel(SR, DEFAULT_FEEL, { ...base, fadedOut: true }), 0.06)).toBeCloseTo(open - 30, 0);
+});

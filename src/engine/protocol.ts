@@ -1,6 +1,10 @@
 import type { ProbeResult } from '../dsp/probe';
 import { DEFAULT_FEEL, type ActionEvent, type Feel } from '../shared/actions';
 import type { RingHandles } from '../shared/ring';
+import {
+  FILTER_POS_LIMIT, MUSIC_EQ_LIMIT_DB, MUSIC_GAIN_MAX_DB, MUSIC_GAIN_MIN_DB,
+} from '../shared/music';
+import { clamp } from '../shared/math';
 import type { MusicState } from '../shared/state';
 
 /** The engine's audio context runs at this rate; probe lengths are counted in its frames. */
@@ -10,7 +14,17 @@ export const ENGINE_SAMPLE_RATE = 48000;
  * What the engine window starts with; the main process passes it as a command-line argument of the
  * window. `testMode` enables the test-only commands.
  */
-export interface EngineConfig { inputMatch: string; feel: Feel; testMode: boolean }
+export interface EngineConfig { inputMatch: string; feel: Feel; music: MusicSettings | null; testMode: boolean }
+
+/** What the user has set on the music channel, which a restarted engine starts from. */
+export type MusicSettings = Pick<MusicState, 'gainDb' | 'eqLowDb' | 'eqMidDb' | 'eqHighDb' | 'filterPos' | 'filterOn' | 'muted' | 'clutched' | 'fadedOut'>;
+
+export function musicSettingsOf(m: MusicState): MusicSettings {
+  return {
+    gainDb: m.gainDb, eqLowDb: m.eqLowDb, eqMidDb: m.eqMidDb, eqHighDb: m.eqHighDb, filterPos: m.filterPos,
+    filterOn: m.filterOn, muted: m.muted, clutched: m.clutched, fadedOut: m.fadedOut,
+  };
+}
 export const ENGINE_CONFIG_ARG = '--minidj-engine-config=';
 
 /** Reads the configuration from its JSON text, field by field; anything missing or wrong becomes its default. */
@@ -31,7 +45,24 @@ export function parseEngineConfig(text: string | undefined): EngineConfig {
       holdDelaySeconds: seconds(f.holdDelaySeconds, DEFAULT_FEEL.holdDelaySeconds),
       holdSecondsCentreToEnd: seconds(f.holdSecondsCentreToEnd, DEFAULT_FEEL.holdSecondsCentreToEnd),
     },
+    music: isRecord(o.music) ? parseMusicSettings(o.music) : null,
     testMode: o.testMode === true,
+  };
+}
+
+function parseMusicSettings(m: Record<string, unknown>): MusicSettings {
+  const num = (v: unknown, min: number, max: number) => (typeof v === 'number' && Number.isFinite(v) ? clamp(v, min, max) : 0);
+  const flag = (v: unknown, fallback: boolean) => (typeof v === 'boolean' ? v : fallback);
+  return {
+    gainDb: num(m.gainDb, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_MAX_DB),
+    eqLowDb: num(m.eqLowDb, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB),
+    eqMidDb: num(m.eqMidDb, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB),
+    eqHighDb: num(m.eqHighDb, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB),
+    filterPos: num(m.filterPos, -FILTER_POS_LIMIT, FILTER_POS_LIMIT),
+    filterOn: flag(m.filterOn, true),
+    muted: flag(m.muted, false),
+    clutched: flag(m.clutched, false),
+    fadedOut: flag(m.fadedOut, false),
   };
 }
 

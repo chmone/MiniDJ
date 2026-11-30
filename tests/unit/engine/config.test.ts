@@ -2,10 +2,10 @@ import { expect, test } from 'vitest';
 import { parseEngineConfig } from '../../../src/engine/protocol';
 import { DEFAULT_FEEL } from '../../../src/shared/actions';
 
-const defaults = { inputMatch: '', feel: DEFAULT_FEEL, testMode: false };
+const defaults = { inputMatch: '', feel: DEFAULT_FEEL, music: null, testMode: false };
 
 test('a well-formed configuration is kept', () => {
-  const c = { inputMatch: 'Fake', feel: { tapSeconds: 0.1, holdDelaySeconds: 0.5, holdSecondsCentreToEnd: 8 }, testMode: true };
+  const c = { inputMatch: 'Fake', feel: { tapSeconds: 0.1, holdDelaySeconds: 0.5, holdSecondsCentreToEnd: 8 }, music: null, testMode: true };
   expect(parseEngineConfig(JSON.stringify(c))).toEqual(c);
 });
 
@@ -20,8 +20,19 @@ test('each wrong field falls back on its own', () => {
   expect(parseEngineConfig(JSON.stringify({ inputMatch: 7, feel: { tapSeconds: 0.2, holdDelaySeconds: 'x' }, testMode: 'yes' }))).toEqual({
     inputMatch: '',
     feel: { ...DEFAULT_FEEL, tapSeconds: 0.2 },
+    music: null,
     testMode: false,
   });
   expect(parseEngineConfig(JSON.stringify({ inputMatch: 'Cable', feel: 3 }))).toEqual({ ...defaults, inputMatch: 'Cable' });
   expect(parseEngineConfig(JSON.stringify({ feel: { tapSeconds: -1, holdDelaySeconds: null, holdSecondsCentreToEnd: 1e400 } })).feel).toEqual(DEFAULT_FEEL);
+});
+
+test('the music settings a new engine starts with are read field by field', () => {
+  const music = { gainDb: -4, eqLowDb: 3.84, eqMidDb: -1.92, eqHighDb: 12, filterPos: -3, filterOn: false, muted: true, clutched: true, fadedOut: true };
+  expect(parseEngineConfig(JSON.stringify({ music })).music).toEqual(music);
+  expect(parseEngineConfig(JSON.stringify({ music: { gainDb: 40, eqLowDb: -99, eqMidDb: 'x', eqHighDb: null, filterPos: Number.NaN, filterOn: 'yes', muted: 1 } })).music)
+    .toEqual({ gainDb: 12, eqLowDb: -12, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, muted: false, clutched: false, fadedOut: false });
+  expect(parseEngineConfig(JSON.stringify({ music: 'loud' })).music).toBeNull();
+  expect(parseEngineConfig(JSON.stringify({})).music).toBeNull();
+  expect(parseEngineConfig(undefined).music).toBeNull();
 });
