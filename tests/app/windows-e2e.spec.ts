@@ -16,7 +16,7 @@
 //   MINIDJ_E2E_STEP      upgrade or uninstall: the job step that runs that test with MiniDJ running;
 //                        in the main run, unset, those two tests skip themselves
 import { expect, test } from '@playwright/test';
-import { spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -25,6 +25,7 @@ import type { AppState, EngineState } from '../../src/shared/state';
 import { longestSilence, type GapRecording } from '../support/gaps';
 import { launchApp, type AppHandle } from '../support/launch';
 import { removeDir } from '../support/removeDir';
+import { killedMiniDJ } from '../support/taskkill';
 
 const exe = process.env.MINIDJ_E2E_EXE!;
 const leg = process.env.MINIDJ_E2E_CABLE as 'fresh' | 'preinstalled' | 'declined' | undefined;
@@ -488,17 +489,6 @@ function playerCopy(name: string): string {
   return copy;
 }
 function tonePlayerCopy(): string { return playerCopy(TONE_EXE); }
-/**
- * Whether `taskkill /F /T /IM MiniDJ.exe` ended MiniDJ itself. Exit 0 is the plain case. Exit 128 is accepted
- * too when taskkill reports a SUCCESS line for a MiniDJ process that is not listed as "(child process of ...)":
- * one of the children it also tried to end (e.g. one already on its way out) could not be, while MiniDJ was.
- */
-function killedMiniDJ(r: SpawnSyncReturns<string>): boolean {
-  if (r.error) return false;
-  if (r.status === 0) return true;
-  if (r.status !== 128) return false;
-  return `${r.stdout ?? ''}${r.stderr ?? ''}`.split(/\r?\n/).some((l) => /^SUCCESS:.*\bPID \d+ has been terminated/.test(l.trim()) && !/child process of/.test(l));
-}
 
 // The final review, C1: switched on, a cable that Windows remembers as the default playback device is
 // the default again, and MiniDJ's engine plays on the default device: it would play into the cable and
