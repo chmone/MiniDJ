@@ -116,12 +116,22 @@ test("without Setup's yes the switch is off and cannot be used, and how to set t
   expect(sent).toEqual([{ cmd: 'cableSetupHelp' }, { cmd: 'cableSetupHelp' }]);
 });
 
-test('the guide table lists every keypad key with its action label', () => {
+test('the guide table lists every keypad key with its action label, then the * layer', () => {
   const s = sanitizeSettings({ musicKeys: { ...DEFAULT_SETTINGS.musicKeys, '/': 'music_normalize' } });
   const keys = guideKeys(s);
-  expect(keys).toHaveLength(16);
+  expect(keys).toHaveLength(31);
+  expect(keys.slice(0, 16).map((k) => k.key)).toEqual(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '/', '*', '-', '+', 'enter']);
   expect(keys).toContainEqual({ key: '9', label: 'Highs +1.92 dB' });
   expect(keys).toContainEqual({ key: 'enter', label: 'Toggle music filter' });
-  expect(keys).toContainEqual({ key: '*', label: 'No assignment' });
   expect(keys).toContainEqual({ key: '/', label: 'Normalize EQ and gain' });
+  expect(keys).toContainEqual({ key: '*', label: 'Hold for the second line' });
+  expect(keys).toContainEqual({ key: '*+9', label: 'Highs +6 dB' });
+  expect(keys).toContainEqual({ key: '*+7', label: 'EQ kill toggle' });
+  expect(keys).toContainEqual({ key: '*+enter', label: 'Filter to centre' });
+  expect(keys).toContainEqual({ key: '*+/', label: 'No assignment' });
+  expect(keys.some((k) => k.key === '*+*')).toBe(false);
+  expect(guideKeys(sanitizeSettings(null)).find((k) => k.key === '/')).toEqual({ key: '/', label: 'Reset all' });
+  const empty = Object.fromEntries(Object.keys(s.musicStarKeys).map((k) => [k, 'none']));
+  expect(guideKeys(sanitizeSettings({ musicStarKeys: empty })).find((k) => k.key === '*')).toEqual({ key: '*', label: 'No assignment' });
+  expect(guideKeys(sanitizeSettings({ musicKeys: { '*': 'clutch' } })).find((k) => k.key === '*')).toEqual({ key: '*', label: 'Clutch toggle' });
 });

@@ -4,12 +4,18 @@ import { clamp } from './math';
 export type KeypadKey = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '.' | '/' | '*' | '-' | '+' | 'enter';
 export const KEYPAD_KEYS: readonly KeypadKey[] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '/', '*', '-', '+', 'enter'];
 
+/** The keys that have a second action under the held `*`: every keypad key but `*` itself. */
+export type StarLayerKey = Exclude<KeypadKey, '*'>;
+export const STAR_LAYER_KEYS: readonly StarLayerKey[] = KEYPAD_KEYS.filter((k): k is StarLayerKey => k !== '*');
+
 export interface Settings {
   version: 2;
   hud: { view: 'compact' | 'large'; x: number | null; y: number | null; monitor: number; corner: 'bottom-left' | 'bottom-right'; opacity: number; guide: boolean };
   keypadSwitchOn: boolean;
   macroKeys: boolean;
   musicKeys: Record<KeypadKey, MusicActionId | 'none'>;
+  /** What each key does while `*` is held. */
+  musicStarKeys: Record<StarLayerKey, MusicActionId | 'none'>;
   feel: Feel;
   routedApps: string[];
   /** Whether the routed apps are sent through the cable into MiniDJ. */
@@ -34,7 +40,12 @@ export const DEFAULT_SETTINGS: Settings = deepFreeze<Settings>({
   musicKeys: {
     '0': 'filter_down', '.': 'filter_up', '2': 'low_down', '3': 'low_up', '5': 'mid_down', '6': 'mid_up',
     '8': 'high_down', '9': 'high_up', '1': 'music_down', '4': 'music_up', '7': 'music_mute',
-    '+': 'clutch', '-': 'bass_reset', '*': 'none', '/': 'none', 'enter': 'filter_toggle',
+    '+': 'clutch', '-': 'bass_reset', '*': 'none', '/': 'reset_all', 'enter': 'filter_toggle',
+  },
+  musicStarKeys: {
+    '8': 'high_down_big', '9': 'high_up_big', '5': 'mid_down_big', '6': 'mid_up_big', '2': 'low_down_big', '3': 'low_up_big',
+    '0': 'filter_down_big', '.': 'filter_up_big', '1': 'music_down_big', '4': 'music_up_big', '7': 'eq_kill', '-': 'eq_reset',
+    '+': 'music_bass_drop', 'enter': 'filter_center', '/': 'none',
   },
   feel: { ...DEFAULT_FEEL },
   routedApps: ['Spotify.exe'],
@@ -62,6 +73,7 @@ export function sanitizeSettings(raw: unknown): Settings {
   const r = isRecord(raw) ? raw : {};
   const hud = isRecord(r.hud) ? r.hud : {};
   const keys = isRecord(r.musicKeys) ? r.musicKeys : {};
+  const starKeys = isRecord(r.musicStarKeys) ? r.musicStarKeys : {};
   const feel = isRecord(r.feel) ? r.feel : {};
 
   // A file of another version was written in full by an earlier MiniDJ with that version's defaults:
@@ -70,6 +82,12 @@ export function sanitizeSettings(raw: unknown): Settings {
   const musicKeys = {} as Settings['musicKeys'];
   for (const k of KEYPAD_KEYS) {
     musicKeys[k] = k in keys ? oneOf(keys[k], [...MUSIC_ACTIONS, 'none'], 'none') : d.musicKeys[k];
+  }
+  // A preview file left / unassigned; it now means Reset all there too.
+  if (migrate && musicKeys['/'] === 'none') musicKeys['/'] = d.musicKeys['/'];
+  const musicStarKeys = {} as Settings['musicStarKeys'];
+  for (const k of STAR_LAYER_KEYS) {
+    musicStarKeys[k] = k in starKeys ? oneOf(starKeys[k], [...MUSIC_ACTIONS, 'none'], 'none') : d.musicStarKeys[k];
   }
 
   const routedApps = Array.isArray(r.routedApps)
@@ -95,6 +113,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     keypadSwitchOn: bool(r.keypadSwitchOn, d.keypadSwitchOn),
     macroKeys: bool(r.macroKeys, d.macroKeys),
     musicKeys,
+    musicStarKeys,
     feel: {
       tapSeconds: num(feel.tapSeconds, d.feel.tapSeconds, 0.01, 0.5),
       holdDelaySeconds: num(migrate && feel.holdDelaySeconds === 0.35 ? d.feel.holdDelaySeconds : feel.holdDelaySeconds, d.feel.holdDelaySeconds, 0.1, 2),

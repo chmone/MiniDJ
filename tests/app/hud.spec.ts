@@ -25,10 +25,30 @@ const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 test('the keybind guide opens with the HUD and shows the key table from the settings', async () => {
   const h = await launchApp(); const guide = await h.windowByPath('/guide/');
-  await expect(guide.getByTestId('guide-key-9')).toContainText('Highs +1.92 dB'); await expect(guide.getByTestId('guide-key-enter')).toContainText('Toggle music filter');
-  await expect(guide.getByTestId('guide-key-*')).toContainText('No assignment');
-  await guide.screenshot({ path: 'test-results/guide.png' });
-  await h.close();
+  try {
+    await expect(guide.getByTestId('guide-key-9')).toContainText('Highs +1.92 dB'); await expect(guide.getByTestId('guide-key-enter')).toContainText('Toggle music filter');
+    await expect(guide.getByTestId('guide-key-/')).toContainText('Reset all'); await expect(guide.getByTestId('guide-key-*')).toContainText('Hold for the second line');
+    await guide.screenshot({ path: 'test-results/guide.png' });
+  } finally { await h.close(); }
+});
+test('the guide shows the * layer on a second line of each key, with a legend, and nothing in it is cut off', async () => {
+  const h = await launchApp(); const guide = await h.windowByPath('/guide/');
+  try {
+    await expect(guide.getByTestId('guide-star-9')).toHaveText('Highs +6 dB');
+    await expect(guide.getByTestId('guide-star-7')).toHaveText('EQ kill toggle');
+    await expect(guide.getByTestId('guide-star-enter')).toHaveText('Filter to centre');
+    await expect(guide.getByTestId('guide-star-+')).toHaveText('Bass drop / boost');
+    await expect(guide.getByTestId('guide-star-/')).toHaveText('');
+    await expect(guide.getByTestId('guide-star-*')).toHaveCount(0);
+    await expect(guide.getByTestId('guide-legend')).toHaveText('Second line: hold *');
+    expect(await h.main<number[]>(`${GUIDE}.getSize()`)).toEqual([366, 318]);
+    // Every cell, and everything in it, shows whole: nothing overflows its box.
+    const cutOff = await guide.evaluate(() => [...document.querySelectorAll('.guide-head, .key, .key *')]
+      .filter((el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)
+      .map((el) => el.getAttribute('data-testid') ?? el.className));
+    expect(cutOff).toEqual([]);
+    await guide.screenshot({ path: 'test-results/guide-star-layer.png' });
+  } finally { await h.close(); }
 });
 
 test('closing the HUD window hides it, and it comes back live', async () => {

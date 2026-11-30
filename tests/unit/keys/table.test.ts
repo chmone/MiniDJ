@@ -1,12 +1,21 @@
 import { expect, test } from 'vitest';
 import { MOD_CTRL } from '../../../src/keys/keyIds'; import { buildKeyTable } from '../../../src/keys/table'; import { DEFAULT_SETTINGS } from '../../../src/shared/settings';
-test('one entry per assigned key', () => { const t = buildKeyTable({ musicKeys: DEFAULT_SETTINGS.musicKeys, macroKeys: false }); expect(t).toHaveLength(14); expect(t).toContainEqual({ key: 'kp:enter', mods: 0, numLockOff: true }); expect(t.some((e) => e.key === 'kp:/' || e.key === 'kp:*')).toBe(false); });
-test('macro keys add Ctrl entries that ignore Num Lock', () => { const t = buildKeyTable({ musicKeys: DEFAULT_SETTINGS.musicKeys, macroKeys: true }); expect(t).toHaveLength(28); expect(t).toContainEqual({ key: 'kp:8', mods: MOD_CTRL, numLockOff: false }); });
+const rules = (macroKeys = false) => ({ musicKeys: DEFAULT_SETTINGS.musicKeys, musicStarKeys: DEFAULT_SETTINGS.musicStarKeys, macroKeys });
+test('one entry per captured key: with the defaults, all sixteen', () => { const t = buildKeyTable(rules()); expect(t).toHaveLength(16); expect(t).toContainEqual({ key: 'kp:enter', mods: 0, numLockOff: true }); expect(t).toContainEqual({ key: 'kp:/', mods: 0, numLockOff: true }); expect(t).toContainEqual({ key: 'kp:*', mods: 0, numLockOff: true }); });
+test('macro keys add Ctrl entries that ignore Num Lock', () => { const t = buildKeyTable(rules(true)); expect(t).toHaveLength(32); expect(t).toContainEqual({ key: 'kp:8', mods: MOD_CTRL, numLockOff: false }); expect(t).toContainEqual({ key: 'kp:*', mods: MOD_CTRL, numLockOff: false }); });
 test('plain entries come first, in keypad order, then the Ctrl entries', () => {
-  const t = buildKeyTable({ musicKeys: DEFAULT_SETTINGS.musicKeys, macroKeys: true });
-  expect(t.slice(0, 14).every((e) => e.mods === 0)).toBe(true);
-  expect(t.slice(14).every((e) => e.mods === MOD_CTRL)).toBe(true);
+  const t = buildKeyTable(rules(true));
+  expect(t.slice(0, 16).every((e) => e.mods === 0)).toBe(true);
+  expect(t.slice(16).every((e) => e.mods === MOD_CTRL)).toBe(true);
   expect(t[0]?.key).toBe('kp:0');
-  expect(t[13]?.key).toBe('kp:enter');
-  expect(t[14]?.key).toBe('kp:0');
+  expect(t[15]?.key).toBe('kp:enter');
+  expect(t[16]?.key).toBe('kp:0');
+});
+test('* is captured whenever its layer has an assignment or it has an action of its own, and an unassigned key is not', () => {
+  const s = { ...rules(), musicKeys: { ...DEFAULT_SETTINGS.musicKeys, '/': 'none' as const } };
+  expect(buildKeyTable(s).some((e) => e.key === 'kp:/')).toBe(false); expect(buildKeyTable(s)).toContainEqual({ key: 'kp:*', mods: 0, numLockOff: true });
+  const empty = Object.fromEntries(Object.keys(s.musicStarKeys).map((k) => [k, 'none'])) as typeof s.musicStarKeys;
+  expect(buildKeyTable({ ...s, musicStarKeys: empty }).some((e) => e.key === 'kp:*')).toBe(false);
+  expect(buildKeyTable({ ...s, musicStarKeys: { ...empty, '9': 'clutch' } })).toContainEqual({ key: 'kp:*', mods: 0, numLockOff: true });
+  expect(buildKeyTable({ ...s, musicKeys: { ...s.musicKeys, '*': 'clutch' }, musicStarKeys: empty })).toContainEqual({ key: 'kp:*', mods: 0, numLockOff: true });
 });

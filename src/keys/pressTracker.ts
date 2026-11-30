@@ -1,16 +1,15 @@
 import type { ActionEvent, MusicActionId } from '../shared/actions';
-import type { Settings } from '../shared/settings';
-import { ENTER_TAP_MAX_MS, MOD_ALT, MOD_CTRL, MOD_ENTER, MOD_SHIFT, MOD_WIN, type KeyEvent, type KeyId } from './keyIds';
+import type { KeypadKey, Settings } from '../shared/settings';
+import { ENTER_TAP_MAX_MS, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN, type KeyEvent, type KeyId } from './keyIds';
+import { KEY_LAYERS, layerInUse, type KeyLayer } from './layers';
 
-type Rules = Pick<Settings, 'musicKeys' | 'macroKeys'>;
+type Rules = Pick<Settings, 'musicKeys' | 'musicStarKeys' | 'macroKeys'>;
 
 /** What a key's press started. Looked up again on release so that down and up always pair. */
 type Held =
   | { kind: 'silent' }
   | { kind: 'action'; id: MusicActionId }
-  | { kind: 'enter'; id: MusicActionId | null; pressedAt: number; cancelled: boolean };
-
-const ENTER: KeyId = 'kp:enter';
+  | { kind: 'layer'; layer: KeyLayer; id: MusicActionId | null; pressedAt: number; cancelled: boolean };
 
 export class PressTracker {
   private rules: Rules;
@@ -38,32 +37,47 @@ export class PressTracker {
 
   private press(ev: KeyEvent): ActionEvent[] {
     if (this.held.has(ev.key)) return [];
+    const name = ev.key.slice(3) as KeypadKey;
 
-    const enterHeld = ev.key !== ENTER && this.held.get(ENTER);
-    if (enterHeld || (ev.mods & MOD_ENTER) !== 0) {
-      // Enter layer: no assignments yet. It still spoils Enter's tap.
-      for (const h of this.held.values()) if (h.kind === 'enter') h.cancelled = true;
-      this.held.set(ev.key, { kind: 'silent' });
-      return [];
+    const layer = this.layerOf(ev);
+    if (layer) {
+      // Whatever it does, it spoils the taps of the layer keys held now.
+      for (const h of this.held.values()) if (h.kind === 'layer') h.cancelled = true;
+      const assigned = this.modsAllowed(ev.mods) ? layer.table(this.rules)[name] : undefined;
+      return this.start(ev, assigned);
     }
 
     if (!this.modsAllowed(ev.mods)) {
       this.held.set(ev.key, { kind: 'silent' });
       return [];
     }
-
-    const assigned = this.rules.musicKeys[ev.key.slice(3) as keyof Rules['musicKeys']];
-    const id = assigned === 'none' ? null : assigned;
-    if (ev.key === ENTER) {
-      this.held.set(ev.key, { kind: 'enter', id, pressedAt: ev.timeMs, cancelled: false });
+    const assigned = this.rules.musicKeys[name];
+    const own = KEY_LAYERS.find((l) => l.key === name);
+    if (own && layerInUse(own, this.rules)) {
+      this.held.set(ev.key, { kind: 'layer', layer: own, id: assigned === 'none' ? null : assigned, pressedAt: ev.timeMs, cancelled: false });
       return [];
     }
-    if (id === null) {
+    return this.start(ev, assigned);
+  }
+
+  /**
+   * The layer a pressed key belongs to: that of the first layer key held here, or else the one whose
+   * bit the hook set on the key. A key never starts a layer itself, so Enter pressed under `*` is the
+   * `*` layer's Enter.
+   */
+  private layerOf(ev: KeyEvent): KeyLayer | null {
+    for (const h of this.held.values()) if (h.kind === 'layer') return h.layer;
+    return KEY_LAYERS.find((l) => (ev.mods & l.bit) !== 0) ?? null;
+  }
+
+  /** Holds the key as an action's down, or as silent when nothing is assigned. */
+  private start(ev: KeyEvent, assigned: MusicActionId | 'none' | undefined): ActionEvent[] {
+    if (assigned === undefined || assigned === 'none') {
       this.held.set(ev.key, { kind: 'silent' });
       return [];
     }
-    this.held.set(ev.key, { kind: 'action', id });
-    return [{ id, phase: 'down' }];
+    this.held.set(ev.key, { kind: 'action', id: assigned });
+    return [{ id: assigned, phase: 'down' }];
   }
 
   private release(ev: KeyEvent): ActionEvent[] {
@@ -71,7 +85,8 @@ export class PressTracker {
     if (!h) return [];
     this.held.delete(ev.key);
     if (h.kind === 'action') return [{ id: h.id, phase: 'up' }];
-    if (h.kind === 'enter' && h.id !== null && !h.cancelled && ev.timeMs - h.pressedAt < ENTER_TAP_MAX_MS) {
+    // Serves both layer keys: a quick lone tap of one acts as the key itself.
+    if (h.kind === 'layer' && h.id !== null && !h.cancelled && ev.timeMs - h.pressedAt < ENTER_TAP_MAX_MS) {
       return [{ id: h.id, phase: 'down' }, { id: h.id, phase: 'up' }];
     }
     return [];

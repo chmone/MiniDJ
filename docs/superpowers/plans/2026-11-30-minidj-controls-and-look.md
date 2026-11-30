@@ -850,4 +850,4 @@ Expected: all pass, the existing layout tests included ("long filter texts fit b
 
 ## Amendments made during execution
 
-(None yet.)
+- Task 3: `KEY_LAYERS` in `src/keys/layers.ts` and the guide's `guide-enter-<k>` ids are what the paused tape plan's Task 7 reuses (its `guide-layer-<k>` becomes `guide-enter-<k>`); a layer key pressed with modifiers a plain key would not accept is silent and starts no layer.

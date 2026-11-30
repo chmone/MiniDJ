@@ -161,6 +161,10 @@ body {
   cursor: pointer;
 }
 
+.guide-legend + .guide-close {
+  margin-left: 0;
+}
+
 .guide-close:hover {
   background: var(--panel);
   color: var(--text);
@@ -178,27 +182,43 @@ body {
 .key {
   box-sizing: border-box;
   min-width: 0;
-  padding: 6px 7px;
+  padding: 4px 6px;
   border-radius: 6px;
   background: var(--panel);
   border: 1px solid transparent;
   overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
 }
 
 .key-name {
-  font-size: 13px;
+  float: left;
+  margin-right: 5px;
+  font-size: 12px;
+  line-height: 12px;
   font-weight: 700;
-  line-height: 1;
   color: var(--blue);
 }
 
 .key-label {
+  display: block;
   font-size: 10px;
-  line-height: 1.2;
+  line-height: 12px;
   color: var(--text);
+}
+
+.key-layer {
+  display: block;
+  clear: both;
+  margin-top: 1px;
+  font-size: 9px;
+  line-height: 11px;
+  color: var(--muted);
+}
+
+.guide-legend {
+  margin-left: auto;
+  margin-right: 8px;
+  font-size: 10px;
+  color: var(--muted);
 }
 
 .key.unassigned {
@@ -207,7 +227,8 @@ body {
 }
 
 .key.unassigned .key-name,
-.key.unassigned .key-label {
+.key.unassigned .key-label,
+.key.unassigned .key-layer {
   color: var(--dim);
 }
 

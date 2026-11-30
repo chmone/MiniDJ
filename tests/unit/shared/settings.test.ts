@@ -1,13 +1,13 @@
 import { expect, test } from 'vitest';
 import { DEFAULT_FEEL } from '../../../src/shared/actions';
-import { DEFAULT_SETTINGS, KEYPAD_KEYS, sanitizeSettings } from '../../../src/shared/settings';
+import { DEFAULT_SETTINGS, KEYPAD_KEYS, STAR_LAYER_KEYS, sanitizeSettings } from '../../../src/shared/settings';
 test('garbage becomes defaults', () => { for (const raw of [null, 5, 'x', [], { hud: 7, musicKeys: 'no', feel: null }]) expect(sanitizeSettings(raw)).toEqual(DEFAULT_SETTINGS); });
 test('valid fields survive and invalid ones are replaced one by one', () => {
   const s = sanitizeSettings({ hud: { view: 'compact', opacity: 7, corner: 'top', x: 10, y: 'a' }, macroKeys: true, musicKeys: { '8': 'clutch', '9': 'explode' }, feel: { tapSeconds: 99, holdDelaySeconds: 0.5 }, routedApps: ['a.exe', '', 3] });
   expect(s.hud.view).toBe('compact'); expect(s.hud.opacity).toBe(1); expect(s.hud.corner).toBe('bottom-right'); expect(s.hud.x).toBe(10); expect(s.hud.y).toBeNull(); expect(s.macroKeys).toBe(true);
   expect(s.musicKeys['8']).toBe('clutch'); expect(s.musicKeys['9']).toBe('none'); expect(s.musicKeys['5']).toBe('mid_down'); expect(s.feel).toEqual({ tapSeconds: 0.5, holdDelaySeconds: 0.5, holdSecondsCentreToEnd: 2 }); expect(s.routedApps).toEqual(['a.exe']);
 });
-test('the defaults are the HUD layout', () => { expect(DEFAULT_SETTINGS.musicKeys).toMatchObject({ '8': 'high_down', '9': 'high_up', '0': 'filter_down', '.': 'filter_up', '7': 'music_mute', '+': 'clutch', '-': 'bass_reset', 'enter': 'filter_toggle', '/': 'none', '*': 'none' }); });
+test('the defaults are the HUD layout', () => { expect(DEFAULT_SETTINGS.musicKeys).toMatchObject({ '8': 'high_down', '9': 'high_up', '0': 'filter_down', '.': 'filter_up', '7': 'music_mute', '+': 'clutch', '-': 'bass_reset', 'enter': 'filter_toggle', '/': 'reset_all', '*': 'none' }); });
 
 test('the result shares nothing with the defaults or the input, and the defaults cannot be changed', () => {
   const a = sanitizeSettings(null);
@@ -73,4 +73,19 @@ test('a file from the preview (version 1) takes the new hold timings, and keeps 
   // Saved by this version, the old timings are a choice and stay.
   expect(sanitizeSettings({ version: 2, feel: { holdDelaySeconds: 0.35, holdSecondsCentreToEnd: 6 } }).feel).toEqual({ tapSeconds: 0.06, holdDelaySeconds: 0.35, holdSecondsCentreToEnd: 6 });
   expect(sanitizeSettings(sanitizeSettings(preview))).toEqual(sanitizeSettings(preview));
+});
+test('the * layer has its defaults, and is checked key by key like the plain keys', () => {
+  expect(DEFAULT_SETTINGS.musicStarKeys).toEqual({ '0': 'filter_down_big', '1': 'music_down_big', '2': 'low_down_big', '3': 'low_up_big', '4': 'music_up_big', '5': 'mid_down_big', '6': 'mid_up_big', '7': 'eq_kill', '8': 'high_down_big', '9': 'high_up_big', '.': 'filter_up_big', '/': 'none', '-': 'eq_reset', '+': 'music_bass_drop', enter: 'filter_center' });
+  const s = sanitizeSettings({ musicStarKeys: { '9': 'clutch', '8': 'nonsense', '*': 'clutch', zzz: 'clutch' } });
+  expect(Object.keys(s.musicStarKeys).sort()).toEqual([...STAR_LAYER_KEYS].sort()); expect(STAR_LAYER_KEYS).toHaveLength(15);
+  expect(s.musicStarKeys['9']).toBe('clutch'); expect(s.musicStarKeys['8']).toBe('none'); expect(s.musicStarKeys['5']).toBe('mid_down_big');
+  expect(sanitizeSettings({ musicStarKeys: 'no' }).musicStarKeys).toEqual(DEFAULT_SETTINGS.musicStarKeys);
+});
+test('a file from the preview (version 1) gets Reset all on /, and keeps what was chosen', () => {
+  const preview = { version: 1, musicKeys: { ...DEFAULT_SETTINGS.musicKeys, '/': 'none', '8': 'clutch' } };
+  const s = sanitizeSettings(preview);
+  expect(s.musicKeys['/']).toBe('reset_all'); expect(s.musicKeys['8']).toBe('clutch'); expect(s.musicStarKeys).toEqual(DEFAULT_SETTINGS.musicStarKeys);
+  expect(sanitizeSettings({ version: 1, musicKeys: { '/': 'clutch' } }).musicKeys['/']).toBe('clutch');
+  // Saved by this version, a cleared / stays cleared.
+  expect(sanitizeSettings({ version: 2, musicKeys: { '/': 'none' } }).musicKeys['/']).toBe('none');
 });

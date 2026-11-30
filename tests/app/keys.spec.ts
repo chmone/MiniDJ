@@ -36,3 +36,17 @@ test('losing focus while holding stops the turn', async () => {
     const v = await high(h); await new Promise((r) => setTimeout(r, 1000)); expect(await high(h)).toBeCloseTo(v, 1);
   } finally { await h.close(); }
 });
+test('* held with a key makes a big move, * alone does nothing, and / brings everything home', async () => {
+  const h = await launchApp();
+  try {
+    const hud = await h.windowByPath('/hud/'); await hud.bringToFront(); await hud.getByTestId('hud-root').click();
+    const music = async () => (await h.engineState())!.music;
+    await expect.poll(async () => (await h.engineState()) !== null).toBe(true);
+    await hud.keyboard.press('NumpadMultiply'); await new Promise((r) => setTimeout(r, 500)); expect(await high(h)).toBe(0);
+    await hud.keyboard.down('NumpadMultiply'); await hud.keyboard.press('Numpad9'); await hud.keyboard.press('Numpad1'); await hud.keyboard.up('NumpadMultiply');
+    await expect.poll(async () => { const m = await music(); return [m.eqHighDb, m.gainDb]; }).toEqual([6, -6]);
+    await hud.keyboard.press('Numpad7'); await expect.poll(async () => (await music()).muted).toBe(true);
+    await hud.keyboard.press('NumpadDivide');
+    await expect.poll(async () => { const m = await music(); return [m.eqHighDb, m.gainDb, m.muted]; }).toEqual([0, 0, false]);
+  } finally { await h.close(); }
+});

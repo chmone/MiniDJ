@@ -151,3 +151,16 @@ test('with no helper to be found, MiniDJ\'s own window still gives keys, and the
   await hud.getByTestId('hud-root').click(); await hud.keyboard.press('Numpad9'); await expect.poll(() => high(h), LONG).toBeCloseTo(1.92, 1);
   await h.close();
 });
+test('through the hook, * held then a key gives the * layer, and so does a key carrying the * bit', async () => {
+  const f = fakeHelper(); const h = await launchOnHook(f);
+  try {
+    const entries = f.read().keyConfigs!.at(-1)!.entries;
+    expect(entries).toContainEqual({ k: 'kp:*', m: 0, nl: true }); expect(entries).toContainEqual({ k: 'kp:/', m: 0, nl: true });
+    f.send('{"k":"kp:*","m":0,"d":true}', '{"k":"kp:9","m":0,"d":true}', '{"k":"kp:9","m":0,"d":false}', '{"k":"kp:*","m":0,"d":false}');
+    await expect.poll(() => high(h), LONG).toBeCloseTo(6, 5);
+    f.send('{"k":"kp:3","m":32,"d":true}', '{"k":"kp:3","m":32,"d":false}');
+    await expect.poll(async () => (await h.engineState())!.music.eqLowDb, LONG).toBeCloseTo(6, 5);
+    f.send('{"k":"kp:/","m":0,"d":true}', '{"k":"kp:/","m":0,"d":false}');
+    await expect.poll(async () => { const m = (await h.engineState())!.music; return [m.eqHighDb, m.eqLowDb]; }, LONG).toEqual([0, 0]);
+  } finally { await h.close(); }
+});
