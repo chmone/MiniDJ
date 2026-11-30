@@ -99,6 +99,20 @@ function printSessions(label: string, exeName: string): void {
   say(`sessions of ${exeName} ${label}: ${mine.length ? mine.map((x) => `[${x.pid}] ${x.device}${x.active ? ' (active)' : ' (inactive)'}`).join('; ') : 'none'}`);
 }
 interface SessionRow { pid: number; exe: string; device: string; deviceId: string; active: boolean }
+/**
+ * Awaits `poll` (the wait for the routed tone), then prints the sessions of `exeName` under `label`; if
+ * the poll fails, prints them under `label` with "(the tone was not heard)" and fails with the poll's
+ * error. Whatever `poll` times is so timed before the listing.
+ */
+async function printSessionsAfter(label: string, exeName: string, poll: () => Promise<void>): Promise<void> {
+  try {
+    await poll();
+  } catch (e) {
+    printSessions(`${label} (the tone was not heard)`, exeName);
+    throw e;
+  }
+  printSessions(label, exeName);
+}
 
 /** Every endpoint of the cable (both sides and "CABLE In 16ch") as `name: state`, from one `audio cable status`. */
 function cableEndpoints(): string[] {
@@ -506,7 +520,7 @@ test('a cable remembered as the default is not left the default: Scream is the d
     await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
     printSessions('when MiniDJ held the cable', TONE_EXE);
     await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
-    printSessions('after the probe', TONE_EXE); await sleep(4000); printSessions('4 s later', TONE_EXE); await routingNow(app);
+    printSessions('after the probe', TONE_EXE);
     // Through MiniDJ, and played on Scream: muted, Scream is silent; unmuted, the tone is on Scream again.
     await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeLessThan(-70);
     await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeGreaterThan(-45);
@@ -577,9 +591,10 @@ test('a routed app plays through MiniDJ, and survives MiniDJ being killed', asyn
 });
 
 // The owner's follow-up: MiniDJ killed while it holds the cable leaves the routed app's route in Windows'
-// memory. The next MiniDJ switches the cable on, and Windows moves the app onto it at once, whether or not
-// MiniDJ is listening yet. This measures the silence the app then has on the speakers, in 20 ms windows,
-// from a recording that starts before the new MiniDJ does. Its figure goes in docs/windows-proofs.md.
+// memory. The next MiniDJ first clears that route, so switching the cable on does not move the app before
+// MiniDJ listens; MiniDJ then routes the app once it hears the cable. This measures the silence the app
+// then has on the speakers, in 20 ms windows, from a recording that starts before the new MiniDJ does. Its
+// figure goes in docs/windows-proofs.md.
 test('after MiniDJ is killed, the next MiniDJ takes the routed app back with only a short silence', async () => {
   test.skip(!managed, 'the declined leg: MiniDJ may not use the cable');
   test.setTimeout(240000);
@@ -605,9 +620,10 @@ test('after MiniDJ is killed, the next MiniDJ takes the routed app back with onl
     const launchedAt = Date.now();
     second = await launchApp({ executablePath: exe, env }); const b = second;
     await expect.poll(async () => (await routingNow(b)).holding, { timeout: 30000 }).toBe(true);
-    printSessions('when the new MiniDJ held the cable', CRASH_EXE); await sleep(4000); printSessions('4 s later', CRASH_EXE); await routingNow(b);
-    await expect.poll(() => probe440(b), { timeout: 30000 }).toBeGreaterThan(-45);
-    say(`the new MiniDJ heard the tone ${Date.now() - launchedAt} ms after its launch began`);
+    await printSessionsAfter('when the new MiniDJ heard the tone', CRASH_EXE, async () => {
+      await expect.poll(() => probe440(b), { timeout: 30000 }).toBeGreaterThan(-45);
+      say(`the new MiniDJ heard the tone ${Date.now() - launchedAt} ms after its launch began`);
+    });
     const r = await recording;
     expect(r.status).toBe(0);
     const s = longestSilence(r.json as GapRecording, { fromMs: launchedAt });
@@ -662,9 +678,10 @@ test('Windows going to sleep lets go of the cable, and waking takes the routed a
     const wokeAt = Date.now();
     await app.app.evaluate(({ powerMonitor }) => { powerMonitor.emit('resume'); });
     await expect.poll(async () => (await routingNow(app)).holding, { timeout: 15000 }).toBe(true); const holdMs = Date.now() - wokeAt;
-    printSessions('after the wake, once MiniDJ held the cable', SLEEP_EXE); await sleep(4000); printSessions('4 s later', SLEEP_EXE); await routingNow(app);
-    await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45); const heardMs = Date.now() - wokeAt;
-    say(`after the wake event: MiniDJ held the cable at ${holdMs} ms and heard the tone at ${heardMs} ms`);
+    await printSessionsAfter('after the wake, when MiniDJ heard the tone', SLEEP_EXE, async () => {
+      await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45); const heardMs = Date.now() - wokeAt;
+      say(`after the wake event: MiniDJ held the cable at ${holdMs} ms and heard the tone at ${heardMs} ms`);
+    });
     await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70);
     await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeGreaterThan(-45);
     const exited = app.waitForExit(); await app.main('__minidj.bus.command({ cmd: "quit" })'); await exited;

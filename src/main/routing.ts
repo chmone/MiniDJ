@@ -23,6 +23,12 @@ export const WAKE_WINDOW_MS = 30000;
 export const WAKE_RETRY_MS = 2000;
 /** Asleep, an engine that has passed audio this long since the sleep notice counts as a wake. */
 export const AWAKE_BY_FLOW_MS = 30000;
+/**
+ * Asleep, the AWAKE_BY_FLOW_MS count runs only on engine reports that keep coming: a gap of more than
+ * this between two starts it again, and the last must be no older than this. The clock may count on
+ * through a real sleep, so a report sent just before it must not stand for the whole sleep.
+ */
+export const REPORT_GAP_MS = 2000;
 /** A routed app still elsewhere this long after it was first routed is reported. */
 export const NOT_FOLLOWING_AFTER_MS = 6000;
 
@@ -66,8 +72,9 @@ const MAX_LOGGED = 50;
  * switches the cable off) when the engine stops flowing, Windows stops letting MiniDJ record (the
  * microphone is blocked), the input goes missing, no playback device but the cable is left, routing
  * is switched off, no guard is watching, the cable is found switched off by someone else (see
- * `recheckCable()`), Windows goes to sleep (`suspend()`, until `resume()`), or `stop()` is called. All
- * decisions happen in `tick()`; `onEngine()` only records.
+ * `recheckCable()`), Windows goes to sleep (`suspend()`, until the wake: `resume()`, or AWAKE_BY_FLOW_MS
+ * of flowing engine reports that kept coming while asleep), or `stop()` is called. All decisions happen
+ * in `tick()`; `onEngine()` only records.
  * Neither throws: helper failures are logged once per distinct message. A helper call that fails
  * while the cable may be on leaves the manager switching it off on every tick until that succeeds.
  * Emits 'state' with each new RoutingState.
@@ -104,6 +111,9 @@ export class RoutingManager extends EventEmitter {
   /** The engine stopped answering (its state was forced stale) or is gone: let go without waiting. */
   private engineLost = false;
   private flowSince: number;
+  /** When the engine's last live report came, and since when its live reports have come with no gap over REPORT_GAP_MS. */
+  private lastReportAt = -Infinity;
+  private reportsSince = -Infinity;
   private input: InputStatus = 'starting';
   /** Whether the engine hears the input (`ok` or `silent`), and since when that has been so. */
   private heard = false;
@@ -189,8 +199,9 @@ export class RoutingManager extends EventEmitter {
 
   /**
    * Windows is going to sleep: lets go (routes cleared, then the cable off), or switches off a cable
-   * that is or may be on, and takes nothing until `resume()`. Ticks meanwhile only try again a
-   * switch-off that failed, and name no problem. Asleep already, or without a helper, it does nothing.
+   * that is or may be on, and takes nothing until the wake: `resume()`, or AWAKE_BY_FLOW_MS of flowing
+   * engine reports that kept coming. Ticks meanwhile try again a switch-off that failed and check for
+   * that flow, and name no problem. Asleep already, or without a helper, it does nothing.
    */
   async suspend(): Promise<void> {
     if (this.stopped) return;
@@ -220,7 +231,12 @@ export class RoutingManager extends EventEmitter {
     });
   }
 
-  /** The wake: the cable is taken again once the engine has passed audio for RETAKE_AFTER_MS from now. */
+  /**
+   * The wake, by `resume()` or by AWAKE_BY_FLOW_MS of flowing engine reports that kept coming while
+   * asleep: the flow count starts again at the engine's next report, the cable is taken again once the
+   * engine has passed audio for RETAKE_AFTER_MS (and RETAKE_AFTER_MS from now at the earliest), and for
+   * WAKE_WINDOW_MS a refused take-hold is tried again every WAKE_RETRY_MS.
+   */
   private wake(): void {
     const now = this.now();
     this.released = 'engine';
@@ -246,6 +262,10 @@ export class RoutingManager extends EventEmitter {
   onEngine(s: EngineState | null, stale = false): void {
     const now = this.now();
     this.engineLost = s === null || stale;
+    if (s !== null && !stale) {
+      if (now - this.lastReportAt > REPORT_GAP_MS) this.reportsSince = now;
+      this.lastReportAt = now;
+    }
     const flowing = !!s && s.audioFlowing === true;
     if (flowing !== this.flowing) {
       this.flowing = flowing;
@@ -314,7 +334,8 @@ export class RoutingManager extends EventEmitter {
     // Asleep: nothing is taken before the wake, and no problem is named.
     if (this.released === 'asleep') {
       if (this.needOff) await this.switchOff();
-      if (this.flowing && now - this.flowSince >= AWAKE_BY_FLOW_MS) {
+      // Only reports that kept coming count (see REPORT_GAP_MS).
+      if (this.flowing && now - this.lastReportAt <= REPORT_GAP_MS && now - Math.max(this.flowSince, this.reportsSince) >= AWAKE_BY_FLOW_MS) {
         this.event(`Windows said it was going to sleep, but the engine has passed audio for ${AWAKE_BY_FLOW_MS / 1000} s since: taken as awake`, true);
         this.wake();
       }
@@ -387,6 +408,7 @@ export class RoutingManager extends EventEmitter {
       : this.released === 'unguarded' ? 'a guard is watching again'
       : this.released === 'engine' ? (this.waking ? 'Windows has woken up' : 'the engine passes audio again')
       : this.problem === 'mic-blocked' ? 'the microphone may be used again'
+      : this.waking ? 'Windows has woken up'
       : 'trying again';
     await this.takeHold(why);
   }

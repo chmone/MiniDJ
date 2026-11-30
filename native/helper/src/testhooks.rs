@@ -1,5 +1,5 @@
 //! The helper's test hooks (portable, so they are tested everywhere). Like the app's, each counts only
-//! in a test run (MINIDJ_TEST=1): an installed helper never sees one.
+//! in a test run (MINIDJ_TEST=1): outside one, the helper takes no test setting from its environment.
 
 /// The longest stall a test may ask for: ten minutes.
 const MAX_STALL_MS: u64 = 600_000;

@@ -2,7 +2,7 @@ import { expect, test, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { RoutingState } from '../../../src/shared/state';
 import { beatHealthy } from '../../../src/main/helper/guardClient';
-import { AWAKE_BY_FLOW_MS, giveBackForQuit, RELEASE_AFTER_MS, WAKE_RETRY_MS, WAKE_WINDOW_MS } from '../../../src/main/routing';
+import { AWAKE_BY_FLOW_MS, giveBackForQuit, RELEASE_AFTER_MS, REPORT_GAP_MS, WAKE_RETRY_MS, WAKE_WINDOW_MS } from '../../../src/main/routing';
 import { attachRouting, RoutingManager } from '../../../src/main/routing'; import type { AudioCtl, SessionInfo } from '../../../src/main/helper/audioCtl'; import type { EngineState } from '../../../src/shared/state';
 /**
  * The sound controls, behaving as Windows does. `defaultIsCable`: the cable is the default playback
@@ -33,6 +33,12 @@ test('an app playing on the speakers beside an old inactive session on the cable
   const { m, at } = make(f); await m.start(); await at(0, eng(true)); await at(2000, eng(true));
   expect(f.calls).toContain('set 10');
   expect(m.state).toMatchObject({ holding: true, apps: ['Spotify.exe'], problem: null });
+});
+test('an app playing on the cable beside an old inactive session on the speakers is left alone', async () => {
+  const f = new Fake(); f.follow = false; f.sessionsNow = [{ ...spotify(), active: false }, { ...spotify(), deviceId: 'cable', device: 'CABLE Input' }];
+  const { m, at } = make(f); await m.start();
+  for (let t = 0; t <= 8500; t += 500) await at(t, eng(true));
+  expect(f.calls).not.toContain('set 10'); expect(m.state).toMatchObject({ holding: true, apps: ['Spotify.exe'], problem: null });
 });
 test('a paused app is routed only when none of its sessions is on the cable', async () => {
   const f = new Fake(); f.follow = false;
@@ -632,6 +638,15 @@ test('a refusal that stays the same is told once, even though the cleared routes
   expect(events.filter((e) => e === 'did not take hold of the cable: a helper call failed')).toHaveLength(1);
   expect(events.filter((e) => e.startsWith('cleared the routes')).length).toBeGreaterThan(1);
 });
+test('a route clear that fails does not hold back the take-hold, is logged once, and no cleared line is told', async () => {
+  class NoClear extends Fake { override async routeClear(pid: number): Promise<number[]> { this.calls.push(`clear ${pid}`); throw new Error('clear failed'); } }
+  const f = new NoClear(); f.sessionsNow = [spotify()]; const events: string[] = []; const log: string[] = []; let t = 0;
+  const m = new RoutingManager(f, { routedApps: () => ['spotify.exe'], enabled: () => true, now: () => t, log: (l) => { log.push(l); }, events: (e) => { events.push(e); } });
+  await m.start(); m.onEngine(eng(true)); await m.tick();
+  expect(m.state.holding).toBe(true); expect(f.calls).toContain('on');
+  expect(log.filter((l) => l.includes('clear failed'))).toHaveLength(1);
+  expect(events.some((e) => e.startsWith('cleared the routes'))).toBe(false);
+});
 
 // The owner's follow-up: let go when Windows goes to sleep, and take hold again on wake.
 
@@ -706,7 +721,7 @@ test('without a helper a sleep changes nothing, and nothing is left waking', asy
   await m.resume(); await m.tick(); expect(m.state.waking).toBeUndefined(); expect(f.calls).toEqual([]);
 });
 
-test('the wake constants', () => { expect([AWAKE_BY_FLOW_MS, WAKE_RETRY_MS, WAKE_WINDOW_MS]).toEqual([30000, 2000, 30000]); });
+test('the wake constants', () => { expect([AWAKE_BY_FLOW_MS, WAKE_RETRY_MS, WAKE_WINDOW_MS]).toEqual([30000, 2000, 30000]); expect(REPORT_GAP_MS).toBe(2000); });
 
 test('flow reported before the sleep does not count after the wake: the take-hold waits for a report after it, and a second more', async () => {
   const f = new Fake(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(0, eng(true));
@@ -731,6 +746,19 @@ test('asleep, an engine that keeps passing audio for 30 s counts as a wake, told
   expect(events).toContain('took hold of the cable: Windows has woken up');
   await m.resume(); expect(m.state.holding).toBe(true);
 });
+test('a real sleep is not taken for an engine that ran on: the 30 s count only runs on reports that keep coming', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; const events: string[] = []; let t = 0;
+  const m = new RoutingManager(f, { routedApps: () => ['spotify.exe'], enabled: () => true, now: () => t, events: (e) => { events.push(e); } });
+  await m.start(); for (t = 0; t <= 1000; t += 500) { m.onEngine(eng(true)); await m.tick(); }
+  t = 1000; await m.suspend(); f.calls.length = 0;
+  for (t = 1500; t <= 2000; t += 500) { m.onEngine(eng(true)); await m.tick(); }
+  t = 3602000; await m.tick();
+  for (t = 3602000; t <= 3605000; t += 500) { m.onEngine(eng(true)); await m.tick(); }
+  expect(f.calls).toEqual([]); expect(events.some((e) => e.includes('taken as awake'))).toBe(false); expect(m.state.waking).toBe(true);
+  await m.resume(); for (t = 3605500; t <= 3607000; t += 500) { m.onEngine(eng(true)); await m.tick(); }
+  expect(m.state.holding).toBe(true); expect(events).toContain('took hold of the cable: Windows has woken up');
+  expect(events.some((e) => e.includes('taken as awake'))).toBe(false);
+});
 
 test('for 30 s after a wake a refused take-hold is tried every 2 s and the state stays waking; then every 30 s, naming the problem', async () => {
   const f = new Fake(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(0, eng(true));
@@ -747,7 +775,7 @@ test('for 30 s after a wake a refused take-hold is tried every 2 s and the state
   expect(m.state).toMatchObject({ holding: true, problem: null });
 });
 
-test('a take-hold that works inside the 30 s ends waking at once, and a later refusal waits the 30 s retry', async () => {
+test('a take-hold that works inside the 30 s ends waking at once, and a let-go for no speakers after it waits the 30 s retry', async () => {
   const f = new Fake(); f.sessionsNow = [spotify()]; const { m, at } = make(f); await m.start(); await at(0, eng(true));
   await m.suspend(); await m.resume(); await at(0, eng(true)); await at(1000, eng(true));
   expect(m.state.holding).toBe(true); expect(m.state.waking).toBeUndefined();
@@ -767,4 +795,13 @@ test('a refusal inside the 30 s after a wake is tried again after 2 s even once 
   await at(6000, eng(true)); expect(tries()).toBe(1); expect(m.state.problem).toBe('no-speakers');
   await at(7500, eng(true)); expect(tries()).toBe(1);
   await at(8000, eng(true)); expect(tries()).toBe(2);
+});
+test('a take-hold after a wake that works on a quick retry is told as the wake', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; const events: string[] = []; let t = 0;
+  const m = new RoutingManager(f, { routedApps: () => ['spotify.exe'], enabled: () => true, now: () => t, events: (e) => { events.push(e); } });
+  await m.start(); m.onEngine(eng(true)); await m.tick(); await m.suspend(); f.fallback = null; await m.resume();
+  for (t = 0; t <= 1000; t += 500) { m.onEngine(eng(true)); await m.tick(); }
+  expect(m.state.holding).toBe(false); f.fallback = 'Speakers';
+  for (; t <= 3000; t += 500) { m.onEngine(eng(true)); await m.tick(); }
+  expect(m.state.holding).toBe(true); expect(events[events.length - 1]).toBe('took hold of the cable: Windows has woken up');
 });

@@ -163,7 +163,10 @@ test('the compact view shows the music status, and every status fits inside it',
   try {
     await h.main('__minidj.bus.command({ cmd: "toggleHudView" })'); await expect.poll(() => h.main<number[]>(`${HUD}.getSize()`)).toEqual([240, 154]);
     await expect(hud.getByTestId('status-text')).toHaveText('PLAYING', { timeout: 10000 });
-    await h.main(`${ENGINE}.webContents.ipc.removeAllListeners("engine:state")`); await pause(3300);
+    // Stop engine states reaching the bus, and wait out its one stale notice (after it the bus reads the
+    // engine as not flowing), so the page shows only the states sent here.
+    await h.main(`${ENGINE}.webContents.ipc.removeAllListeners("engine:state")`);
+    await expect.poll(() => h.main<boolean>('__minidj.bus.engineState?.audioFlowing ?? false'), { timeout: 10000 }).toBe(false);
     for (const [problem, text] of [['not-following', 'CHECK OUTPUT'], ['no-cable', 'NO CABLE'], ['mic-blocked', 'MIC BLOCKED'], ['helper-blocked', 'HELPER LOST']] as const) {
       await h.main(`(() => { const s = __minidj.bus.appState; s.engine = { ...s.engine, audioFlowing: true, input: { ...s.engine.input, status: "ok" } }; s.routing = { ...s.routing, problem: ${JSON.stringify(problem)} }; ${HUD}.webContents.send("ui:state", s); })()`);
       await expect(hud.getByTestId('status-text')).toHaveText(text);

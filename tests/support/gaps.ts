@@ -18,7 +18,7 @@ export function longestSilence(r: GapRecording, o: { fromMs: number; heardDb?: n
   r.toneDb.forEach((level, i) => {
     const startMs = r.startedAtMs + i * r.windowMs;
     if (startMs < o.fromMs) return;
-    if (level > heardDb) close(true);
+    if (typeof level === 'number' && level > heardDb) close(true);
     else if (run) run.windows++;
     else run = { startMs, windows: 1 };
   });

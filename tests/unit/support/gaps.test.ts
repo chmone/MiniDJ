@@ -14,4 +14,5 @@ test('windows before the moment do not count, and -45 dB is not heard', () => {
   expect(longestSilence(rec([-12, -45, -44.9, -12]), { fromMs: 1000 })).toEqual({ startMs: 1020, lengthMs: 20, heardAgain: true });
   expect(longestSilence(rec([-12, -60, -12]), { fromMs: 1000, heardDb: -70 })).toBeNull();
   expect(longestSilence(rec([-12, Number.NaN, -12]), { fromMs: 1000 })).toEqual({ startMs: 1020, lengthMs: 20, heardAgain: true });
+  expect(longestSilence(rec([...heard(2), null as unknown as number, ...heard(2)]), { fromMs: 1000 })).toEqual({ startMs: 1040, lengthMs: 20, heardAgain: true });
 });

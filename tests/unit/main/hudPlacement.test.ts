@@ -4,13 +4,19 @@ const one = [{ x: 0, y: 0, width: 1920, height: 1080 }]; const two = [...one, { 
 test('default is bottom right of the first display', () => { expect(placeHud(DEFAULT_SETTINGS.hud, one)).toEqual({ x: 1920 - 366 - 24, y: 1080 - 306 - 70, width: 366, height: 306 }); });
 test('bottom left and the second monitor are honoured', () => { expect(placeHud({ ...DEFAULT_SETTINGS.hud, corner: 'bottom-left', monitor: 1, view: 'compact' }, two)).toEqual({ x: 1920 + 24, y: 1440 - 154 - 70, width: 240, height: 154 }); });
 test('a saved position on an attached display is kept', () => { expect(placeHud({ ...DEFAULT_SETTINGS.hud, x: 2000, y: 300 }, two)).toMatchObject({ x: 2000, y: 300 }); });
+// The compact view grew from 132 to 154 px tall for its status line: one saved flush with the bottom edge must still show whole.
+test('a saved position is moved wholly inside its display as far as the HUD fits', () => {
+  expect(placeHud({ ...DEFAULT_SETTINGS.hud, view: 'compact', x: 1600, y: 1080 - 132 }, one)).toEqual({ x: 1600, y: 1080 - 154, width: 240, height: 154 });
+  expect(placeHud({ ...DEFAULT_SETTINGS.hud, x: 100, y: 100 }, one)).toEqual({ x: 100, y: 100, width: 366, height: 306 });
+});
 test('a saved position on a missing display falls back to the anchor', () => { expect(placeHud({ ...DEFAULT_SETTINGS.hud, x: 2000, y: 300, monitor: 1 }, one)).toEqual({ x: 1530, y: 704, width: 366, height: 306 }); });
 test('changing view keeps the anchored corner still', () => { expect(resizeKeepingCorner({ x: 1530, y: 704, width: 366, height: 306 }, 'compact', 'bottom-right', one[0]!)).toEqual({ x: 1656, y: 856, width: 240, height: 154 }); expect(resizeKeepingCorner({ x: 24, y: 856, width: 240, height: 154 }, 'large', 'bottom-left', one[0]!)).toEqual({ x: 24, y: 704, width: 366, height: 306 }); });
 
-test('a saved position that barely touches a display is not kept', () => {
+test('a saved position with only 40 px on a display is kept on that display, moved wholly onto it; one with less falls back to the corner', () => {
   // Only 30 pixels of the window would be on the display.
   expect(placeHud({ ...DEFAULT_SETTINGS.hud, x: 1920 - 30, y: 300 }, one)).toEqual({ x: 1530, y: 704, width: 366, height: 306 });
-  expect(placeHud({ ...DEFAULT_SETTINGS.hud, x: 1920 - 40, y: 300 }, one)).toMatchObject({ x: 1880, y: 300 });
+  // 40 pixels: kept on that display, moved wholly onto it (1920 - 366).
+  expect(placeHud({ ...DEFAULT_SETTINGS.hud, x: 1920 - 40, y: 300 }, one)).toMatchObject({ x: 1554, y: 300 });
 });
 
 test('a monitor index past the attached displays uses the first display', () => {

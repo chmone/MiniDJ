@@ -10,9 +10,12 @@ Called once per step of the job with -Action:
   Install           runs -Setup with /S, waits for it (time limit -TimeoutSeconds), and prints the state;
                     with -Upgrade (Setup run over the installed app) it first puts a file of its own in
                     the install folder and then requires it gone: the old version was uninstalled first.
-                    With -StallCableOffMs <ms>, every "audio cable off" of that Setup run first stalls
-                    for <ms> (the helper's test hook): Setup must still end with exit code 0 in less
-                    than <ms>, every stalled switch-off ended at its time limit and none left running.
+                    With -StallCableOffMs <ms> (an upgrade in a managed leg), every "audio cable off" of
+                    that Setup run first stalls for <ms> (the helper's test hook): Setup must still end
+                    with exit code 0, in less than <ms> and in less than 10 s per stalled switch-off
+                    plus 30 s; exactly four must have stalled (Setup's own check, the old uninstaller's
+                    check and its step 1, the new install's step d), each ended at its time limit, and
+                    none may be left running.
                     It prints "MINIDJ-E2E-STARTED <ms since 1970> <file>" as it starts Setup (Uninstall
                     does the same for the uninstaller), for the spec that times the music coming back
                     while MiniDJ runs
@@ -337,7 +340,11 @@ try {
                 Check ($tookMs -lt $StallCableOffMs) "Setup took $tookMs ms, less than one stall ($StallCableOffMs ms)"
                 $starts = @($lines | Where-Object { $_ -match '^start ' })
                 $ends = @($lines | Where-Object { $_ -match '^end ' })
-                Check ($starts.Count -ge 1) "the helper stalled in at least one switch-off ($($starts.Count) start lines)"
+                # An upgrade in a managed leg switches the cable off four times: Setup's own check, the
+                # old uninstaller's check and its step 1, and the new install's step d.
+                Check ($starts.Count -eq 4) "the helper stalled in exactly four switch-offs ($($starts.Count) start lines)"
+                # Each stalled switch-off is ended at its 10 s limit; the rest of the upgrade took 8 to 13 s in run #43.
+                Check ($tookMs -lt ($starts.Count * 10000 + 30000)) "Setup took $tookMs ms, less than 10 s per stalled switch-off plus 30 s ($($starts.Count * 10000 + 30000) ms)"
                 Check ($ends.Count -eq 0) "no stalled switch-off waited out its stall ($($ends.Count) end lines)"
                 $lingering = @(Get-CimInstance Win32_Process -Filter "Name = 'minidj-helper.exe'" | Where-Object { $_.CommandLine -like '*audio cable off*' })
                 Check ($lingering.Count -eq 0) "no stalled switch-off is still running ($(if ($lingering) { ($lingering | ForEach-Object { "[$($_.ProcessId)] $($_.CommandLine)" }) -join '; ' } else { 'none' }))"

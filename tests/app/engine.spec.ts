@@ -19,7 +19,7 @@ test('EQ, filter and mute act on the sound', async () => {
 test('ten seconds of input cause no underruns', async () => { const h = await launchApp({ fakeCapture: wav }); await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 10000 }).toBe('ok'); const before = (await h.engineState())!.input.underruns; await new Promise((r) => setTimeout(r, 10000)); expect((await h.engineState())!.input.underruns).toBe(before); await h.close(); });
 test('the input can vanish and return', async () => {
   const h = await launchApp({ fakeCapture: wav }); await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 10000 }).toBe('ok');
-  await h.engineCommand({ cmd: 'test:dropInput' }); await expect.poll(async () => (await h.engineState())?.input.status).toBe('missing'); expect((await h.probe([1000], 0.5)).toneDb[0][0]).toBeLessThan(-90); expect((await h.engineState())!.audioFlowing).toBe(true);
+  await h.engineCommand({ cmd: 'test:dropInput' }); await expect.poll(async () => (await h.engineState())?.input.status).toBe('missing'); await expect.poll(async () => (await h.probe([1000], 0.5)).toneDb[0][0], { timeout: 5000 }).toBeLessThan(-90); expect((await h.engineState())!.audioFlowing).toBe(true);
   await h.engineCommand({ cmd: 'test:restoreInput' }); await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 5000 }).toBe('ok'); expect((await h.probe([1000], 0.5)).toneDb[0][0]).toBeGreaterThan(-22);
   await h.close();
 });

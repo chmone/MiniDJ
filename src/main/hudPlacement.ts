@@ -26,12 +26,17 @@ function anchor(size: { width: number; height: number }, corner: Corner, d: Rect
   return { x, y: d.y + d.height - size.height - HUD_MARGIN_BOTTOM, ...size };
 }
 
-/** The saved position if it lies on a display, else the corner anchor on displays[monitor] (or displays[0]). */
+/**
+ * The saved position if at least MIN_VISIBLE_PX of it shows on a display, moved wholly inside that display
+ * (as far as the HUD fits), so that a HUD that has grown since it was saved shows whole; else the corner
+ * anchor on displays[monitor] (or displays[0]).
+ */
 export function placeHud(s: Settings['hud'], displays: Rect[]): Rect {
   const size = HUD_SIZES[s.view];
   if (s.x !== null && s.y !== null) {
     const saved = { x: s.x, y: s.y, ...size };
-    if (displays.some((d) => showsOn(saved, d))) return saved;
+    const on = displays.find((d) => showsOn(saved, d));
+    if (on) return inside(saved, on);
   }
   const d = displays[s.monitor] ?? displays[0];
   if (!d) return { x: 0, y: 0, ...size };

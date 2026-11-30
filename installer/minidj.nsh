@@ -194,11 +194,14 @@ Var pid
   ${Else}
     ; The setup may have run: "ok" (MiniDJ_RunCableSetup waited for it to end), or "no_wait" or anything
     ; else (it may have started, and may still be running, but there was no handle to wait on). The
-    ; cable's devices take a moment to appear: ask once a second, for up to 30 seconds.
+    ; cable's devices take a moment to appear: ask once a second, for up to 30 seconds. A helper that
+    ; was ended at its time limit is stuck: it is not asked again (29 more tries would hold Setup here
+    ; for about a quarter of an hour), and what follows takes it as any other failure.
     StrCpy $miniDJTries 0
     ${Do}
       !insertmacro MiniDJ_Helper $miniDJExit "audio cable status"
       ${If} $miniDJExit == 0
+      ${OrIf} $miniDJExit == "timeout"
         ${ExitDo}
       ${EndIf}
       IntOp $miniDJTries $miniDJTries + 1
