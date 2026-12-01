@@ -246,12 +246,13 @@ jobs:
         if: matrix.cable != 'declined'
         timeout-minutes: 3
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckDefaults -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'defaults with the cable on'
-      # Above the sum of the tests' own time limits (about 35 minutes in the fresh leg, of which the two
-      # Go Live tests are 7), so that a hung test ends by its own limit and the results are still written.
+      # Above the sum of the tests' own time limits (about 45 minutes in the fresh leg, of which the two
+      # Go Live tests are 7 and the three fail-open tests of quit, kill and freeze 10), so that a hung test
+      # ends by its own limit and the results are still written.
       - name: Test the installed app
         id: spec
         if: always() && steps.install.outcome != 'skipped'
-        timeout-minutes: 42
+        timeout-minutes: 52
         env:
           MINIDJ_E2E_RESULTS: windows-e2e-results.json
         run: npx playwright test --config playwright.e2e.config.ts
@@ -309,8 +310,9 @@ jobs:
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckUninstalled -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'uninstall checks'
       # A spec that skipped what it should have run would still be green: the results must list exactly
       # the tests expected to pass in this leg, and every other test skipped. The keypad and Go Live need
-      # no cable, so their tests run in every leg; the microphone switch is checked in one managed leg; the upgrade
-      # and the uninstall with MiniDJ running run in their own steps, in the managed legs.
+      # no cable, so their tests run in every leg; the microphone switch is checked in one managed leg; the
+      # three fail-open tests (MiniDJ quit, killed and frozen) run in the managed legs; the upgrade and the
+      # uninstall with MiniDJ running run in their own steps, in the managed legs.
       - name: Check which tests ran
         if: always() && steps.install.outcome != 'skipped'
         timeout-minutes: 1
@@ -321,6 +323,9 @@ jobs:
           $killed = 'a routed app plays through MiniDJ, and survives MiniDJ being killed'
           $crash = 'after MiniDJ is killed, the next MiniDJ takes the routed app back with only a short silence'
           $sleep = 'Windows going to sleep lets go of the cable, and waking takes the routed app back'
+          $quitGone = 'MiniDJ quit: a routed app is back on the speakers within five seconds, and so is one started after MiniDJ has gone'
+          $killGone = 'MiniDJ killed: a routed app is back on the speakers within five seconds, and so is one started after MiniDJ has gone'
+          $frozen = 'MiniDJ frozen: a routed app is back on the speakers within five seconds, and so is one started while it is frozen; MiniDJ takes the music back when it thaws'
           $keypad = 'keypad keys work with another window in front, and only when armed'
           $keysTogether = 'keypad keys work with Shift held and two at once, with another window in front'
           $quit = 'quitting normally also switches the cable off'
@@ -333,9 +338,9 @@ jobs:
           $tunnel = 'Go Live: a listener hears MiniDJ through a real quick tunnel, and Stop and a kill leave no cloudflared running'
           $wifi = 'Go Live on the Wi-Fi: a listener at this PC''s own address hears MiniDJ'
           switch ($env:MINIDJ_E2E_CABLE) {
-            'fresh' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $keypad, $keysTogether, $quit, $mic, $micMidRun, $tunnel, $wifi); $skipped = 3 }
-            'preinstalled' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $keypad, $keysTogether, $quit, $tunnel, $wifi); $skipped = 5 }
-            'declined' { $passed = @($first, $keypad, $keysTogether, $declined, $tunnel, $wifi); $skipped = 10 }
+            'fresh' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $quitGone, $killGone, $frozen, $keypad, $keysTogether, $quit, $mic, $micMidRun, $tunnel, $wifi); $skipped = 3 }
+            'preinstalled' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $quitGone, $killGone, $frozen, $keypad, $keysTogether, $quit, $tunnel, $wifi); $skipped = 5 }
+            'declined' { $passed = @($first, $keypad, $keysTogether, $declined, $tunnel, $wifi); $skipped = 13 }
           }
           $passed = $passed -join '|'
           $failed = 0
