@@ -40,6 +40,15 @@ test('a chunk that would take a file past its limit starts "… part 2.wav", the
   expect(Math.round(readWav(w.files[1]!).l[0]! * 32767)).toBe(48000 % 32768); expect(w.frames).toBe(120000);
 });
 
+test('at the end of the Windows session the sizes count everything written and the file is closed at once, without an fsync', () => { // the whole-step review, I-2
+  let syncs = 0; const spy = { ...fs, fsyncSync: (fd: number) => { syncs++; fs.fsyncSync(fd); } } as unknown as WavFs;
+  const p = join(dir(), 'x.wav'); const w = WavWriter.open(p, { fs: spy });
+  for (let i = 0; i < 12; i++) w.append(pcm(4800, i * 4800)); expect(readWav(p).dataSize).toBe(0);
+  w.endNow(); expect(syncs).toBe(0);
+  expect(header(p)).toMatchObject({ dataSize: 12 * 19200, riffSize: 36 + 12 * 19200, fileSize: 44 + 12 * 19200 });
+  w.append(pcm(4800)); w.close(); w.endNow(); expect(readWav(p).fileSize).toBe(44 + 12 * 19200); expect(syncs).toBe(0);
+});
+
 test('an existing file is never written over', () => {
   const p = join(dir(), 'x.wav'); writeFileSync(p, 'mine');
   expect(() => WavWriter.open(p)).toThrow(expect.objectContaining({ code: 'EEXIST' })); expect(readFileSync(p, 'utf8')).toBe('mine');

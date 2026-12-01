@@ -16,7 +16,7 @@ export function recordingName(d: Date): string {
   return `MiniDJ ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
 }
 
-export type RecordWriter = Pick<WavWriter, 'append' | 'close' | 'frames'>;
+export type RecordWriter = Pick<WavWriter, 'append' | 'close' | 'endNow' | 'frames'>;
 export interface RecordFailure { reason: string; file: string }
 
 export interface RecorderDeps {
@@ -134,5 +134,25 @@ export class Recorder extends EventEmitter {
   toggle(): void {
     if (this.current.on) this.stop();
     else this.start();
+  }
+
+  /**
+   * Windows is ending the session (shutdown, restart, sign-out): no shutdown step runs, and the app is ended soon after. A recording
+   * under way ends here, before this returns, with its header counting everything recorded (what is still on its way from the
+   * engine, at most about 0.15 s, is not, as for a stop).
+   */
+  endNow(): void {
+    if (!this.current.on) return;
+    this.deps.engine(null);
+    const w = this.writer;
+    this.writer = null;
+    this.id = null;
+    try {
+      w?.endNow();
+    } catch (e) {
+      this.deps.log(`Recording: the file could not be finished (${codeOf(e)})`);
+    }
+    this.publish({ on: false, seconds: this.current.seconds, file: this.current.file, reason: null });
+    this.deps.log(`Recording stopped as Windows ended the session: ${this.current.file} (${recordTime(this.current.seconds)})`);
   }
 }

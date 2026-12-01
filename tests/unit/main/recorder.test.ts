@@ -50,13 +50,23 @@ test('a recordings folder that cannot be made: nothing starts, and the reason is
 test('a full disk stops the recording, tells the engine, keeps what was written and says so once; another error is "could not be written"', () => { // Review Focus 1
   for (const [code, reason] of [['ENOSPC', DISK_FULL], ['EIO', NOT_WRITTEN]] as const) {
     let w: WavWriter | null = null; let n = 0;
-    const t = rig({ open: (p) => { w = WavWriter.open(p); return { get frames() { return w!.frames; }, append: (b: Uint8Array) => { if (++n === 3) throw Object.assign(new Error('x'), { code }); w!.append(b); }, close: () => w!.close() }; } });
+    const t = rig({ open: (p) => { w = WavWriter.open(p); return { get frames() { return w!.frames; }, append: (b: Uint8Array) => { if (++n === 3) throw Object.assign(new Error('x'), { code }); w!.append(b); }, close: () => w!.close(), endNow: () => w!.endNow() }; } });
     t.r.start(); for (let i = 0; i < 4; i++) t.r.chunk(1, chunk());
     expect(t.engine, code).toEqual([1, null]); expect(t.r.state, code).toEqual({ on: false, seconds: 0, file: NAME, reason });
     expect(t.failed, code).toEqual([{ reason, file: NAME }]); expect(t.log.at(-1), code).toBe(`Recording stopped: ${NAME}: ${code}`);
     expect(readWav(join(t.folder, NAME)).dataSize, code).toBe(38400);
     expect(t.r.start(), code).toBe(true); expect(t.r.state.reason, code).toBeNull(); // a new start clears the reason
   }
+});
+test('Windows ending the session ends a recording at once, with everything recorded in its header', () => { // the whole-step review, I-2
+  const t = rig(); t.r.start(); for (let i = 0; i < 25; i++) t.r.chunk(1, chunk());
+  const path = join(t.folder, NAME); expect(readWav(path).dataSize).toBe(0); // the header is brought up to date only every 10 s
+  t.r.endNow();
+  const f = readWav(path); expect(f.dataSize).toBe(25 * 19200); expect(f.dataSize).toBe(f.fileSize - 44); expect(f.riffSize).toBe(f.fileSize - 8);
+  expect(t.engine).toEqual([1, null]); expect(t.r.session).toBeNull(); expect(t.r.state).toEqual({ on: false, seconds: 2, file: NAME, reason: null });
+  expect(t.log.at(-1)).toBe(`Recording stopped as Windows ended the session: ${NAME} (0:02)`);
+  t.r.chunk(1, chunk()); t.r.endNow(); t.r.stop(); expect(readWav(path).dataSize).toBe(25 * 19200); expect(t.engine).toEqual([1, null]);
+  const idle = rig(); idle.r.endNow(); expect(idle.engine).toEqual([]); expect(idle.log).toEqual([]);
 });
 test('a restarted engine goes on in the same session and file, and the state never names a folder', () => {
   const t = rig(); t.r.start(); t.r.chunk(1, chunk());

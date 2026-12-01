@@ -5,7 +5,7 @@ import { attachRecording, recordingStoppedMessage } from '../../../src/main/reco
 import { Recorder } from '../../../src/main/record/recorder';
 import { SettingsStore } from '../../../src/main/settingsStore';
 
-function rig(open?: (p: string) => { frames: number; append(b: Uint8Array): void; close(): void }) {
+function rig(open?: (p: string) => { frames: number; append(b: Uint8Array): void; close(): void; endNow(): void }) {
   const bus = new Bus(new SettingsStore(mkdtempSync(join(tmpdir(), 'minidj-ra-')))); const music = mkdtempSync(join(tmpdir(), 'minidj-music-'));
   const engine: (number | null)[] = []; const shown: unknown[] = []; const opened: string[] = []; const log: string[] = [];
   const recorder = new Recorder({ musicDir: music, engine: (id) => engine.push(id), log: (l) => log.push(l), ...(open ? { open } : {}) });
@@ -25,7 +25,7 @@ test('Open the recordings folder makes it first, then asks for it to be opened',
   expect(r.opened).toEqual([r.recorder.folder]); expect(existsSync(r.recorder.folder)).toBe(true);
 });
 test('a recording that fails says so once, in a message box naming the reason and the file', () => { // Review Focus 1
-  let n = 0; const r = rig(() => ({ frames: 0, append: () => { if (++n === 2) throw Object.assign(new Error('x'), { code: 'ENOSPC' }); }, close: () => {} }));
+  let n = 0; const r = rig(() => ({ frames: 0, append: () => { if (++n === 2) throw Object.assign(new Error('x'), { code: 'ENOSPC' }); }, close: () => {}, endNow: () => {} }));
   r.bus.command({ cmd: 'startRecording' }); const file = r.recorder.state.file!;
   for (let i = 0; i < 3; i++) r.bus.emit('record', 1, new Uint8Array(19200));
   expect(r.shown).toEqual([recordingStoppedMessage({ reason: 'The disk is full.', file })]);

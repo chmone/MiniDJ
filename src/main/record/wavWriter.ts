@@ -112,4 +112,18 @@ export class WavWriter {
     this.closed = true;
     this.finishFile();
   }
+
+  /**
+   * The end of the Windows session, when the app is ended soon after: the sizes for everything written and the file closed, at
+   * once and without an fsync (Windows writes its cache to disk as it shuts down). Writing nothing more after it.
+   */
+  endNow(): void {
+    if (this.closed) return;
+    this.closed = true;
+    let first: unknown;
+    try { this.writeSizes(); } catch (e) { first = e; }
+    try { this.fs.closeSync(this.fd); } catch (e) { first ??= e; }
+    this.fd = -1;
+    if (first) throw first;
+  }
 }
