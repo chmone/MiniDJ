@@ -14,12 +14,7 @@
 
 - **Waves.** Tasks are numbered *wave.task*. All tasks of one wave can be built at the same time by different implementers, each in a worktree of its own made from the orchestrator's branch as it stands when the wave starts: within a wave the **Files** blocks are disjoint, and a task uses only what earlier waves made (its **Consumes**). A wave starts once every task of the wave before it is merged and `npm run typecheck && npx vitest run` is green on the merged branch.
 - **In a new worktree, first:** `npm ci`. New dependencies come only from Task 1.1. Run commands from the repository root.
-- **Each task ends with** its own tests green, `npm run typecheck` green, and one commit on the task's branch whose message ends with exactly these two lines (use `git commit -F <file>`, so the two lines stay together):
-  ```
-  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-  Claude-Session: https://claude.ai/code/session_01S3JQNm1ja2UPvQFLETeTsV
-  ```
-  Never push. No pull request.
+- **Each task ends with** its own tests green, `npm run typecheck` green, and one commit on the task's branch whose message ends with exactly the two attribution lines the orchestrator's brief gives, copied from there (use `git commit -F <file>`, so the two lines stay together). Never push. No pull request.
 - **App tests** run with `npm run build && xvfb-run -a npx playwright test <files>`. **Browser tests** run with `npm run build && xvfb-run -a npx playwright test -c playwright.browser.config.ts`. In the build environment used to write this plan, Playwright's Chromium is preinstalled (`PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers`) but Playwright's Firefox cannot be downloaded (its host is refused): there, run `--project=chromium` only; the Firefox project runs in the Linux CI job (R-p27).
 - An implementer who finds that the plan contradicts the code or itself stops and reports, rather than guessing.
 
