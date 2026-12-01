@@ -101,10 +101,11 @@ fn on_key(vk: u32, scan: u32, flags: u32, time: u32) -> bool {
                 let d = s.decider.key(k, down, mods);
                 (d.swallow, d.emit, None)
             }
-            // A letter chord or Ctrl+Alt+F12: read with its modifiers only while the decider wants it,
-            // which is never while the letter chords are off and no press of theirs is still down.
+            // A letter of the preset or F12: every press is remembered, so that its release goes the way
+            // it went; its modifiers are read only for a new press while the letter chords are on.
             None if s.decider.wants_letter(vk) => {
-                let l = s.decider.letter(vk, down, modifiers());
+                let mods = if s.decider.letter_reads_mods(vk, down) { modifiers() } else { 0 };
+                let l = s.decider.letter(vk, down, mods);
                 (l.swallow, l.emit, l.armed)
             }
             None => (false, None, None),
