@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
+import { createRequire } from 'node:module';
 import { afterEach, expect, test, vi } from 'vitest';
-import { CHECK_EVERY_MS, FIRST_CHECK_MS, MAX_VERSION_CHARS, UpdateService, stripTestSettings, type UpdateState, type UpdaterLike } from '../../../src/main/update/updateService';
+import { CHECK_EVERY_MS, FIRST_CHECK_MS, MAX_VERSION_CHARS, UpdateService, isNothingPublished, stripTestSettings, type UpdateState, type UpdaterLike } from '../../../src/main/update/updateService';
 
 /** An updater whose check does what `onCheck` says before its promise settles with `result`. */
 class Fake extends EventEmitter implements UpdaterLike {
@@ -72,6 +73,8 @@ test('nothing newer, and nothing published yet, both count as up to date; the la
     ['No published versions on GitHub', 'ERR_UPDATER_NO_PUBLISHED_VERSIONS'],
     ['No published versions on GitHub', 'ERR_XML_MISSED_ELEMENT'],
     ['Unable to find latest version on GitHub (https://github.com/chmone/MiniDJ/releases/latest), please ensure a production release exists', 'ERR_UPDATER_LATEST_VERSION_NOT_FOUND'],
+    // Every release a pre-release: electron-updater 6.8.11 wraps the 404 of releases/latest (see the provider test below).
+    [`Cannot parse releases feed: Error: Unable to find latest version on GitHub (https://github.com/chmone/MiniDJ/releases/latest), please ensure a production release exists: HttpError: 404 Not Found\n"method: GET"\nHeaders: {},\nXML:\n<feed/>`, 'ERR_UPDATER_INVALID_RELEASE_FEED'],
   ] as const) {
     r.u.onCheck = (u) => failed(u, message, code); await r.s.checkNow();
     expect(r.s.state.status).toBe('current');
@@ -84,9 +87,53 @@ test('any other failure shows as error until the next check, logged once per dis
   expect(r.s.state).toEqual({ status: 'error', version: null, percent: null });
   await r.s.checkNow();
   r.u.onCheck = (u) => failed(u, `sha512 checksum mismatch ${'x'.repeat(400)}`); await r.s.checkNow();
+  // The same wrapping as "no production release", around a network failure, is a failure.
+  const offline = 'Cannot parse releases feed: Error: Unable to find latest version on GitHub (https://github.com/chmone/MiniDJ/releases/latest), please ensure a production release exists: Error: net::ERR_INTERNET_DISCONNECTED';
+  r.u.onCheck = (u) => failed(u, `${offline}\n    at x`, 'ERR_UPDATER_INVALID_RELEASE_FEED'); await r.s.checkNow();
+  expect(r.s.state.status).toBe('error');
   r.u.onCheck = nothingNewer; await r.s.checkNow();
   expect(r.s.state.status).toBe('current');
-  expect(r.log).toEqual(['Update: the check or download failed: net::ERR_INTERNET_DISCONNECTED', `Update: the check or download failed: sha512 checksum mismatch ${'x'.repeat(275)}`]);
+  expect(r.log).toEqual(['Update: the check or download failed: net::ERR_INTERNET_DISCONNECTED', `Update: the check or download failed: sha512 checksum mismatch ${'x'.repeat(275)}`, `Update: the check or download failed: ${offline.slice(0, 300)}`]);
+});
+
+// electron-updater 6.8.11's own GitHub provider, given GitHub's answers by a stand-in for its HTTP client (the 404 made
+// as its client makes one): what a copy that is not a pre-release sees, and whether MiniDJ counts it as nothing published.
+test('a repository whose releases are all pre-releases is nothing published, as electron-updater 6.8.11 reports it; a failure on the same request is not', async () => {
+  const require = createRequire(import.meta.url);
+  const { GitHubProvider } = require('electron-updater/out/providers/GitHubProvider.js') as { GitHubProvider: new (...a: unknown[]) => { getLatestVersion(): Promise<unknown> } };
+  const { createHttpError } = require('builder-util-runtime') as { createHttpError: (response: { statusCode: number; statusMessage: string; headers: Record<string, string> }, description: string) => Error };
+  const semver = require('semver') as { parse(v: string): unknown };
+  const feed = (entries: string) => `<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><id>tag:github.com,2008:https://github.com/chmone/MiniDJ/releases</id><title>Release notes from MiniDJ</title><updated>2026-12-01T00:00:00Z</updated>${entries}</feed>`;
+  const prerelease = '<entry><id>tag:github.com,2008:Repository/1/v0.3.0-beta.1</id><updated>2026-12-01T00:00:00Z</updated><link rel="alternate" type="text/html" href="https://github.com/chmone/MiniDJ/releases/tag/v0.3.0-beta.1"/><title>v0.3.0-beta.1</title><content type="html">No content.</content></entry>';
+  const notFound = (statusMessage: string) => createHttpError({ statusCode: 404, statusMessage, headers: { server: 'github.com' } }, 'method: GET url: https://github.com/chmone/MiniDJ/releases/latest\n\nPlease double check that your authentication token is correct.');
+  /** What getLatestVersion rejects with when GitHub gives the atom feed `atom` and `latest` answers releases/latest. */
+  const failureOf = async (atom: string, latest?: () => Promise<string>): Promise<unknown> => {
+    const executor = {
+      request(options: { path: string }) {
+        const path = options.path.split('?')[0]!;
+        if (path.endsWith('/releases.atom')) return Promise.resolve(atom);
+        if (path.endsWith('/releases/latest') && latest) return latest();
+        return Promise.reject(new Error(`unexpected request ${path}`));
+      },
+    };
+    const updater = { allowPrerelease: false, channel: null, currentVersion: semver.parse('0.2.0'), fullChangelog: false };
+    const provider = new GitHubProvider({ provider: 'github', owner: 'chmone', repo: 'MiniDJ' }, updater, { executor, platform: 'win32', isUseMultipleRangeRequest: false });
+    return provider.getLatestVersion().then(() => null, (e: unknown) => e);
+  };
+  const code = (e: unknown) => (e as { code?: string } | null)?.code;
+  // No release at all.
+  const none = await failureOf(feed(''));
+  expect([code(none), isNothingPublished(none)]).toEqual(['ERR_XML_MISSED_ELEMENT', true]);
+  // Only pre-releases: releases/latest is 404, with the status text (HTTP/1.1) or without it (HTTP/2).
+  for (const text of ['Not Found', '']) {
+    const only = await failureOf(feed(prerelease), () => Promise.reject(notFound(text)));
+    expect([code(only), isNothingPublished(only)]).toEqual(['ERR_UPDATER_INVALID_RELEASE_FEED', true]);
+  }
+  // The same request failing otherwise: the network, or GitHub itself.
+  for (const failure of [new Error('net::ERR_INTERNET_DISCONNECTED'), createHttpError({ statusCode: 500, statusMessage: 'Internal Server Error', headers: {} }, 'method: GET')]) {
+    const e = await failureOf(feed(prerelease), () => Promise.reject(failure));
+    expect([code(e), isNothingPublished(e)]).toEqual(['ERR_UPDATER_INVALID_RELEASE_FEED', false]);
+  }
 });
 
 test('no check starts while one runs, while a download runs, or once an update is ready', async () => {

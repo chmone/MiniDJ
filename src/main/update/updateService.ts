@@ -69,11 +69,18 @@ function firstLine(e: unknown): string {
   return (messageOf(e).split(/[\r\n]/, 1)[0] ?? '').slice(0, MAX_LOGGED_CHARS);
 }
 
-/** Whether `e` says that no release is published yet, which counts as up to date. */
+/**
+ * Whether `e` says that no release is published yet, which counts as up to date. That includes a repository whose
+ * releases are all pre-releases, seen from a copy that is not one: GitHub then answers 404 for `releases/latest`, which
+ * electron-updater 6.8.11 reports as ERR_UPDATER_LATEST_VERSION_NOT_FOUND wrapped in ERR_UPDATER_INVALID_RELEASE_FEED.
+ * Only that 404 counts: the same wrapping carries a network failure on that request, which is a failure.
+ */
 export function isNothingPublished(e: unknown): boolean {
   const code = typeof e === 'object' && e !== null ? (e as { code?: unknown }).code : undefined;
   if (code === 'ERR_UPDATER_NO_PUBLISHED_VERSIONS' || code === 'ERR_UPDATER_LATEST_VERSION_NOT_FOUND') return true;
-  return messageOf(e).includes('No published versions');
+  const message = messageOf(e);
+  if (message.includes('No published versions')) return true;
+  return code === 'ERR_UPDATER_INVALID_RELEASE_FEED' && /please ensure a production release exists: (?:HttpError: )?404\b/.test(message);
 }
 
 /** The version an updater event carries, cut to MAX_VERSION_CHARS; `fallback` (or `?`) when it carries none. */
