@@ -24,13 +24,25 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 
 ## The keys
 
-- [ ] **5. Mix with the keypad (if your keyboard has a numeric keypad).** Turn Num Lock off; the HUD badge says `KEYPAD ARMED`. `8` and `9` move HIGH, `5` and `6` MID, `2` and `3` LOW, `0` and `.` the filter, `1` and `4` the volume, `7` mutes, `+` is the clutch, `-` resets the bass, and a quick tap of `Enter` (under half a second) turns the filter on and off. Holding `Enter`, or holding it with another key, does nothing. A tap is a quick, smooth step. Holding turns the control slowly and it stays where it stopped. You hear each change, and the HUD numbers follow. There should be no clicks when you change anything.
+- [ ] **5. Mix with the keypad (if your keyboard has a numeric keypad).** Turn Num Lock off; the HUD badge says `KEYPAD ARMED`. `8` and `9` move HIGH, `5` and `6` MID, `2` and `3` LOW, `0` and `.` the filter, `1` and `4` the volume, `7` mutes, `+` is the clutch, `-` resets the bass, and a quick tap of `Enter` (under half a second) turns the filter on and off. Holding `Enter`, or holding it with another key, does nothing. A tap is a quick, smooth step. Holding turns the control steadily, about two seconds from the middle to the top, never speeding up, and it stays where it stopped. You hear each change, and the HUD numbers follow. There should be no clicks when you change anything.
   Note: ____________________
 
 - [ ] **6. Keys with a game or another app in front (keypad needed).** Put a game or any other app in front. The keypad keys still work, and the game or app does not receive them. Turn Num Lock on: the keypad types numbers normally and the HUD badge says `NUM LOCK ON`.
   Note: ____________________
 
 - [ ] **7. Shift with the keypad (keypad needed).** Open Notepad (or any text editor) with some text in it, and use a real keyboard. With Num Lock **on**, hold Shift and press keypad `8`: the cursor moves up, MiniDJ does not react, and the HUD badge still says `NUM LOCK ON`. With Num Lock **off**, hold Shift and press keypad `8`: text is selected, MiniDJ does not react, and the next plain keypad `8` still moves MiniDJ's HIGH.
+  Note: ____________________
+
+- [ ] **7a. Reset all (keypad needed).** Move the EQ, the filter and the volume around, mute with `7`, put the clutch down with `+` and turn the filter off with `Enter`. Press `/`: everything comes home in one press (EQ flat, filter centred and on, volume +0.0 dB, not muted, clutch up), smoothly, with no click.
+  Note: ____________________
+
+- [ ] **7b. Big moves (keypad needed).** Hold `*` and press `9`: the highs jump 6 dB in one smooth move; `*` with `8`, `6`, `5`, `3`, `2` does the same for the other bands, `*` with `4` and `1` for the volume, `*` with `.` and `0` moves the filter 4 steps. Holding the key does not repeat. `*` pressed and released on its own does nothing.
+  Note: ____________________
+
+- [ ] **7c. EQ kill and centre (keypad needed).** `*` with `7` takes all three bands right down; `*` with `7` again brings them back as they were. `*` with `-` sets the bands to zero, `*` with `+` drops the bass (and raises it on the next press), and `*` with `Enter` centres the filter. Listen on a bass-heavy track: there should be no tick when the bass goes down or comes back.
+  Note: ____________________
+
+- [ ] **7d. Big moves with a game in front (keypad needed).** As item 6, with a game in front: neither `*` nor a key pressed while it is held reaches the game.
   Note: ____________________
 
 ## The HUD and the tray
@@ -42,6 +54,9 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
   Note: ____________________
 
 - [ ] **10. Opacity, size and position.** Right-click the HUD. Try several Opacity choices, Compact view and Large view, and the two corners. The HUD changes each time. In the compact view its last line shows the music status (for example `PLAYING`), and the word fits. Quit and start MiniDJ again from the Start menu: it comes back as you left it.
+  Note: ____________________
+
+- [ ] **10a. The new look.** The HUD and the key guide have MiniDJ's own look: a dark graphite panel, an orange-red light by the title while music plays, and LED-style bars. Check that everything is readable at your display scaling, that the numbers show in Windows' Bahnschrift (square-cut figures), and that the key guide's second line (the moves with `*` held) is readable.
   Note: ____________________
 
 - [ ] **11. Two monitors with different scaling (if you have two).** Drag the HUD from one monitor to the other (for example one at 100% and one at 150% scaling). It stays sharp, does not jump or change size oddly, and the text is not cut off. Right-click, Monitor: you can send it to either monitor.
@@ -125,7 +140,8 @@ If anything did not match what an item says, tell whoever gave you this preview.
 
 ## Differences from the Corner HUD you used before
 
-- Normalize and the bass drop and boost toggles have no keys in this preview, so the Corner HUD's change to them is not visible yet. It matters for a later preview.
+- The bass drop and boost now has a key (`*` then `+`); normalize still has none. `/` is Reset all, and holding `*` gives the big moves.
+- The look is MiniDJ's own (graphite, an orange-red light and LED-style bars), not the Corner HUD's navy.
 - The large HUD keeps the footer: the input's name on the left, and "DRAG • RIGHT-CLICK SETTINGS" on the right.
 - Right-click on the HUD opens a menu (keypad switch, macro keys, size, corner, monitor, opacity, send apps through MiniDJ, open the Windows volume mixer, key guide, hide to tray, Quit), not a settings window. The key guide opens beside the HUD at first. There is no settings window in the preview. Which apps go through MiniDJ (Spotify only) is not something you can change from the HUD yet.
 - The tray menu has Hide HUD / Show HUD, Keypad keys, Show keybinds and Quit. There is no mode switch, Go Live or settings entry, because there is only Music mode.
@@ -140,6 +156,7 @@ On GitHub's Windows machine, automated runs showed the following:
 - The installed MiniDJ played a routed test tone through itself, muted and unmuted it, and quit normally.
 - When MiniDJ was killed outright, the cable was off within about half a second and the sound was back on the other speakers within about two and a half seconds.
 - With the keypad armed, its keys were kept from Notepad in front. With Num Lock on, they were passed through.
+- Holding `*` and pressing a key reached MiniDJ as a big move, and neither key reached the program in front; `/` reset everything.
 - MiniDJ coped with Windows' microphone switch being turned off and on.
 - Setup and the uninstaller, run while MiniDJ played, put the sound back on the speakers within about one and a half seconds.
 - A VB-CABLE that Windows remembered as the default playback device was moved off again.

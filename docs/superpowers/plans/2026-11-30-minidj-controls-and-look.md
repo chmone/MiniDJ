@@ -850,4 +850,12 @@ Expected: all pass, the existing layout tests included ("long filter texts fit b
 
 ## Amendments made during execution
 
+- **Pre-flight (R-pf6).** A fresh reader built Tasks 1–4 in a scratch copy and found nine small points, none blocking: two Rust tests that could not fail first now press `9` under `*` first; timing margins raised (the hold rate over 1 s, 600 ms, 2000 ms waits); a real-hook proof for the `*` layer (P20); a layer key with refused modifiers starts no layer; Task 3's guide rules use the new tokens; the kill's memory is fields and a flag; two wording fixes.
+- **Task 2 (R-c14, R-c15, R-c15b).** The review measured a one-sample step when the filter crossed its centre at speed (MusicFilter switched low-pass/high-pass once per 32-sample block). The side change is now seamless (the blend ramps per sample), and dial moves of more than 4 positions, judged from where the dial is, ease over 0.15 s. *Cost if wrong:* a tap pressed during a fast dial move takes 0.15 s.
+- **Task 3 (R-c16).** A layer bit from the hook counts only while that layer's own key is not held in the tracker, so a `*` pressed under Enter (or the reverse) never leaves a stale layer behind. A test pins that a held big-move key acts once.
+- **Task 5 (R-c18).** The row labels HIGH/MID/LOW/FILT stay 13/12 px; only the section line is 11 px. *Cost if wrong:* slightly larger labels than the plan's text.
+- **Runner (R-c17).** The kill and crash tests accept taskkill's exit 128 when its report shows the root of MiniDJ's process tree ended (tests/support/taskkill.ts, unit-tested on the real output of run 46533426083), and still check that MiniDJ ended and the music came back.
+- **Final review fix wave (R-c19, R-c19b).** Reset all from a filter that is off centres the dial silently before switching it on; EQ moves of more than 12 dB (summed over the bands for the kill, its restore, EQ reset and Reset all) ease over 0.15 s, so a bass boost killed does not zipper (a 60 Hz click test); firmer test checks; the key-guide fit is checked on the Windows runner too. *Cost if wrong:* those resets take 0.15 s instead of 0.06 s.
+- **Green run:** 46541914030 (Windows proofs #57) and CI #112 on commit 73acab7.
+
 - Task 3: `KEY_LAYERS` in `src/keys/layers.ts` and the guide's `guide-enter-<k>` ids are what the paused tape plan's Task 7 reuses (its `guide-layer-<k>` becomes `guide-enter-<k>`); a layer key pressed with modifiers a plain key would not accept is silent and starts no layer.

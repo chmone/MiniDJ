@@ -44,15 +44,32 @@ The keys are on the numeric keypad. If your keyboard has none, you can still try
 | `7` | Mute |
 | `+` | Clutch: fades the music right down, press again to bring it back |
 | `-` | Bass reset: the low EQ goes back to zero |
-| `/` and `*` | Not used |
+| `/` | Reset all: the EQ to zero, the filter centred and on, the volume to 0 dB, and mute, the clutch and the fade off, in one press |
+| `*` | Hold it, then press a key, for the big moves below. On its own it does nothing |
 
-A tap is a quick, smooth step. Holding a key turns the control slowly, and it stays where it stops when you let go. While MiniDJ is armed it keeps these keys from reaching a game or any other app. Every other key passes through untouched.
+A tap is a quick, smooth step. Holding a key turns the control steadily, about two seconds from the middle to either end, after a quarter of a second; it stays where it stops when you let go. While MiniDJ is armed it keeps these keys from reaching a game or any other app. Every other key passes through untouched.
+
+Hold `*` and press a key for a big move:
+
+| Key, with `*` held | What it does |
+| --- | --- |
+| `8` / `9` | High EQ down / up 6 dB |
+| `5` / `6` | Mid EQ down / up 6 dB |
+| `2` / `3` | Low EQ down / up 6 dB |
+| `0` / `.` | Filter 4 steps darker / brighter |
+| `1` / `4` | Volume down / up 6 dB |
+| `7` | EQ kill: all three bands right down. Press it again to bring them back as they were |
+| `-` | EQ reset: the three bands back to zero |
+| `+` | Bass drop and boost: the bass right down, then, on the next press, up |
+| `Enter` | The filter back to the centre |
+
+A big move happens once per press, smoothly, and stops at the ends. The key guide shows both: each key's own action on its first line, and its move with `*` held on the second.
 
 Right-click the HUD for its menu: switching the keypad on and off, compact or large view, which corner and monitor it sits on, its opacity, and showing or hiding the key guide, and the ones named below. The key guide is a second small window that opens beside the HUD at first; it lists the keys. Other items: "Macro keys: Ctrl + keypad", "Send apps through MiniDJ" (on by default; it is off and greyed out when `NOT SET UP`), "Open Windows volume mixer", and "Hide to tray". The tray icon sits at the bottom right of the taskbar (click the small arrow there if it is hidden). Clicking it shows and hides the HUD, and its menu has Hide/Show HUD, the keypad switch, Show keybinds and Quit.
 
 ### What the HUD tells you
 
-The line under the music name shows what the music is doing. In the compact view it is the HUD's last line. Hold the mouse over the tray icon and its tooltip says the same, for example `MiniDJ · PLAYING`.
+The line under the music name shows what the music is doing. In the compact view it is the HUD's last line. Hold the mouse over the tray icon and its tooltip says the same, for example `MiniDJ · PLAYING`. The small light by the title is lit orange-red while music comes through MiniDJ. Amber words need a key or a click from you; red ones mean something is wrong.
 
 | HUD says | What it means, and what to do |
 | --- | --- |

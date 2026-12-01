@@ -335,6 +335,16 @@ Setup's and the uninstaller's calls to the helper now have time limits: 10 s for
 - **An engine started again keeps the controls.** The app test kills the engine's page process and checks that the new engine starts with the same volume, EQ, filter (position and switch), mute and clutch, and that it sounds the same at 100 Hz, 1 kHz and 8 kHz (within 0.5 dB). Which way the bass drop and bass cut toggles go next is not kept.
 - **The compact HUD's status line and the tray tooltip** (`MiniDJ · PLAYING` and so on) are checked by the app and unit tests, with every status word fitting inside the compact HUD.
 
+## Controls and look
+
+The owner asked for faster holds, a reset, big moves and a look of MiniDJ's own. The runner checks:
+
+- **Run:** 46541914030 (Windows proofs #57), commit 73acab7, on windows-2025-vs2026. All five jobs passed, and CI (Linux and Windows) passed on the same commit.
+- **The `*` layer through the real hook (P20):** with only `*` assigned as a layer, `*` down, `9` down and up, `*` up were printed as `kp:* down m0, kp:9 down m32, kp:9 up m32, kp:* up m0` (32 is the `*` layer's mark), and a witness program behind the hook saw none of the four keys.
+- **The installed app, with Notepad in front:** `*` held and `9` raised the treble from +1.92 to +7.92 dB in one move, `/` brought it back to 0, and a plain `9` then gave +1.92 again; Notepad received none of these keys.
+- **The key guide** fitted on the runner too: no cell or line overflowed its box (the same check as on Linux).
+- **Holds** (a held key's pace, about 6 dB a second on the EQ) and the click-free resets and big moves are checked by the unit and app tests on Linux.
+
 ## What this does not prove
 
 - Every run here was on Windows Server 2025 on hosted build machines, not on Windows 10 or 11 on a home PC.
