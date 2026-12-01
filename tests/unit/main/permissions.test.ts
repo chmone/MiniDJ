@@ -27,3 +27,9 @@ test('a permission check says yes only to the engine page asking about audio inp
   expect(allowPermissionCheck('media', { mediaType: 'audio' })).toBe(false);
   expect(allowPermissionCheck('clipboard-sanitized-write', { requestingUrl: ENGINE })).toBe(false);
 });
+
+test('the engine page may choose its output device; no other page may', () => {
+  expect(allowPermissionRequest('speaker-selection', { requestingUrl: ENGINE })).toBe(true); expect(allowPermissionCheck('speaker-selection', { requestingUrl: ENGINE })).toBe(true);
+  expect(allowPermissionRequest('speaker-selection', { requestingUrl: 'app://minidj/settings/index.html' })).toBe(false);
+  expect(allowPermissionCheck('speaker-selection', { requestingUrl: 'app://minidj/hud/index.html' })).toBe(false); expect(allowPermissionCheck('speaker-selection', {})).toBe(false);
+});
