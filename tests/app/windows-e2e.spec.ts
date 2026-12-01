@@ -23,6 +23,7 @@ import { basename, dirname, join } from 'node:path';
 import type { ExposedEngineBridge } from '../../src/preload/engine';
 import type { AppState, EngineState } from '../../src/shared/state';
 import { longestSilence, type GapRecording } from '../support/gaps';
+import { guideCutOff } from '../support/guideFit';
 import { launchApp, type AppHandle } from '../support/launch';
 import { removeDir } from '../support/removeDir';
 import { killedMiniDJ } from '../support/taskkill';
@@ -715,6 +716,8 @@ test('keypad keys work with another window in front, and only when armed', async
     const keypad = async () => { const k = (await app.main<AppState>('__minidj.bus.appState')).keypad; say(`keypad: ${JSON.stringify(k)}`); return k; };
     const treble = async () => { const v = (await app.engineState())!.music.eqHighDb; say(`eqHighDb: ${v}`); return v; };
     await expect.poll(async () => (await keypad()).available, { timeout: 15000 }).toBe(true);
+    // The key guide is open: every cell and everything in it shows whole.
+    expect(await guideCutOff(await app.windowByPath('/guide/'))).toEqual([]);
     pad = spawn('notepad.exe'); pad.once('error', (e) => say(`notepad.exe could not run: ${e.message}`)); await sleep(2000);
     await expect.poll(() => inFront().split(':')[0]!.toLowerCase(), { timeout: 15000 }).toBe('notepad');
     const armed = async () => (await keypad()).numLockOff; if (!(await armed())) sendKeys('numlock');

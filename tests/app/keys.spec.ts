@@ -42,7 +42,11 @@ test('* held with a key makes a big move, * alone does nothing, and / brings eve
     const hud = await h.windowByPath('/hud/'); await hud.bringToFront(); await hud.getByTestId('hud-root').click();
     const music = async () => (await h.engineState())!.music;
     await expect.poll(async () => (await h.engineState()) !== null).toBe(true);
-    await hud.keyboard.press('NumpadMultiply'); await new Promise((r) => setTimeout(r, 500)); expect(await high(h)).toBe(0);
+    // * alone changes nothing at all: the whole music state is the same two seconds after it.
+    const snapshot = async () => { const m = await music(); return { gainDb: m.gainDb, eqLowDb: m.eqLowDb, eqMidDb: m.eqMidDb, eqHighDb: m.eqHighDb, filterPos: m.filterPos, filterOn: m.filterOn, muted: m.muted, clutched: m.clutched }; };
+    const before = await snapshot();
+    await hud.keyboard.down('NumpadMultiply'); await hud.keyboard.up('NumpadMultiply'); await new Promise((r) => setTimeout(r, 2000));
+    expect(await snapshot()).toEqual(before);
     await hud.keyboard.down('NumpadMultiply'); await hud.keyboard.press('Numpad9'); await hud.keyboard.press('Numpad1'); await hud.keyboard.up('NumpadMultiply');
     await expect.poll(async () => { const m = await music(); return [m.eqHighDb, m.gainDb]; }).toEqual([6, -6]);
     await hud.keyboard.press('Numpad7'); await expect.poll(async () => (await music()).muted).toBe(true);

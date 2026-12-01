@@ -177,3 +177,50 @@ test('a long dial move takes 0.15 s and does not click', () => {
   expect(worstClick((ch) => tap(ch, 'filter_down_big', 3), [['filter_center', 0]]), 'filter to centre').toBeLessThan(1.08);
   expect(worstClick((ch) => tap(ch, 'filter_down_big', 3), [['reset_all', 0]]), 'reset all').toBeLessThan(1.08);
 });
+
+/** Level of a tone in each 10 ms window of a stretch run through the channel (the first window starts at the press). */
+const windowLevels = (ch: MusicChannel, hz: number, seconds: number) => {
+  const w = SR / 100; const out: number[] = [];
+  for (let k = 0; k < Math.round(seconds * 100); k++) { const l = sine(hz, 0.25, w, SR, (2 * Math.PI * hz * k * w) / SR), r = l.slice(); ch.process(l, r, w); out.push(toneDb(l, hz, SR, 0)); }
+  return out;
+};
+test('reset all from a filter that is switched off does not sweep the filter in', () => {
+  for (const [pos, hz] of [[-12, 16000], [12, 60]] as const) {
+    const ch = make(); tap(ch, pos < 0 ? 'filter_down_big' : 'filter_up_big', 3); tap(ch, 'filter_toggle'); run(ch, 0.5);
+    expect(ch.state()).toMatchObject({ filterOn: false, filterPos: pos });
+    const before = windowLevels(ch, hz, 0.05).at(-1)!;
+    ch.handle({ id: 'reset_all', phase: 'down' });
+    for (const db of windowLevels(ch, hz, 0.3)) expect(db, `${hz} Hz`).toBeGreaterThan(before - 0.5);
+  }
+});
+/** Energy above 1 kHz in x[from, to) relative to `ref`, the energy of the whole output over the same stretch, in dB.
+ *  The band is split off with a 4th-order Butterworth high-pass at 1 kHz (two RBJ biquads, Q 0.5412 and 1.3066), which is 96 dB down at 60 Hz,
+ *  so the tone itself does not count and what is left is what a zipper adds. The filter runs from the start of x so it is settled by `from`. */
+const highEnergyDb = (x: Float32Array, from: number, to: number, ref: number) => {
+  const w0 = 2 * Math.PI * 1000 / SR, cs = Math.cos(w0), sn = Math.sin(w0);
+  const sections = [0.5412, 1.3066].map((q) => {
+    const alpha = sn / (2 * q), a0 = 1 + alpha;
+    return { b0: (1 + cs) / 2 / a0, b1: -(1 + cs) / a0, b2: (1 + cs) / 2 / a0, a1: -2 * cs / a0, a2: (1 - alpha) / a0, x1: 0, x2: 0, y1: 0, y2: 0 };
+  });
+  let hi = 0;
+  for (let i = 0; i < to; i++) {
+    let v = x[i]!;
+    for (const s of sections) { const y = s.b0 * v + s.b1 * s.x1 + s.b2 * s.x2 - s.a1 * s.y1 - s.a2 * s.y2; s.x2 = s.x1; s.x1 = v; s.y2 = s.y1; s.y1 = y; v = y; }
+    if (i >= from) hi += v * v;
+  }
+  return 10 * Math.log10(hi / ref + 1e-30);
+};
+test('a 60 Hz tone at +12 on all three bands stays clean through the kill and through reset all', () => {
+  for (const id of ['eq_kill', 'reset_all'] as const) {
+    let worst = -Infinity;
+    for (let phase = 0; phase < 8; phase++) {
+      const ch = make(); tap(ch, 'high_up_big', 2); tap(ch, 'mid_up_big', 2); tap(ch, 'low_up_big', 2); run(ch, 0.3);
+      const n = Math.round(SR * 0.3), start = 24000;
+      const l = sine(60, 0.1, start + n, SR, (phase / 8) * 2 * Math.PI), r = l.slice();
+      for (let i = 0; i < start + n; i += 32) { if (i === start) ch.handle({ id, phase: 'down' }); ch.process(l.subarray(i, i + 32), r.subarray(i, i + 32), 32); }
+      let ref = 0; for (let i = start; i < start + n; i++) ref += l[i]! * l[i]!;
+      worst = Math.max(worst, highEnergyDb(l, start, start + n, ref));
+    }
+    expect(worst, id).toBeLessThanOrEqual(-45);
+  }
+});

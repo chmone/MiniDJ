@@ -113,7 +113,8 @@ test('with the * layer emptied and no action of its own, * is an ordinary unassi
 });
 test('with macro keys, Ctrl with * and then Ctrl with a key use the layer; Alt with the key does nothing', () => {
   const t = make(true); t.handle(ev('kp:*', true, 0, MOD_CTRL)); expect(t.handle(ev('kp:9', true, 10, MOD_CTRL))).toEqual([{ id: 'high_up_big', phase: 'down' }]);
-  expect(t.handle(ev('kp:3', true, 20, MOD_ALT))).toEqual([]); expect(make().handle(ev('kp:*', true, 0, MOD_CTRL))).toEqual([]);
+  expect(t.handle(ev('kp:3', true, 20, MOD_ALT))).toEqual([]); const plain = make(); expect(plain.handle(ev('kp:*', true, 0, MOD_CTRL))).toEqual([]);
+  expect(plain.handle(ev('kp:9', true, 10))).toEqual([{ id: 'high_up', phase: 'down' }]); // no layer without macro keys
 });
 test('releaseAll lifts a held * layer action and forgets *', () => { // Review Focus 2
   const t = make(); t.handle(ev('kp:*', true, 0)); t.handle(ev('kp:9', true, 10));

@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { guideCutOff } from '../support/guideFit';
 import { launchApp } from '../support/launch';
 import { mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; import { testSignal } from '../support/wav';
 const wav = join(mkdtempSync(join(tmpdir(), 'minidj-')), 'signal.wav'); testSignal(wav);
@@ -43,9 +44,7 @@ test('the guide shows the * layer on a second line of each key, with a legend, a
     await expect(guide.getByTestId('guide-legend')).toHaveText('Second line: hold *');
     expect(await h.main<number[]>(`${GUIDE}.getSize()`)).toEqual([366, 318]);
     // Every cell, and everything in it, shows whole: nothing overflows its box.
-    const cutOff = await guide.evaluate(() => [...document.querySelectorAll('.guide-head, .key, .key *')]
-      .filter((el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)
-      .map((el) => el.getAttribute('data-testid') ?? el.className));
+    const cutOff = await guideCutOff(guide);
     expect(cutOff).toEqual([]);
     await guide.screenshot({ path: 'test-results/guide-star-layer.png' });
   } finally { await h.close(); }
@@ -203,6 +202,9 @@ test('the HUD and the guide have a look of their own: graphite, ivory, vermilion
   const h = await launchApp({ fakeCapture: wav }); const hud = await h.windowByPath('/hud/'); const guide = await h.windowByPath('/guide/');
   try {
     await expect(hud.getByTestId('status-text')).toHaveText('PLAYING', { timeout: 10000 });
+    // The status light is lit vermilion while the sound flows.
+    await expect(hud.getByTestId('status-dot')).toHaveAttribute('data-live', 'true');
+    expect(await hud.getByTestId('status-dot').evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgb(255, 90, 31)');
     const tokens = await hud.evaluate(() => { const s = getComputedStyle(document.documentElement); return Object.fromEntries(['--body', '--panel', '--edge', '--rule', '--ivory', '--legend', '--dim', '--led-off', '--hot', '--amber', '--red'].map((n) => [n, s.getPropertyValue(n).trim()])); });
     expect(tokens).toEqual({ '--body': '#141311', '--panel': '#1d1b18', '--edge': '#3a3631', '--rule': '#2c2925', '--ivory': '#f2ecdf', '--legend': '#a39a8b', '--dim': '#5f5850', '--led-off': '#2b2824', '--hot': '#ff5a1f', '--amber': '#ffb020', '--red': '#ff4d5e' });
     const css = (testId: string, prop: string) => hud.getByTestId(testId).evaluate((el, p) => getComputedStyle(el).getPropertyValue(p), prop);

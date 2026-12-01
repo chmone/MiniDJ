@@ -22,6 +22,7 @@ const CLUTCH_FADE_UP_SECONDS = 0.4;
 const BASS_DROP_DB = [-12, 8] as const;
 const BASS_CUT_DB = [-12, 6] as const;
 const LONG_DIAL_MOVE_SECONDS = 0.15;
+const LONG_BAND_MOVE_DB = 12;
 const PEAK_FLOOR_DB = -200;
 
 function finiteOr(v: number, fallback: number): number {
@@ -183,24 +184,26 @@ export class MusicChannel {
         this.cancelEqHolds();
         if (this.killed) {
           this.killed = false;
-          this.low.moveTo(this.killLow);
-          this.mid.moveTo(this.killMid);
-          this.high.moveTo(this.killHigh);
+          this.moveBands(this.killLow, this.killMid, this.killHigh);
         } else {
           this.killed = true;
           this.killLow = this.low.target;
           this.killMid = this.mid.target;
           this.killHigh = this.high.target;
-          this.low.moveTo(-MUSIC_EQ_LIMIT_DB);
-          this.mid.moveTo(-MUSIC_EQ_LIMIT_DB);
-          this.high.moveTo(-MUSIC_EQ_LIMIT_DB);
+          this.moveBands(-MUSIC_EQ_LIMIT_DB, -MUSIC_EQ_LIMIT_DB, -MUSIC_EQ_LIMIT_DB);
         }
         break;
       case 'eq_reset': this.resetEq(); break;
       case 'filter_center': this.centreDial(); break;
       case 'reset_all':
         this.resetEq();
-        this.centreDial();
+        if (!this.filterOn && this.filterMix.value === 0 && !this.filterMix.moving) {
+          // The filter has no share yet, so the dial can go home at once without being heard; easing it would sweep the filter in while the mix rises.
+          this.dialStep.cancel();
+          this.dial.jump(0);
+        } else {
+          this.centreDial();
+        }
         this.volumeStep.cancel();
         this.volume.moveTo(0);
         if (!this.filterOn) {
@@ -228,8 +231,8 @@ export class MusicChannel {
         this.midStep.cancel();
         this.highStep.cancel();
         this.volumeStep.cancel();
-        this.mid.moveTo(0);
-        this.high.moveTo(0);
+        this.moveBand(this.mid, 0);
+        this.moveBand(this.high, 0);
         this.volume.moveTo(0);
         this.clutched = false;
         this.clutchAmount.moveTo(0, CLUTCH_UP_SECONDS);
@@ -316,7 +319,14 @@ export class MusicChannel {
 
   private setLow(db: number): void {
     this.lowStep.cancel();
-    this.low.moveTo(db);
+    this.moveBand(this.low, db);
+  }
+
+  /** Moves an EQ band, easing over at least 0.15 s when the action moves more than 12 dB in all (`travelDb`, by default this band's own
+   *  travel): with the EQ updated once per block, a faster sweep of the low bass zippers. */
+  private moveBand(band: Glide, to: number, travelDb: number = Math.abs(to - band.value)): void {
+    const long = travelDb > LONG_BAND_MOVE_DB;
+    band.moveTo(to, long ? Math.max(this.feel.tapSeconds, LONG_DIAL_MOVE_SECONDS) : this.feel.tapSeconds);
   }
 
   /** A long dial move eases over at least 0.15 s: a sweep of many positions in one tap would click. */
@@ -331,6 +341,14 @@ export class MusicChannel {
     this.dial.moveTo(to, long ? Math.max(this.feel.tapSeconds, LONG_DIAL_MOVE_SECONDS) : this.feel.tapSeconds);
   }
 
+  /** Moves all three bands at once; the action counts as one move of the sum of their travels. */
+  private moveBands(low: number, mid: number, high: number): void {
+    const travel = Math.abs(low - this.low.value) + Math.abs(mid - this.mid.value) + Math.abs(high - this.high.value);
+    this.moveBand(this.low, low, travel);
+    this.moveBand(this.mid, mid, travel);
+    this.moveBand(this.high, high, travel);
+  }
+
   private cancelEqHolds(): void {
     this.lowStep.cancel();
     this.midStep.cancel();
@@ -340,16 +358,14 @@ export class MusicChannel {
   private resetEq(): void {
     this.cancelEqHolds();
     this.killed = false;
-    this.low.moveTo(0);
-    this.mid.moveTo(0);
-    this.high.moveTo(0);
+    this.moveBands(0, 0, 0);
     this.bassDropIndex = 0;
     this.bassCutIndex = 0;
   }
 
   private bigEq(control: StepControl, band: Glide, deltaDb: number): void {
     control.cancel();
-    band.moveTo(clamp(band.target + deltaDb, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB));
+    this.moveBand(band, clamp(band.target + deltaDb, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB));
   }
 
   /** Like the plain filter keys, a move from off the centre that would reach or cross it stops on it. */
