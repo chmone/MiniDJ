@@ -1,6 +1,6 @@
 # MiniDJ Build 1 checklist
 
-Things to try on your own Windows PC with Build 1 (version 0.2.0), the installer from Windows proofs run @@RUN@@. Each item says what to do and what should happen. Tick it when it does, and write a note when it does not (or when something surprised you). Items marked "if you can" need something you may not have. The Go Live items need a friend who can listen (or a phone or second computer of your own, on another network). The update items need the owner to publish an update first: do them when that has happened.
+Things to try on your own Windows PC with Build 1 (version 0.2.0), the installer from Windows proofs run 46608218623 (#108). Each item says what to do and what should happen. Tick it when it does, and write a note when it does not (or when something surprised you). Items marked "if you can" need something you may not have. The Go Live items need a friend who can listen (or a phone or second computer of your own, on another network). The update items need the owner to publish an update first: do them when that has happened.
 
 Before you start: write down which Windows version you have (10 or 11), and which speakers or headphones are your default in Windows sound settings, and which microphone. You will compare them later. Also write down whether your keyboard has a numeric keypad, and whether it has macro keys (such as G-keys).
 
@@ -122,6 +122,14 @@ These keys sit on the Enter layer: hold keypad Enter, then press the key. The RE
   How long was the music silent when you unplugged them? ______ s
   Note: ____________________
 
+- [ ] **33a. Bluetooth headphones under Play on (if you have them).** With Spotify playing through MiniDJ, choose your Bluetooth headphones under Play on. Switch the headphones off, wait ten seconds and switch them on again: once they have reconnected, the music comes back on them by itself. Then put the PC to sleep and wake it, with the headphones on: once they have reconnected, the music plays on them again, and Play on still shows them chosen, not "(not connected)" or "(not working)". Write down if the music ever stays on the Windows default afterwards.
+  Back on the headphones after reconnecting? ______ After the wake? ______
+  Note: ____________________
+
+- [ ] **33b. A sound device that stops working while it is still listed (if you can).** Choose your headphones or a USB sound device under Play on. Then make it stop working without unplugging it: for example, start a program that takes the device for itself (some music players can, with a setting called exclusive mode or WASAPI exclusive). Within a few seconds the music plays on the Windows default, and Sound shows the device as "(not working)", with a note that MiniDJ tries it again when a sound device is plugged in or out. Close that program, then plug any sound device in or out (or choose another device under Play on and then this one again): MiniDJ plays on it again. Write down what happened if it differs.
+  How long was the music silent when it stopped working? ______ s
+  Note: ____________________
+
 - [ ] **34. Another input (if you have one, such as a line input or a microphone).** In Sound, choose it under Music comes from: Spotify plays straight to your speakers, not through MiniDJ, and MiniDJ plays what comes from that input. (With a microphone, wear headphones, or the speakers may howl.) Choose "VB-CABLE (CABLE Output)" again: within a few seconds Spotify plays through MiniDJ again.
   Note: ____________________
 
@@ -169,7 +177,8 @@ These keys sit on the Enter layer: hold keypad Enter, then press the key. The RE
 - [ ] **46. Mobile data, Wi-Fi, and moving between them.** A friend on a phone listens on mobile data, then on a Wi-Fi. Once, they walk out of the Wi-Fi's reach (or switch the phone's Wi-Fi off) while listening: the page may say Reconnecting…, then plays on by itself.
   Note: ____________________
 
-- [ ] **47. Pause and play.** A friend presses STOP (or pauses from the lock screen), waits a minute and presses PLAY: they come back about three seconds behind the newest part of the stream, hearing what you play now (a few seconds late, as at the start), not where they stopped.
+- [ ] **47. Pause and play.** A friend presses STOP (or pauses from the lock screen), waits a minute and presses PLAY: they come back about three seconds behind the newest part of the stream, hearing what you play now (a few seconds late, as at the start), not where they stopped. Try it once with a friend on an iPhone, in Safari: after they press PLAY again, mute with `7` and ask them to tell you when it goes quiet. It should take about as long as when they first started listening (a few seconds), not a minute. On an iPhone it may take up to about three seconds longer.
+  On an iPhone, seconds until it went quiet: ______ s
   Note: ____________________
 
 - [ ] **48. The Wi-Fi link at home.** In the panel, switch on SHARE ON THIS WI-FI. The first time, Windows Firewall asks whether MiniDJ may use the network: allow it on private networks. It asks only once. A WI-FI LINK appears, starting with `http://` and your PC's home address. Open it on a phone on the same Wi-Fi and press PLAY: it plays, and the HUD counts it.
@@ -296,7 +305,7 @@ If anything did not match what an item says, tell whoever gave you MiniDJ. Say w
 
 ## What was proven, and what only your PC can show
 
-Run @@RUN@@ of the Windows proofs workflow, on GitHub's Windows machine, is the run your installer comes from: it passed all its checks, and CI (Linux and Windows) passed on the same commit. Earlier runs on that machine showed the following, and run @@RUN@@ passed the same checks again (`docs/windows-proofs.md` has each run's number and figures):
+Run 46608218623 (#108) of the Windows proofs workflow, on GitHub's Windows machine, is the run your installer comes from: it passed all its checks, and CI run 46608218741 (#171), on Linux and Windows, passed on the same commit. Earlier runs on that machine showed the following, and run #108 passed the same checks again (`docs/windows-proofs.md` has each run's number and figures):
 
 - The helper could switch a real VB-CABLE on and off, and move an app's sound onto it and back.
 - Setup installed, upgraded and uninstalled MiniDJ in the three situations tested: no VB-CABLE before; VB-CABLE already there and a yes to using it; and VB-CABLE already there with no yes, where MiniDJ never touched it.
@@ -311,7 +320,7 @@ Run @@RUN@@ of the Windows proofs workflow, on GitHub's Windows machine, is the 
 - With Windows' sleep and wake signals sent to it, MiniDJ gave the tone back to the speakers within about two seconds and took it back through MiniDJ about three seconds after the wake.
 - Setup with its cable switch-off made to hang on purpose still finished, in under a minute.
 
-New in Build 1, run @@RUN@@ also showed:
+New in Build 1, run #108 also showed:
 
 - **Quit, kill and freeze.** When MiniDJ quit, was killed, or was frozen for 20 seconds, the routed tone was back on the speakers within five seconds each time (measured to a fiftieth of a second), and so was a second app started after MiniDJ had gone (or while it was frozen). After the freeze, MiniDJ took the music back within fifteen seconds of thawing.
 - **The Enter layer** through the real keyboard hook, with Notepad in front: echo held on and off, a loop on and back to live, the phaser chosen and held. Notepad received none of these keys, and Enter's tap did not toggle the filter.
@@ -326,7 +335,7 @@ New in Build 1, run @@RUN@@ also showed:
 - **Updates**, from a local copy of a release served on the machine itself: Restart to update installed the next version and started it again, with the tone back on the speakers within five seconds; an update downloaded before a quit installed as MiniDJ quit, without starting it; an upgrade and an uninstall run while an update was downloaded did not install it.
 - **The listener page** (in CI, on Linux) played the stream in Chromium and Firefox, and kept playing for 20 seconds in a background tab in Chromium.
 
-Those runs used a test tone, a virtual sound device and keys sent by a program, on Windows Server, with the app in its test mode. Only your PC can show how MiniDJ behaves on Windows 10 or 11 at home: Spotify itself on real songs, and your own speakers or headphones; a real keyboard (Shift, Ctrl or Alt with the keypad, two keypad keys at once, your macro keys or G-keys, letter keys), and a game in front; loops landing on the beat and the tempo on real songs, and how each effect sounds; friends listening on their phones and computers, on other networks, with an iPhone's own player and an Android phone locked, over a long session; a recording longer than a few seconds, a full disk and a power cut; the settings window at your display scaling; a real Corner HUD; Start with Windows after a real restart; an update from a real GitHub release, whether Windows warns about it, and an update on a PC without VB-CABLE. It can also show the questions and messages of an ordinary install and uninstall, including Windows' permission prompt, and MiniDJ started from the Start menu. A frozen MiniDJ on your own PC, real sleep and hibernation, long sessions and anything faster than the two-second recordings could show are also yours to check. That is what this checklist is for. The full record is in `docs/windows-proofs.md`.
+Those runs used a test tone, a virtual sound device and keys sent by a program, on Windows Server, with the app in its test mode. Only your PC can show how MiniDJ behaves on Windows 10 or 11 at home: Spotify itself on real songs, and your own speakers or headphones (Bluetooth ones after a reconnect and a wake, and a device that stops working while still listed); a real keyboard (Shift, Ctrl or Alt with the keypad, two keypad keys at once, your macro keys or G-keys, letter keys), and a game in front; loops landing on the beat and the tempo on real songs, and how each effect sounds; friends listening on their phones and computers, on other networks, with an iPhone's own player and an Android phone locked, over a long session; a recording longer than a few seconds, a full disk and a power cut; the settings window at your display scaling; a real Corner HUD; Start with Windows after a real restart; an update from a real GitHub release, whether Windows warns about it, and an update on a PC without VB-CABLE. It can also show the questions and messages of an ordinary install and uninstall, including Windows' permission prompt, and MiniDJ started from the Start menu. A frozen MiniDJ on your own PC, real sleep and hibernation, long sessions and anything faster than the two-second recordings could show are also yours to check. That is what this checklist is for. The full record is in `docs/windows-proofs.md`.
 
 ## Known limits of Build 1
 

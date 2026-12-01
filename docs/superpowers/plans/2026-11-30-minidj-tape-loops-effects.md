@@ -1,3 +1,5 @@
+> Task 1 (the tape and the beat grid) was built from this plan; Tasks 2 to 11 are replaced by 2026-12-01-minidj-loops-effects.md, which builds on the design 2026-12-01-minidj-loops-effects-design.md.
+
 # MiniDJ Tape, Beat Following, Loops and Effects Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

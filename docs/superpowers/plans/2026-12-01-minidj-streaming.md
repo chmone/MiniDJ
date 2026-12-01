@@ -1712,3 +1712,10 @@ long-pause test's failures. One follow-up after ed81dff fixed all four.
 **Left to CI, the Windows runner and the owner:** the two `tunnel.rs` tests run only in CI's Windows job; the runner's
 kill test still proves `tunnel run`; Firefox runs the new browser tests only in Linux CI; Apple's player's catch-up only
 the owner's iPhone check can show.
+
+## What the Windows runner showed
+
+- **Run 46575609094 (#79):** Cloudflare refused, with a 403, a request through the tunnel that carried a `CF-Connecting-IP` header set by the test itself. The tunnel test now sends only the forwarded headers Cloudflare lets a client set (`X-Forwarded-For`, `Forwarded`), and the Wi-Fi test sends all four kinds and checks MiniDJ's data folder for them; a 429 from Cloudflare is waited out (20, 40 and 60 s) instead of failing the test (c13fd3d, R-c-t1).
+- **Run 46579372820 (#87):** a request to a brand-new trycloudflare name could fail to resolve for a few seconds, so the test retries it every 3 s (c5708e8).
+- **Runs 46597875052 (#103) and 46600895661 (#104):** cloudflared "outliving" a killed MiniDJ (runs 46579372820 and 46593726141) was the test's mistake. The process the test tool starts is the launch's wrapper, with MiniDJ's main process as its child, and the test had killed the wrapper. It now kills MiniDJ's own main process (asked from inside it): cloudflared was gone 167 ms later in run #104 (9705012, R-c-t3). R-s7's fallback, the helper's job (R-f12, R-f17), stays as a second guard. *Cost if wrong:* none beyond the Rust work already done (R-c-s4).
+- **The green run:** Windows proofs run 46608218623 (#108) and CI run 46608218741 (#171), both on 0a1349e. `docs/windows-proofs.md` has the figures.

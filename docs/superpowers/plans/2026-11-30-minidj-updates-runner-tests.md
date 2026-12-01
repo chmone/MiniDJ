@@ -1,3 +1,5 @@
+> Replaced by 2026-12-01-minidj-updates-runner-tests.md, which builds on the design 2026-12-01-minidj-updates-runner-tests-design.md; its rulings R8.1 to R8.3 hold.
+
 # MiniDJ Updates and the Full Windows Runner Tests Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
