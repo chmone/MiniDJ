@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs the Windows proofs (P1 to P20) against a built helper:
+// Runs the Windows proofs (P1 to P21) against a built helper:
 //
 //   node tests/windows/proofs.mjs [--this-machine-is-throwaway] <path-to-minidj-helper.exe>
 //
@@ -664,6 +664,9 @@ const KEY_EVENTS = {
   a: (e) => e.vk === 0x41,
   kpmul: (e) => e.scan === 0x37 && (e.flags & 1) === 0,
   kpenter: (e) => e.vk === 0x0d && (e.flags & 1) === 1,
+  home: (e) => e.vk === 0x24 && (e.flags & 1) === 1,
+  f13: (e) => e.vk === 0x7c,
+  f14: (e) => e.vk === 0x7d,
 };
 const sawKey = (events, name) => events.some((e) => typeof e.vk === 'number' && KEY_EVENTS[name](e));
 const witnessText = (events) =>
@@ -1163,6 +1166,25 @@ const PROOFS = [
       return {
         pass: out.code === 0 && keysOk && witnessOk,
         detail: `keys printed: ${keysText(out.keys)}; witness saw: ${witnessText(out.witness)}`,
+      };
+    },
+  },
+  {
+    id: 'P21',
+    name: 'macro keys: Ctrl+Home and F13 through the real hook with Num Lock on, and nothing else',
+    required: true,
+    limitS: 60,
+    async run(ctx) {
+      const s = await keySession(ctx, true, [{ k: 'home', m: 1, nl: false }, { k: 'f13', m: 0, nl: false }]);
+      const out = await sendKeys(ctx, s, ['ctrl+home', 'f13', 'f14', 'ctrl+f13']);
+      const want = [{ k: 'home', m: 1, d: true }, { k: 'home', m: 1, d: false }, { k: 'f13', m: 0, d: true }, { k: 'f13', m: 0, d: false }];
+      const keysOk = sameKeys(out.keys, want);
+      // Ctrl+Home and F13 never reach the window behind the hook; F14 (not in the table) and Ctrl+F13 (other modifiers) do.
+      const witnessOk = !sawKey(out.witness, 'home') && out.witness.filter((e) => typeof e.vk === 'number' && KEY_EVENTS.f13(e)).length === 2 && sawKey(out.witness, 'f14');
+      const numLockOn = s.independent === true && s.ready.numLockOff === false;
+      return {
+        pass: numLockOn && out.code === 0 && keysOk && witnessOk,
+        detail: `ready numLockOff ${s.ready.numLockOff} (PowerShell: Num Lock ${s.independent ? 'on' : 'off'}); keys printed: ${keysText(out.keys)}; witness saw: ${witnessText(out.witness)}`,
       };
     },
   },

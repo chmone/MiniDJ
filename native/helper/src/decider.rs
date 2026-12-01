@@ -96,9 +96,11 @@ impl Decider {
         if let Some(p) = self.down.get(&key) {
             return Decision { swallow: p.swallow, emit: None };
         }
-        let armed = self.config.switch_on && !self.num_lock_on;
-        let under_enter = self.enter_swallowed && key != KeyId::KpEnter && armed;
-        let under_star = !under_enter && self.star_swallowed && key != KeyId::KpMul && armed;
+        // The layers hold keypad keys only, while the keypad is armed: a macro key is swallowed by
+        // its own table entry or not at all, and never marked with a layer's bit.
+        let layered = key.is_keypad() && self.config.switch_on && !self.num_lock_on;
+        let under_enter = self.enter_swallowed && key != KeyId::KpEnter && layered;
+        let under_star = !under_enter && self.star_swallowed && key != KeyId::KpMul && layered;
         let mods = if under_enter {
             mods | MOD_ENTER
         } else if under_star {
@@ -241,4 +243,26 @@ pub fn key_line(out: &KeyOut) -> String {
     assert_eq!(d.key(KeyId::KpEnter, false, 0), Decision { swallow: false, emit: None });
   }
   #[test] fn config_and_lines_use_the_wire_format() { let c = parse_config(r#"{"switchOn":true,"entries":[{"k":"kp:8","m":1,"nl":false}]}"#).unwrap(); assert!(c.switch_on); assert_eq!(c.entries[0].mods, 1); assert!(parse_config("{").is_err()); assert!(parse_config(r#"{"switchOn":true,"entries":[{"k":"zz","m":0,"nl":true}]}"#).is_err()); assert_eq!(key_line(&KeyOut { key: K8, mods: 0, down: true }), r#"{"k":"kp:8","m":0,"d":true}"#); }
+  #[test] fn macro_keys_are_swallowed_with_exactly_their_modifiers_whatever_num_lock_says() { // Review Focus 3
+    let mut d = Decider::new(true); d.set_config(cfg(&[("home", MOD_CTRL, false), ("f13", 0, false)]));
+    assert_eq!(d.key(KeyId::Home, true, MOD_CTRL), Decision { swallow: true, emit: out(KeyId::Home, MOD_CTRL, true) });
+    assert_eq!(d.key(KeyId::Home, false, 0), Decision { swallow: true, emit: out(KeyId::Home, MOD_CTRL, false) });
+    assert_eq!(d.key(KeyId::Home, true, 0), PASS); d.key(KeyId::Home, false, 0);
+    assert_eq!(d.key(KeyId::Home, true, MOD_CTRL | MOD_SHIFT), PASS); d.key(KeyId::Home, false, 0);
+    assert_eq!(d.key(KeyId::F(13), true, 0), Decision { swallow: true, emit: out(KeyId::F(13), 0, true) }); d.key(KeyId::F(13), false, 0);
+    assert_eq!(d.key(KeyId::F(13), true, MOD_CTRL), PASS); d.key(KeyId::F(13), false, 0);
+    assert_eq!(d.key(KeyId::F(14), true, 0), PASS);
+  }
+  #[test] fn macro_keys_need_the_keypad_switch() {
+    let mut d = Decider::new(false); let mut c = cfg(&[("f13", 0, false)]); c.switch_on = false; d.set_config(c); assert_eq!(d.key(KeyId::F(13), true, 0), PASS);
+  }
+  #[test] fn a_macro_key_under_a_held_layer_key_is_neither_marked_nor_kept_for_the_layer() { // Review Focus 3
+    let mut d = Decider::new(false); d.set_config(cfg(&[("kp:*", 0, true), ("kp:enter", 0, true), ("f13", 0, false)]));
+    d.key(KeyId::KpMul, true, 0);
+    assert_eq!(d.key(KeyId::F(13), true, 0), Decision { swallow: true, emit: out(KeyId::F(13), 0, true) }); d.key(KeyId::F(13), false, 0);
+    assert_eq!(d.key(KeyId::F(14), true, 0), PASS); d.key(KeyId::F(14), false, 0);
+    assert_eq!(d.key(KeyId::Kp(9), true, 0), Decision { swallow: true, emit: out(KeyId::Kp(9), MOD_STAR, true) }); // the layer itself is as before
+    d.key(KeyId::Kp(9), false, 0); d.key(KeyId::KpMul, false, 0);
+    d.key(KeyId::KpEnter, true, 0); assert_eq!(d.key(KeyId::Home, true, MOD_CTRL), PASS); // not in this table: under Enter it still passes
+  }
 }

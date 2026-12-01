@@ -1,7 +1,9 @@
-//! Physical keypad key identification, ported from the reference `identify_key`.
+//! Physical keypad key identification, ported from the reference `identify_key`, and the macro keys
+//! (the navigation Home key and F13 to F24).
 
+/// A key the hook can report: a keypad key, or a macro key (`Home`, `F(13)` to `F(24)`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum KeyId { Kp(u8), KpDot, KpDiv, KpMul, KpSub, KpAdd, KpEnter }
+pub enum KeyId { Kp(u8), KpDot, KpDiv, KpMul, KpSub, KpAdd, KpEnter, Home, F(u8) }
 
 impl KeyId {
     pub fn name(self) -> &'static str {
@@ -13,11 +15,27 @@ impl KeyId {
             KeyId::Kp(_) => "kp:?",
             KeyId::KpDot => "kp:.", KeyId::KpDiv => "kp:/", KeyId::KpMul => "kp:*",
             KeyId::KpSub => "kp:-", KeyId::KpAdd => "kp:+", KeyId::KpEnter => "kp:enter",
+            KeyId::Home => "home",
+            KeyId::F(13) => "f13", KeyId::F(14) => "f14", KeyId::F(15) => "f15", KeyId::F(16) => "f16",
+            KeyId::F(17) => "f17", KeyId::F(18) => "f18", KeyId::F(19) => "f19", KeyId::F(20) => "f20",
+            KeyId::F(21) => "f21", KeyId::F(22) => "f22", KeyId::F(23) => "f23", KeyId::F(24) => "f24",
+            KeyId::F(_) => "f?",
+        }
+    }
+
+    /// True for the keypad keys, the only keys the Enter and `*` layers hold; false for the macro keys.
+    pub fn is_keypad(self) -> bool {
+        match self {
+            KeyId::Kp(_) | KeyId::KpDot | KeyId::KpDiv | KeyId::KpMul | KeyId::KpSub | KeyId::KpAdd | KeyId::KpEnter => true,
+            KeyId::Home | KeyId::F(_) => false,
         }
     }
 
     pub fn parse(s: &str) -> Option<KeyId> {
-        let rest = s.strip_prefix("kp:")?;
+        let Some(rest) = s.strip_prefix("kp:") else {
+            // A macro key, by exactly the name `name` gives it.
+            return std::iter::once(KeyId::Home).chain((13..=24).map(KeyId::F)).find(|k| k.name() == s);
+        };
         match rest {
             "." => Some(KeyId::KpDot), "/" => Some(KeyId::KpDiv), "*" => Some(KeyId::KpMul),
             "-" => Some(KeyId::KpSub), "+" => Some(KeyId::KpAdd), "enter" => Some(KeyId::KpEnter),
@@ -63,6 +81,14 @@ pub fn identify(vk: u32, scan: u32, flags: u32) -> Option<KeyId> {
     }
     if flags & EXTENDED == 0 && is_navigation_vk(vk) {
         return by_scan(scan);
+    }
+    // The macro keys. Keypad 7 with Num Lock off sends Home's virtual key without the extended flag,
+    // and stays keypad 7 above.
+    if vk == 0x24 && flags & EXTENDED != 0 {
+        return Some(KeyId::Home);
+    }
+    if (0x7C..=0x87).contains(&vk) {
+        return Some(KeyId::F((vk - 0x7C) as u8 + 13));
     }
     None
 }
@@ -141,10 +167,21 @@ impl ShiftTracker {
     assert_eq!(identify(0x38, 0x09, 0), None);
     for (vk, key) in [(0x6e, KeyId::KpDot), (0x6f, KeyId::KpDiv), (0x6a, KeyId::KpMul), (0x6b, KeyId::KpAdd), (0x6d, KeyId::KpSub)] { assert_eq!(identify(vk, 0, 0x10), Some(key)); }
     assert_eq!(identify(0x0d, 0x1c, 1), Some(KeyId::KpEnter)); assert_eq!(identify(0x0d, 0x1c, 0), None);
-    assert_eq!(identify(0x24, 0x47, 0), Some(KeyId::Kp(7))); assert_eq!(identify(0x24, 0x47, 1), None);
+    assert_eq!(identify(0x24, 0x47, 0), Some(KeyId::Kp(7))); assert_eq!(identify(0x24, 0x47, 1), Some(KeyId::Home));
     assert_eq!(identify(0x0c, 0x4c, 0), Some(KeyId::Kp(5))); assert_eq!(identify(0x2e, 0x53, 0), Some(KeyId::KpDot));
   }
   #[test] fn names_round_trip() { for k in ["kp:0","kp:9","kp:.","kp:/","kp:*","kp:-","kp:+","kp:enter"] { assert_eq!(KeyId::parse(k).unwrap().name(), k); } assert!(KeyId::parse("kp:x").is_none()); assert!(KeyId::parse("8").is_none()); }
+  #[test] fn home_and_f13_to_f24_are_macro_keys_and_keypad_7_stays_keypad_7() {
+    assert_eq!(identify(0x24, 0x47, 1), Some(KeyId::Home)); assert_eq!(identify(0x24, 0x47, 0), Some(KeyId::Kp(7)));
+    assert_eq!(identify(0x7C, 0x64, 0), Some(KeyId::F(13))); assert_eq!(identify(0x80, 0x68, 0), Some(KeyId::F(17))); assert_eq!(identify(0x87, 0x76, 0), Some(KeyId::F(24)));
+    assert_eq!(identify(0x7B, 0x58, 0), None); assert_eq!(identify(0x88, 0, 0), None);
+    assert!(!KeyId::Home.is_keypad() && !KeyId::F(13).is_keypad() && KeyId::Kp(7).is_keypad() && KeyId::KpEnter.is_keypad());
+    assert_eq!(digit_reveals_num_lock(0x24, 0x47, 1), None);
+  }
+  #[test] fn macro_names_round_trip() {
+    for k in ["home", "f13", "f14", "f20", "f24"] { assert_eq!(KeyId::parse(k).unwrap().name(), k); }
+    for bad in ["f12", "f25", "f1", "F13", "Home", "f"] { assert!(KeyId::parse(bad).is_none(), "{bad}"); }
+  }
   const UP: (u32, u32) = (0x26, 0x48);
   fn nav(t: &mut ShiftTracker, down: bool, time: u32) -> Seen { t.event(UP.0, UP.1, 0, time, down) }
   #[test] fn flagged_artificial_shift_keeps_the_key_shifted() {
