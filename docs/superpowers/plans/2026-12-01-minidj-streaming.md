@@ -1530,3 +1530,136 @@ Rulings made during the build:
 - **A-5 (Task 4.1).** A new engine page's first report asks it to stream again while Go Live is on (R-p30), with `tests/unit/main/stream/wiring.test.ts` (3 tests). The app test checks that the DJ sees off at once after Stop instead of within 1 s.
 - **A-6 (Task 4.2).** The marker request goes to `<link>/info?l=x` (the link has no slash at its end). In the declined leg the two Go Live tests wait for audio to flow instead of for the input (MiniDJ may not record the cable there; found by the review). The tunnel test waits out Stop's 3 s before going live again.
 - **A-7 (the whole-step review, the orchestrator's own pass, A-1).** Critical: the declined leg's wait (A-6). Important: a tunnel start while a stop was under way began the new program before the old one had ended, and the old stop then removed the new program's pid file; `Tunnel.stop()` now hands a stop under way to every later call, and a start waits for it (with a unit test). Minor: the Windows workflow also runs when `scripts/pinned-file.mjs` changes; R-p31 and R-p33 parked.
+
+## Independent review and its fix wave
+
+An independent review of the step (at b6a39bd) found no Critical issue, three Important and seven Minor. One fix
+wave fixed them all on the main branch after the merge (027e10b), with two more items from the first real Windows
+runs: the 429 wording, and R-s7's fallback.
+
+**Each finding, and what changed**
+
+- **I-1** The HUD said LIVE while cloudflared ran without a connection, so nothing reached listeners. Now, while the
+  public link is up, MiniDJ asks cloudflared's own readiness answer every second; 5 s without a connection shows
+  `link-dropped` (amber on the HUD, its words in the panel, the link kept), and plain LIVE comes back with the
+  connection. Nothing is restarted (R-f1 to R-f3).
+- **I-2** A failed Go Live could not be dismissed. Now the tray's and the HUD menu's group offer Try again and Stop the
+  stream after a failure, and the panel's foot button reads STOP beside TRY AGAIN and SHARE ON THIS WI-FI INSTEAD;
+  Stop clears the failure and NO LINK at once (R-f4).
+- **I-3** A listener's reconnect looped for ever when its first sound came more than 3 s late. Now the 3 s rule
+  applies only to a stall after the player has played, and each new player has a start allowance of its own, longer
+  on each try (R-f5).
+- **M-1** A Wi-Fi socket still opening when Stop or the switch came stayed open. The server now closes it again (a
+  closed flag and a count of the socket's changes); the loopback socket too.
+- **M-2** R-s24's limits bind only while a listener lags, and nothing capped connections. Correction to R-s24 and the
+  Global Constraints: the limits count the answers MiniDJ is still writing; a segment is handed to the system at once,
+  so they bind only while a listener's connection backs up, and they do not bound what Cloudflare counts in flight.
+  Each socket now keeps at most 256 connections and gives a request 10 s for its headers (R-f7).
+- **M-3** The page's own files were served `no-store`. Those named by their content are now kept by browsers and
+  Cloudflare (R-f8).
+- **M-4** The leftover clean-up matched by name and ran a synchronous `tasklist` before routing. It now runs after
+  start-up's own work, never waits on the main thread, matches the program's full path, and the first tunnel waits
+  for it (R-f9).
+- **M-5** Go Live pressed during Stop's 3 s showed nothing. It now shows starting at once and still starts once the
+  last stream has ended; Stop in that wait cancels it (R-f10).
+- **M-6** A listener whose session lapsed in a full room saw Reconnecting… for ever, and a stall kept saying Playing.
+  A retry now joins again once the session has lapsed, and hears that the room is full; a stall that lasts says
+  Reconnecting… (I-3) (R-f11).
+- **M-7** Failures that are not Cloudflare's were worded as Cloudflare's. MiniDJ's own server failing to start now
+  says so (`stream-failed`), and Go Live again while live on the Wi-Fi alone takes the last fault away while the new
+  try runs (R-f6).
+- **The first real Windows run (46575609094)** showed cloudflared ending with "quick tunnel provisioning failed with
+  status 429" (Cloudflare refusing new quick tunnels from that address for a while) and MiniDJ saying Cloudflare could
+  not make a link. It now has its own fault, `tunnel-busy`: "Cloudflare is busy making links right now. Try again in
+  a minute." (R-f6).
+- **R-s7's fallback (the Windows runner, run 46579372820).** After `taskkill /F /PID <MiniDJ's main process>` (no
+  `/T`) while live, cloudflared was still running 5 s later: the job Node puts its children in did not end it. As R-s7
+  says for that case, the helper now starts cloudflared in a job of its own: `minidj-helper tunnel run --parent <pid>
+  --program <cloudflared> -- <its arguments>` opens MiniDJ's process, makes a job with
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and no breakaway, starts cloudflared suspended with the helper's own output and
+  environment, puts it in the job, prints `{"pid": <cloudflared's>}`, resumes it, and waits on MiniDJ and cloudflared
+  together: it ends with cloudflared's exit code, or, when MiniDJ ends however it ended, ends cloudflared and itself at
+  once; if the helper itself is killed, closing the job ends cloudflared. A packaged MiniDJ on Windows starts
+  cloudflared through it (cloudflared's process id still goes into `tunnel.pid`); Linux, a run from the source tree and
+  a test's stand-in start it directly (R-f12).
+
+**The controller's rulings**
+
+- I-1: MiniDJ watches whether cloudflared has a working connection to Cloudflare (its readiness or metrics endpoint
+  on 127.0.0.1, or its log lines: the most reliable signal in 2026.11.2), shows the existing `link-dropped` problem on
+  the HUD and in the panel once the tunnel has had no connection for a few seconds, and goes back to plain LIVE when
+  it returns. Nothing about the user's PC or network goes into the state, logs or files beyond what is there today.
+  *Cost if wrong:* a short internet blip shows a warning for a few seconds.
+- I-2: after a failure, the tray's and the HUD menu's group and the panel offer Stop the stream beside Try again (and
+  the Wi-Fi choice where it is offered today); it clears the failure and NO LINK at once and returns to the state
+  before Go Live.
+- I-3: as the plan says: the 3 s rebuild only for a stall or an error after the player has played; a new player after
+  a reconnect gets a longer first-fragment allowance with back-off.
+- The Minor findings: each fixed as the review suggests, unless a fix needs a design change.
+- The 429 (after the first Windows run): its own message in plain words, recognised from cloudflared's output; Try
+  again and the Wi-Fi choice as they are; each failure says whose it is.
+- R-s7's fallback (after the runner's kill test): a long-running helper command, in the pattern of `keys` and `guard`,
+  that runs cloudflared in a Windows job of its own (kill on close, no breakaway), relays its output unchanged,
+  reports its process id first, passes the environment it is given, ends with its exit code and ends at once when
+  MiniDJ (its parent, by process id) ends; a product feature, not a test hook; a packaged MiniDJ on Windows uses it,
+  Linux and unpackaged runs start cloudflared directly; the runner's kill test is the proof.
+
+**Rulings of the fix wave**
+
+- **R-f1 The connection signal is cloudflared's own readiness answer.** cloudflared runs with `--metrics 127.0.0.1:0`;
+  its port is read from its line "Starting metrics server on 127.0.0.1:<port>/metrics"; `GET /ready` (200 with a
+  connection to Cloudflare, 503 without) is asked every second while the link is up, and an unanswered question (2 s)
+  counts as none; 5 s without a connection is `link-dropped`. Why this one: in 2026.11.2's source `/ready` reads
+  cloudflared's own connection tracker, which every end of a served connection updates, whatever the error, while the
+  log lines that mark a drop are several wordings on different paths and levels ("Serve tunnel error" is missing for
+  an edge dial error and only at debug for a cancelled context; "Retrying connection…" is missing when no other edge
+  address is left; "Connection terminated" comes only after the retry wait, up to 32 s later); it is a status code,
+  not wording; it exists to be asked.
+  And cloudflared keeps retrying for ever, further apart as a drop goes on (up to a few minutes), so a link that
+  comes back is seen. The port is random and on this PC's loopback only (never the fixed 20241 to 20245 of an
+  owner's own cloudflared), held in memory and written nowhere. *Cost if wrong:* if a later cloudflared stops
+  printing that line, the watch never starts and the HUD is as before; a PC too busy to answer for 5 s shows the
+  warning that long.
+- **R-f2 `link-dropped` reads "The link stopped working. Trying to get it back…"** (it read "Making a new one…"). True
+  for a lost connection (the same link comes back) and for an ended program (a new link, then `link-changed`).
+  *Cost if wrong:* wording.
+- **R-f3 A lost connection is not logged.** *Cost if wrong:* the log does not show internet drops.
+- **R-f4 After a failure the menus read Try again and Stop the stream, and the panel's foot button reads STOP.** The
+  panel's STOP is its one stop control, as while live; the Wi-Fi switch stays as the DJ left it. *Cost if wrong:*
+  wording.
+- **R-f5 A new player may take 10 s to start, then 5 s more on each try since the stream last played, at most 30 s (the
+  first player too); a stall makes a new one only after it has played, when 3 s later it has played less than 0.25 s
+  and is not paused by the listener.** *Cost if wrong:* a start that never plays waits 10 to 30 s before it is made
+  again; a 3 s stall now makes a new player (Reconnecting…) where the page used to say Playing in silence.
+- **R-f6 Two faults join design 6.7's list: `tunnel-busy` ("Cloudflare is busy making links right now. Try again in a
+  minute.") and `stream-failed` ("MiniDJ could not start the stream. Try again, or restart MiniDJ.").** A start that
+  fails is answered once all of cloudflared's output is read (the child's `close`), so its last line is there.
+  *Cost if wrong:* a 429 that a later cloudflared words differently is shown as `tunnel-failed` again.
+- **R-f7 Each stream socket keeps at most 256 connections; a request has 10 s for its headers and 15 s in all.**
+  *Cost if wrong:* none at the room's 100; a client that cannot send its headers within 10 s is cut off.
+- **R-f8 The page's files named by their content are served `public, max-age=31536000, immutable`; the page, `/info`,
+  the playlist and any other file stay `no-store`** (design 6.4 said everything but segments is `no-store`). *Cost if
+  wrong:* none expected: a changed file gets a new name.
+- **R-f9 The leftover clean-up runs once start-up's work is done and matches the full path (on Windows the path
+  PowerShell gives for the process, elsewhere its command line); the first tunnel waits for it; any doubt leaves the
+  process alone.** *Cost if wrong:* where PowerShell is blocked, a real leftover is not ended (Windows' job still ends
+  cloudflared with MiniDJ, R-s7); a Go Live in MiniDJ's first seconds may wait for the lookup.
+- **R-f10 A Go Live pressed during Stop's 3 s shows starting at once; Stop then cancels it.** *Cost if wrong:* none.
+- **R-f11 A retry joins again once the session has lapsed (10 s since the page last saw it renewed: joined, a playlist
+  answered, or Apple's player playing on); otherwise it keeps its session, so a reconnect never loses its own seat.**
+  The page never sees a renewal before the DJ's side made it, so a session it calls lapsed has lapsed (no listener
+  counted twice). *Cost if wrong:* one it calls held may just have lapsed (Apple's player is judged by its playing
+  on); in a full room that listener hears that the room is full one try later.
+
+- **R-f12 R-s7's fallback, `tunnel run`, refuses rather than run cloudflared outside its job; cloudflared's output
+  is the helper's own standard output and error, passed on as handles (no copying); the first line of the helper's
+  output is its report; a packaged MiniDJ without the helper (an antivirus took it) starts cloudflared directly.** The
+  helper ends cloudflared itself when MiniDJ ends, as well as by closing the job. *Cost if wrong:* where Windows will
+  not nest the new job, Go Live says Windows would not start the link's program (`tunnel-blocked`, with the reason in
+  the log); without the helper, a killed MiniDJ may leave cloudflared running until the next start ends it, as before.
+
+**Left to the Windows runner and the owner:** that the real cloudflared answers `/ready` and prints its metrics line
+as its source says (the runner's real tunnel now runs with `--metrics 127.0.0.1:0`); that `tunnel run` ends
+cloudflared when MiniDJ's main process alone is ended by force (the runner's kill test is the proof); the PowerShell
+path check of a leftover; a real 429 shown as busy. The review recommends two checklist items for the owner: pull the network for
+30 s while live and see what the HUD and a friend's page say; a phone listener walking from home Wi-Fi to mobile data.
