@@ -15,6 +15,8 @@ export const STOP_TAIL_MS = 3000;
 export const QUIT_WAIT_MS = 500;
 /** This long without a segment says no sound reaches the stream. */
 export const NO_SOUND_MS = 5000;
+/** The public link's program this long without a connection to Cloudflare says the link has dropped (it may come back). */
+export const LINK_DOWN_MS = 5000;
 /** How often the Wi-Fi address is looked at while the Wi-Fi link is wanted. */
 export const LAN_CHECK_MS = 10000;
 /** Before the first, second and third try to make a new link after one dropped, each after the last one failed (R-p10). */
@@ -29,7 +31,10 @@ export interface GoLiveServer extends EventEmitter {
   close(): Promise<void>;
 }
 
-/** The tunnel as Go Live uses it (Tunnel fits); it emits 'exit' when a ready tunnel's program ends by itself. */
+/**
+ * The tunnel as Go Live uses it (Tunnel fits); it emits 'exit' when a ready tunnel's program ends by itself, and
+ * 'connection' (connected: boolean) while it runs, whenever its connection to Cloudflare goes or comes back.
+ */
 export interface GoLiveTunnel extends EventEmitter {
   start(localUrl: string): Promise<TunnelStart>;
   stop(): Promise<void>;
@@ -81,6 +86,9 @@ interface Run {
   tunnelTry: number;
   tunnelProblem: TunnelProblem | null;
   dropped: boolean;
+  /** Since when the public link's program has had no connection to Cloudflare (while up), and whether that says so yet. */
+  linkDownSince: number | null;
+  linkDown: boolean;
   restartTry: number;
   restartTimer: ReturnType<typeof setTimeout> | null;
   linkChanged: boolean;
@@ -111,6 +119,7 @@ export class GoLive {
     this.deps = deps;
     this.now = deps.now ?? (() => performance.now());
     deps.tunnel.on('exit', () => this.guard(() => this.tunnelEnded()));
+    deps.tunnel.on('connection', (connected: boolean) => this.guard(() => this.tunnelConnection(connected)));
   }
 
   get state(): LiveState {
@@ -133,14 +142,22 @@ export class GoLive {
       const wifiOnly = o.wifiOnly === true;
       this.deps.showPanel();
       if (this.tailTimer !== null) {
+        // The last stream is still ending: this one starts once it has, and the DJ sees it starting at once.
         this.pendingStart = { wifiOnly };
+        if (this.live.status !== 'starting') {
+          this.live = { ...LIVE_OFF, status: 'starting' };
+          this.publish();
+        }
         return;
       }
       const r = this.run;
       if (r) {
         if (r.status === 'live' && r.url === null && !wifiOnly && (r.tunnel === 'idle' || r.tunnel === 'failed')) {
           r.copyNextPublic = true;
+          // The last try's fault is not shown while the new one runs: its answer says what is so.
+          r.tunnelProblem = null;
           this.startTunnel(r);
+          this.publish();
         }
         return;
       }
@@ -153,7 +170,9 @@ export class GoLive {
     this.guard(() => {
       const r = this.run;
       if (!r) {
-        if (this.live.status === 'failed') this.setOff();
+        // A failed Go Live, or one waiting for the last stream to end (which then never starts): off at once.
+        this.pendingStart = null;
+        if (this.live.status !== 'off') this.setOff();
         return;
       }
       this.run = null;
@@ -291,7 +310,7 @@ export class GoLive {
     const r: Run = {
       store, server, status: 'starting', startedAt: now, wifiOnly, port: null,
       lanWanted: wifiOnly || s.lan, lanAddress: null, lanPort: null, noNetwork: false, lanCheckedAt: now,
-      url: null, tunnel: 'idle', tunnelTry: 0, tunnelProblem: null, dropped: false, restartTry: 0, restartTimer: null, linkChanged: false,
+      url: null, tunnel: 'idle', tunnelTry: 0, tunnelProblem: null, dropped: false, linkDownSince: null, linkDown: false, restartTry: 0, restartTimer: null, linkChanged: false,
       copiedFirst: false, copyNextPublic: false, lastSegmentAt: now, noSound: false, lastEpoch: null, expectNewEpoch: false,
       toldEncoder: false, toldBehind: false, listeners: 0, maxListeners: 0, ticker: null,
     };
@@ -316,8 +335,11 @@ export class GoLive {
       else if (r.lanPort !== null) this.goLive(r);
       else this.fail(r, 'no-network');
     })().catch((e: unknown) => {
+      // A Go Live that has ended meanwhile closed its server itself: nothing went wrong.
+      if (this.run !== r) return;
       this.oops(e);
-      if (this.run === r) this.fail(r, 'tunnel-failed');
+      // MiniDJ's own stream server could not start: said as MiniDJ's failure, not Cloudflare's.
+      this.fail(r, 'stream-failed');
     });
   }
 
@@ -367,6 +389,8 @@ export class GoLive {
       r.tunnel = 'up';
       r.tunnelProblem = null;
       r.dropped = false;
+      r.linkDownSince = null;
+      r.linkDown = false;
       r.restartTry = 0;
       this.deps.log(`Go Live: the public link is up (${answer.ms} ms)`);
       // A link made by the restart rule is shown, not copied (R-s8); one Go Live was pressed for is (R-p21).
@@ -405,6 +429,8 @@ export class GoLive {
     r.url = null;
     r.tunnel = 'restarting';
     r.dropped = true;
+    r.linkDownSince = null;
+    r.linkDown = false;
     r.linkChanged = false;
     r.restartTry = 0;
     this.deps.log('Go Live: the public link dropped; making a new one');
@@ -413,6 +439,25 @@ export class GoLive {
       r.restartTimer = null;
       if (this.run === r) this.startTunnel(r);
     }), RESTART_WAITS_MS[0]);
+  }
+
+  /**
+   * The public link's program lost or found its connection to Cloudflare (it reconnects by itself, keeping the link):
+   * LINK_DOWN_MS without one says link-dropped (see tick), and the connection coming back clears it at once. Only
+   * while the link is up; nothing of it is logged.
+   */
+  private tunnelConnection(connected: boolean): void {
+    const r = this.run;
+    if (!r || r.tunnel !== 'up') return;
+    if (!connected) {
+      r.linkDownSince ??= this.now();
+      return;
+    }
+    r.linkDownSince = null;
+    if (r.linkDown) {
+      r.linkDown = false;
+      this.publish();
+    }
   }
 
   /** Live: the first working link of this Go Live is copied (the public one, or the Wi-Fi one when it is the only one). */
@@ -447,8 +492,10 @@ export class GoLive {
     if (this.run !== r) return;
     const now = this.now();
     const quiet = now - r.lastSegmentAt >= NO_SOUND_MS;
-    if (quiet !== r.noSound) {
+    const down = r.tunnel === 'up' && r.linkDownSince !== null && now - r.linkDownSince >= LINK_DOWN_MS;
+    if (quiet !== r.noSound || down !== r.linkDown) {
       r.noSound = quiet;
+      r.linkDown = down;
       this.publish();
     }
     if (r.lanWanted && now - r.lanCheckedAt >= LAN_CHECK_MS) {
@@ -485,10 +532,13 @@ export class GoLive {
     return r.lanAddress !== null && r.lanPort !== null ? `http://${r.lanAddress}:${r.lanPort}/` : null;
   }
 
-  /** One problem at a time (R-p11): the tunnel faults, then link-dropped, no-sound, link-changed, no-network. */
+  /**
+   * One problem at a time (R-p11): the tunnel faults, then link-dropped (the program ended, or has had no connection
+   * for a few seconds), no-sound, link-changed, no-network.
+   */
   private problemOf(r: Run): LiveProblem | null {
     if (r.status === 'live' && r.tunnelProblem !== null) return r.tunnelProblem;
-    if (r.dropped) return 'link-dropped';
+    if (r.dropped || r.linkDown) return 'link-dropped';
     if (r.noSound) return 'no-sound';
     if (r.linkChanged) return 'link-changed';
     if (r.lanWanted && r.noNetwork) return 'no-network';

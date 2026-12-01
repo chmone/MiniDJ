@@ -66,6 +66,54 @@ test('without the Wi-Fi link, a failed tunnel fails Go Live and ends everything'
   expect(m.g.state.status).toBe('failed'); expect(m.logs()).toContain('Go Live: the public link could not be made: tunnel-missing');
 });
 
+test('Stop after a failed Go Live clears the failure at once and leaves everything as it was before Go Live', async () => {
+  for (const wifiOnly of [false, true]) {
+    const h = harness();
+    if (wifiOnly) h.setAddress(null); else h.tunnel.answers.push({ ok: false, problem: 'tunnel-timeout', detail: null });
+    h.g.start({ wifiOnly }); await vi.advanceTimersByTimeAsync(0);
+    expect(h.g.state).toMatchObject({ status: 'failed', problem: wifiOnly ? 'no-network' : 'tunnel-timeout' });
+    const calls = { engine: h.deps.engineStream.mock.calls.length, close: h.servers[0]!.close.mock.calls.length, tunnelStop: h.tunnel.stop.mock.calls.length };
+    const published = h.states.length;
+    h.g.stop();
+    expect(h.g.state).toEqual({ status: 'off', url: null, lanUrl: null, listeners: 0, problem: null });
+    expect(h.states.slice(published)).toEqual([{ status: 'off', url: null, lanUrl: null, listeners: 0, problem: null }]);
+    // Everything had already ended with the failure: Stop starts nothing and ends nothing more.
+    await vi.advanceTimersByTimeAsync(4000);
+    expect({ engine: h.deps.engineStream.mock.calls.length, close: h.servers[0]!.close.mock.calls.length, tunnelStop: h.tunnel.stop.mock.calls.length }).toEqual(calls);
+    expect(h.tunnel.start).toHaveBeenCalledTimes(wifiOnly ? 0 : 1); expect(h.deps.makeServer).toHaveBeenCalledTimes(1);
+    // Go Live afterwards starts afresh.
+    h.setAddress(LAN); h.tunnel.answers.push({ ok: true, url: U1, ms: 300 }); h.g.start(); await vi.advanceTimersByTimeAsync(0);
+    expect(h.g.state).toMatchObject({ status: 'live', url: U1, problem: null }); expect(h.deps.makeServer).toHaveBeenCalledTimes(2);
+  }
+});
+
+test('each failure says whose it is: Cloudflare busy making links (429) is its own fault; MiniDJ failing to start its server is not Cloudflare\'s', async () => {
+  const BUSY = 'quick tunnel provisioning failed with status 429';
+  const b = harness(); b.tunnel.answers.push({ ok: false, problem: 'tunnel-busy', detail: BUSY });
+  b.g.start(); await vi.advanceTimersByTimeAsync(0);
+  expect(b.g.state).toEqual({ status: 'failed', url: null, lanUrl: null, listeners: 0, problem: 'tunnel-busy' });
+  expect(b.logs()).toContain(`Go Live: the public link could not be made: tunnel-busy (${BUSY})`);
+  const w = harness({ lan: true }); w.tunnel.answers.push({ ok: false, problem: 'tunnel-busy', detail: BUSY });
+  w.g.start(); await vi.advanceTimersByTimeAsync(0);
+  expect(w.g.state).toEqual({ status: 'live', url: null, lanUrl: LAN_URL, listeners: 0, problem: 'tunnel-busy' });
+  const s = harness(); s.deps.makeServer.mockImplementation(() => { const sv = new FakeServer(); sv.startLoopback.mockRejectedValue(new Error('listen EACCES 127.0.0.1')); s.servers.push(sv); return sv; });
+  s.g.start(); await vi.advanceTimersByTimeAsync(0);
+  expect(s.g.state).toEqual({ status: 'failed', url: null, lanUrl: null, listeners: 0, problem: 'stream-failed' });
+  expect(s.tunnel.start).not.toHaveBeenCalled(); expect(s.deps.engineStream).toHaveBeenLastCalledWith(null);
+  for (const line of s.logs()) expect(line).not.toMatch(/127\.0\.0\.1/);
+});
+
+test('Go Live again while live on the Wi-Fi alone takes the last fault away while the new try runs', async () => {
+  const h = harness({ lan: true }); h.tunnel.answers.push({ ok: false, problem: 'tunnel-failed', detail: null });
+  h.g.start(); await vi.advanceTimersByTimeAsync(0);
+  expect(h.g.state).toMatchObject({ status: 'live', url: null, problem: 'tunnel-failed' });
+  const answer = held(); h.tunnel.answers.push(answer.promise);
+  h.g.start(); await vi.advanceTimersByTimeAsync(0);
+  expect(h.g.state).toEqual({ status: 'live', url: null, lanUrl: LAN_URL, listeners: 0, problem: null }); expect(h.states.at(-1)).toEqual(h.g.state);
+  answer.resolve({ ok: false, problem: 'tunnel-busy', detail: null }); await vi.advanceTimersByTimeAsync(0);
+  expect(h.g.state).toMatchObject({ status: 'live', url: null, problem: 'tunnel-busy' });
+});
+
 test('Share on this Wi-Fi instead goes live on the Wi-Fi alone', async () => {
   const h = harness(); h.tunnel.answers.push({ ok: false, problem: 'tunnel-timeout', detail: null });
   h.g.start(); await vi.advanceTimersByTimeAsync(0); expect(h.g.state.status).toBe('failed');
@@ -97,6 +145,43 @@ test('the program ending while live drops the link and tries again at once, afte
   expect(h.g.state).toMatchObject({ status: 'live', url: U2, problem: 'link-changed' }); expect(h.deps.copy.mock.calls).toEqual([[U1]]);
   h.g.copyLink('public'); expect(h.deps.copy.mock.calls).toEqual([[U1], [U2]]); expect(h.g.state.problem).toBeNull();
   expect(h.logs()).toContain('Go Live: the public link dropped; making a new one');
+});
+
+// The public link's program loses its connection to Cloudflare (an internet drop) but keeps running and its link.
+test('a few seconds without a connection says link-dropped and keeps the link; plain LIVE comes back with the connection; a blip says nothing; nothing is logged', async () => {
+  const h = harness(); h.tunnel.answers.push({ ok: true, url: U1, ms: 300 }); h.g.start(); await vi.advanceTimersByTimeAsync(0);
+  let n = 0; const wait = async (ms: number) => { for (let t = 0; t < ms; t += 500) { h.g.onSegment(seg(7, n++)); await vi.advanceTimersByTimeAsync(500); } };
+  await wait(2000); const logged = h.logs().length; const published = h.states.length;
+  h.tunnel.emit('connection', false); await wait(3000); h.tunnel.emit('connection', true); await wait(3000);
+  expect(h.states.slice(published).map((s) => s.problem)).not.toContain('link-dropped');
+  h.tunnel.emit('connection', false); await wait(4500); expect(h.g.state.problem).toBeNull();
+  await wait(1500); expect(h.g.state).toEqual({ status: 'live', url: U1, lanUrl: null, listeners: 0, problem: 'link-dropped' });
+  await wait(30000); expect(h.g.state.problem).toBe('link-dropped');
+  // Nothing is restarted: the program reconnects by itself, with the same link.
+  expect(h.tunnel.start).toHaveBeenCalledTimes(1); expect(h.tunnel.stop).not.toHaveBeenCalled();
+  h.tunnel.emit('connection', true); expect(h.g.state).toEqual({ status: 'live', url: U1, lanUrl: null, listeners: 0, problem: null });
+  expect(h.states.at(-1)).toEqual(h.g.state); expect(h.deps.copy.mock.calls).toEqual([[U1]]);
+  expect(h.logs().length).toBe(logged);
+});
+
+test('link-dropped from a lost connection sits above no-sound (R-p11), and counts only while the public link is up', async () => {
+  const h = harness(); h.tunnel.answers.push({ ok: true, url: U1, ms: 300 }); h.g.start(); await vi.advanceTimersByTimeAsync(0);
+  h.tunnel.emit('connection', false); await vi.advanceTimersByTimeAsync(6000);
+  expect(h.g.state.problem).toBe('link-dropped');
+  h.tunnel.emit('connection', true); expect(h.g.state.problem).toBe('no-sound');
+  // On the Wi-Fi alone, or with a failed tunnel, there is no public link to lose.
+  const w = harness({ lan: true }); w.g.start({ wifiOnly: true }); await vi.advanceTimersByTimeAsync(0);
+  w.tunnel.emit('connection', false); for (let i = 0; i < 12; i++) { w.g.onSegment(seg(7, i)); await vi.advanceTimersByTimeAsync(500); }
+  expect(w.g.state).toMatchObject({ status: 'live', problem: null });
+  // While a new link is being made after the program ended, and once it is up, an old 'no connection' does not count.
+  const r = harness(); r.tunnel.answers.push({ ok: true, url: U1, ms: 300 }); r.g.start(); await vi.advanceTimersByTimeAsync(0);
+  const held2 = held(); r.tunnel.answers.push(held2.promise);
+  r.tunnel.emit('exit', 1); await vi.advanceTimersByTimeAsync(0); r.tunnel.emit('connection', false);
+  held2.resolve({ ok: true, url: U2, ms: 300 });
+  for (let i = 0; i < 14; i++) { r.g.onSegment(seg(7, i)); await vi.advanceTimersByTimeAsync(500); }
+  expect(r.g.state).toMatchObject({ status: 'live', url: U2, problem: 'link-changed' });
+  // After Stop, nothing.
+  r.g.stop(); r.tunnel.emit('connection', false); await vi.advanceTimersByTimeAsync(7000); expect(r.g.state).toEqual({ status: 'off', url: null, lanUrl: null, listeners: 0, problem: null });
 });
 
 test('after the third failed try, the stream goes on on the Wi-Fi if it is on, else it fails', async () => {
@@ -173,14 +258,26 @@ test('the listener count follows the server', async () => {
   h.servers[0]!.emit('listeners', 3); expect(h.g.state.listeners).toBe(3); expect(h.states.at(-1)!.listeners).toBe(3);
 });
 
-test('Go Live pressed during the 3 s after Stop starts once the end is done, with a new store and link', async () => {
+test('Go Live pressed during the 3 s after Stop shows starting at once and starts once the end is done, with a new store and link', async () => {
   const h = harness(); h.tunnel.answers.push({ ok: true, url: U1, ms: 300 }); h.g.start(); await vi.advanceTimersByTimeAsync(0);
   h.g.stop(); await vi.advanceTimersByTimeAsync(1000);
   h.tunnel.answers.push({ ok: true, url: U2, ms: 300 }); h.g.start(); await vi.advanceTimersByTimeAsync(0);
-  expect(h.deps.makeServer).toHaveBeenCalledTimes(1); expect(h.g.state.status).toBe('off');
+  // Seen at once (GOING LIVE on the HUD, Stop the stream in the menus); nothing new runs until the last stream has ended.
+  expect(h.deps.makeServer).toHaveBeenCalledTimes(1); expect(h.g.state).toEqual({ status: 'starting', url: null, lanUrl: null, listeners: 0, problem: null });
+  expect(h.states.at(-1)).toEqual(h.g.state); expect(h.g.engineConfig()).toBeNull();
   await vi.advanceTimersByTimeAsync(2100);
   expect(h.deps.makeServer).toHaveBeenCalledTimes(2); expect(h.stores[1]!.streamId).not.toBe(h.stores[0]!.streamId);
   expect(h.tunnel.start).toHaveBeenCalledTimes(2); expect(h.g.state).toMatchObject({ status: 'live', url: U2 });
+});
+
+test('Stop pressed while a Go Live waits for the last stream to end: off at once, and it never starts', async () => {
+  const h = harness(); h.tunnel.answers.push({ ok: true, url: U1, ms: 300 }); h.g.start(); await vi.advanceTimersByTimeAsync(0);
+  h.g.stop(); await vi.advanceTimersByTimeAsync(1000);
+  h.g.start(); await vi.advanceTimersByTimeAsync(0); expect(h.g.state.status).toBe('starting');
+  h.g.stop(); expect(h.g.state).toEqual({ status: 'off', url: null, lanUrl: null, listeners: 0, problem: null });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(h.deps.makeServer).toHaveBeenCalledTimes(1); expect(h.tunnel.start).toHaveBeenCalledTimes(1); expect(h.g.state.status).toBe('off');
+  expect(h.servers[0]!.close).toHaveBeenCalledTimes(1); expect(h.tunnel.stop).toHaveBeenCalledTimes(1);
 });
 
 test('quitting puts the end in at once; ending the tunnel and sockets waits at most 0.5 s', async () => {

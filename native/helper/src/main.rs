@@ -3,6 +3,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod cli;
+mod cmdline;
 mod decider;
 mod dsp;
 mod fallback;

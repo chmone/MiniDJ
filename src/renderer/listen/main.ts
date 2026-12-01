@@ -6,7 +6,7 @@ import type Hls from 'hls.js';
 import './listen.css';
 import { toneLevelDb } from './levels';
 import { choosePlayer, iosNotSafari, type PlayerKind } from './player';
-import { LISTEN_WORDS, retryDelayMs, SAFARI_HINT } from './words';
+import { LISTEN_WORDS, retryDelayMs, SAFARI_HINT, startAllowanceMs } from './words';
 
 const VOLUME_KEY = 'minidj-listen-volume';
 const DEFAULT_VOLUME = 80;
@@ -16,8 +16,15 @@ const INFO_EVERY_MS = 5000;
 const JOIN_WAIT_MS = 1000;
 /** No answer from the DJ's side for this long: the stream has ended. */
 const NO_ANSWER_MS = 30000;
-/** A player stuck for this long reconnects. */
+/** A player that has played and then stops for want of sound this long reconnects (a new one has startAllowanceMs). */
 const STALL_MS = 3000;
+/** Less than this much played while a stall lasted: the player was stuck. */
+const STALL_PROGRESS_S = 0.25;
+/**
+ * A session not renewed for this long has lapsed on the DJ's side (a listener counts for 10 s after their last
+ * playlist), and its seat may have gone to someone else: a retry then joins again, and hears if the room is full.
+ */
+const SESSION_LAPSE_MS = 10000;
 /** After a pause, more than this many seconds behind the live edge moves to CATCH_UP_S behind it. */
 const BEHIND_S = 10;
 const CATCH_UP_S = 3;
@@ -41,14 +48,19 @@ const forced: PlayerKind | null = forcedParam === 'hlsjs' || forcedParam === 'na
 let playerKind: PlayerKind | null = null;
 let hls: Hls | null = null;
 let session: string | null = null;
+/** When the session was last renewed, as far as this page can tell: joined, or a playlist answered. */
+let renewedAt = 0;
 /** The listener pressed play and has not pressed stop. */
 let wanted = false;
 let playingNow = false;
 let seenPlaying = false;
+/** The current player has played: only then does a stall count (until then its start allowance runs). */
+let playerPlayed = false;
 let stalls = 0;
 let attempt = 0;
 let retryTimer = 0;
 let stallTimer = 0;
+let startTimer = 0;
 let joinTimer = 0;
 let live = true;
 let lastAnswerAt = Date.now();
@@ -135,6 +147,7 @@ async function join(): Promise<void> {
     ended();
   } else if (typeof answer.id === 'string') {
     session = answer.id;
+    renewedAt = Date.now();
     await startPlayer();
   } else {
     joinTimer = window.setTimeout(() => void join(), JOIN_WAIT_MS);
@@ -146,6 +159,9 @@ async function join(): Promise<void> {
 async function startPlayer(): Promise<void> {
   stopPlayer();
   if (!wanted || session === null) return;
+  // A new player has its own allowance to start, longer on each try since the stream last played: a start that is
+  // only slow still plays, and one that never does is made again.
+  startTimer = window.setTimeout(() => { if (wanted && !playerPlayed) lost(); }, startAllowanceMs(attempt));
   const url = `live.m3u8?l=${encodeURIComponent(session)}`;
   if (playerKind === 'native') {
     audio.src = url;
@@ -159,6 +175,10 @@ async function startPlayer(): Promise<void> {
       loadedSeconds += data.frag.duration;
     });
     h.on(HlsLight.Events.ERROR, (_e, data) => { if (data.fatal && hls === h) lost(); });
+    // Each playlist answered renews the session on the DJ's side.
+    const renewed = () => { if (hls === h) renewedAt = Date.now(); };
+    h.on(HlsLight.Events.MANIFEST_LOADED, renewed);
+    h.on(HlsLight.Events.LEVEL_LOADED, renewed);
     h.loadSource(url);
     h.attachMedia(audio);
   }
@@ -171,7 +191,9 @@ async function startPlayer(): Promise<void> {
 function stopPlayer(): void {
   window.clearTimeout(retryTimer);
   window.clearTimeout(stallTimer);
+  window.clearTimeout(startTimer);
   window.clearTimeout(joinTimer);
+  playerPlayed = false;
   if (hls) {
     const h = hls;
     hls = null;
@@ -201,14 +223,28 @@ function scheduleRetry(): void {
       ended();
       return;
     }
-    if (session === null) void join();
-    else void startPlayer();
+    // A session that has lapsed may have lost its seat: join again (the room may be full now); else go on with it.
+    if (session === null || Date.now() - renewedAt >= SESSION_LAPSE_MS) {
+      session = null;
+      void join();
+    } else {
+      void startPlayer();
+    }
   }, retryDelayMs(attempt++));
 }
 
+/**
+ * A stall (`waiting` or `stalled`) of a player that has played: if it is still stuck STALL_MS later, having played
+ * almost nothing meanwhile (and not paused by the listener), it reconnects. A player that has not played yet is left
+ * to its start allowance (startPlayer).
+ */
 function armStall(): void {
+  if (!wanted || !playerPlayed) return;
   window.clearTimeout(stallTimer);
-  if (wanted) stallTimer = window.setTimeout(() => { if (!playingNow || audio.paused) lost(); }, STALL_MS);
+  const from = audio.currentTime;
+  stallTimer = window.setTimeout(() => {
+    if (wanted && playerPlayed && !audio.paused && audio.currentTime - from < STALL_PROGRESS_S) lost();
+  }, STALL_MS);
 }
 
 /** After a pause: more than 10 s behind the live edge moves to 3 s behind it. */
@@ -222,8 +258,10 @@ function catchUp(): void {
 audio.addEventListener('playing', () => {
   playingNow = true;
   seenPlaying = true;
+  playerPlayed = true;
   attempt = 0;
   window.clearTimeout(stallTimer);
+  window.clearTimeout(startTimer);
   showLight();
   startLevels();
   if (wanted) {
@@ -236,6 +274,8 @@ audio.addEventListener('waiting', () => {
   armStall();
 });
 audio.addEventListener('stalled', armStall);
+// Apple's player fetches the playlists itself, out of the page's sight: while it plays on, they are being answered.
+audio.addEventListener('timeupdate', () => { if (playerKind === 'native' && !audio.paused) renewedAt = Date.now(); });
 audio.addEventListener('pause', () => {
   playingNow = false;
   showLight();

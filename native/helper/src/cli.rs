@@ -34,6 +34,9 @@ pub enum Command {
     DefaultSet { matcher: String },
     GuardWatch { parent: u32, beat_file: String, timeout_ms: u64, matcher: String, foreground: bool },
     GuardCheck { app_exe: String, matcher: String },
+    /// Runs the tunnel program (cloudflared) in a Windows job of its own, which ends it when MiniDJ (`parent`) or this
+    /// helper ends, however they end (R-s7's fallback).
+    TunnelRun { parent: u32, program: String, args: Vec<String> },
     Keys,
     CornerHud,
     Tone { hz: f32, seconds: f32 },
@@ -250,6 +253,7 @@ pub fn parse(args: &[&str]) -> Result<Command, String> {
         "corner-hud" => no_more(rest).map(|_| Command::CornerHud),
         "audio" => parse_audio(rest),
         "guard" => parse_guard(rest),
+        "tunnel" => parse_tunnel(rest),
         "test" => parse_test(rest),
         other => Err(format!("unknown command {other}")),
     }
@@ -327,6 +331,23 @@ fn parse_guard(args: &[&str]) -> Result<Command, String> {
             Ok(Command::GuardCheck { app_exe: o.required("--app-exe")?, matcher: o.matcher() })
         }
         other => Err(format!("guard: unknown subcommand {other}")),
+    }
+}
+
+/// `tunnel run --parent <pid> --program <path> -- <the program's arguments…>`: everything after `--` is the program's.
+fn parse_tunnel(args: &[&str]) -> Result<Command, String> {
+    let (&sub, rest) = args.split_first().ok_or("tunnel: missing subcommand")?;
+    match sub {
+        "run" => {
+            let split = rest.iter().position(|&a| a == "--").ok_or("tunnel run: -- and the program's arguments are required")?;
+            let o = Opts::new(&rest[..split], &["--parent", "--program"], &[])?;
+            let program = o.required("--program")?;
+            if program.trim().is_empty() {
+                return Err("--program: must not be empty".into());
+            }
+            Ok(Command::TunnelRun { parent: o.number("--parent")?, program, args: rest[split + 1..].iter().map(|a| a.to_string()).collect() })
+        }
+        other => Err(format!("tunnel: unknown subcommand {other}")),
     }
 }
 
@@ -465,6 +486,15 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
     assert_eq!(parse(&["test", "gaps", "--capture", "CABLE Output", "--hz", "440", "--seconds", "2", "--window-ms", "10"]), Ok(Command::Gaps { source: Source::Capture("CABLE Output".into()), hz: 440.0, seconds: 2.0, window_ms: 10 }));
     for bad in ["0", "4", "1001", "x", "-20", "20.5"] { assert!(parse(&["test", "gaps", "--loopback", "S", "--hz", "440", "--seconds", "2", "--window-ms", bad]).is_err(), "{bad}"); }
     assert!(parse(&["test", "gaps", "--hz", "440", "--seconds", "2"]).is_err());
+  }
+  #[test] fn parses_tunnel_run_with_the_programs_own_arguments_after_the_double_dash() {
+    assert_eq!(parse(&["tunnel", "run", "--parent", "4242", "--program", r"C:\a b\cloudflared.exe", "--", "tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:0", "--url", "http://127.0.0.1:5"]),
+      Ok(Command::TunnelRun { parent: 4242, program: r"C:\a b\cloudflared.exe".into(), args: ["tunnel", "--no-autoupdate", "--metrics", "127.0.0.1:0", "--url", "http://127.0.0.1:5"].map(String::from).to_vec() }));
+    // What follows the first -- is the program's, even what looks like this command's own options.
+    assert_eq!(parse(&["tunnel", "run", "--program", "c.exe", "--parent", "1", "--", "--parent", "--"]), Ok(Command::TunnelRun { parent: 1, program: "c.exe".into(), args: vec!["--parent".into(), "--".into()] }));
+    assert_eq!(parse(&["tunnel", "run", "--parent", "1", "--program", "c.exe", "--"]), Ok(Command::TunnelRun { parent: 1, program: "c.exe".into(), args: vec![] }));
+    for bad in [&["tunnel", "run", "--parent", "1", "--program", "c.exe"][..], &["tunnel", "run", "--program", "c.exe", "--"], &["tunnel", "run", "--parent", "1", "--"], &["tunnel", "run", "--parent", "x", "--program", "c.exe", "--"],
+      &["tunnel", "run", "--parent", "1", "--program", " ", "--"], &["tunnel", "run", "--parent", "1", "--program", "c.exe", "--extra", "--"], &["tunnel", "start"], &["tunnel"]] { assert!(parse(bad).is_err(), "{bad:?}"); }
   }
   #[test] fn parses_test_freeze() {
     assert_eq!(parse(&["test", "freeze", "--exe", "MiniDJ.exe", "--ms", "20000"]), Ok(Command::Freeze { exe: "MiniDJ.exe".into(), ms: 20000 }));

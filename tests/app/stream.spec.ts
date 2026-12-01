@@ -2,7 +2,7 @@
 // (tests/support/fake-cloudflared.mjs); the listener page opens in Playwright's Chromium at the stream's loopback
 // address and plays the app's real stream of the test signal (440 Hz on the left, 620 Hz on the right).
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
-import { lstatSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -197,6 +197,38 @@ test('a tunnel that dies later gives a new link, shown but not copied, and the m
   }
 });
 
+test("while the link's program has no connection to Cloudflare, the HUD and the panel say the link stopped working, and plain LIVE comes back with it", async () => {
+  const connection = join(dir, 'connection');
+  const t = tunnelEnv('', { FAKE_CLOUDFLARED_CONNECTION: connection });
+  const h = await launchApp({ fakeCapture: wav, env: t.env });
+  try {
+    const hud = await h.windowByPath('/hud/');
+    await command(h, { cmd: 'goLive' });
+    const panel = await h.windowByPath('/live/');
+    const url = (await goneLive(h)).url!;
+    await expect.poll(() => colourOf(hud, 'live-mark-text'), { timeout: 5000 }).toBe(HOT);
+    // The internet drops: the program keeps running, and its link, but has no connection.
+    writeFileSync(connection, 'down');
+    await new Promise((r) => setTimeout(r, 2000));
+    expect((await live(h)).problem).toBeNull(); // a few seconds first: a blip says nothing
+    await expect.poll(async () => (await live(h)).problem, { timeout: 10000 }).toBe('link-dropped');
+    expect((await live(h)).url).toBe(url);
+    await expect.poll(() => colourOf(hud, 'live-mark-text'), { timeout: 4000 }).toBe(AMBER);
+    await expect(panel.getByTestId('live-status')).toHaveText(PROBLEM_WORDS['link-dropped']);
+    await expect(panel.getByTestId('live-link')).toHaveValue(url);
+    // The internet comes back: plain LIVE, the same link, from the same program.
+    writeFileSync(connection, 'up');
+    await expect.poll(async () => (await live(h)).problem, { timeout: 5000 }).toBeNull();
+    await expect.poll(() => colourOf(hud, 'live-mark-text'), { timeout: 4000 }).toBe(HOT);
+    await expect(panel.getByTestId('live-status')).toHaveText('Live. Send your friends the link.');
+    expect((await live(h)).url).toBe(url);
+    expect(fakePids(t.log).length).toBe(1);
+    expect(await clipboardText(h)).toBe(url);
+  } finally {
+    await h.close();
+  }
+});
+
 test('a silent tunnel fails with its reason, and Share on this Wi-Fi instead goes live on the Wi-Fi alone', async () => {
   const t = tunnelEnv('silent', { MINIDJ_TUNNEL_READY_MS: '2000', MINIDJ_LAN_ADDRESS: '127.0.0.2' });
   const h = await launchApp({ fakeCapture: wav, env: t.env });
@@ -211,6 +243,45 @@ test('a silent tunnel fails with its reason, and Share on this Wi-Fi instead goe
     await expect.poll(async () => { const l = await live(h); return l.status === 'live' && l.url === null && l.lanUrl !== null; }, { timeout: 6000 }).toBe(true);
     const lanUrl = (await live(h)).lanUrl;
     await expect.poll(() => clipboardText(h), { timeout: 3000 }).toBe(lanUrl);
+  } finally {
+    await h.close();
+  }
+});
+
+test('Cloudflare refusing new links for now (429) says so in plain words, with Try again and the Wi-Fi choice as before', async () => {
+  const t = tunnelEnv('busy');
+  const h = await launchApp({ fakeCapture: wav, env: t.env });
+  try {
+    await command(h, { cmd: 'goLive' });
+    const panel = await h.windowByPath('/live/');
+    await expect.poll(async () => { const l = await live(h); return `${l.status} ${l.problem}`; }, { timeout: 6000 }).toBe('failed tunnel-busy');
+    await expect(panel.getByTestId('live-status')).toHaveText('Cloudflare is busy making links right now. Try again in a minute.');
+    await expect(panel.getByTestId('live-retry')).toBeVisible();
+    await expect(panel.getByTestId('live-wifi-instead')).toBeVisible();
+  } finally {
+    await h.close();
+  }
+});
+
+test('a failed Go Live can be stopped: STOP clears NO LINK on the HUD at once and gives the input its place back', async () => {
+  const t = tunnelEnv('silent', { MINIDJ_TUNNEL_READY_MS: '2000' });
+  const h = await launchApp({ fakeCapture: wav, env: t.env });
+  try {
+    const hud = await h.windowByPath('/hud/');
+    await command(h, { cmd: 'goLive' });
+    const panel = await h.windowByPath('/live/');
+    await expect.poll(async () => (await live(h)).status, { timeout: 6000 }).toBe('failed');
+    await expect(hud.getByTestId('live-mark-text')).toHaveText('NO LINK', { timeout: 4000 });
+    await expect(hud.getByTestId('input-label')).toHaveCount(0);
+    await expect(panel.getByTestId('live-go')).toHaveText('STOP');
+    await panel.getByTestId('live-go').click();
+    // At once: the state is off as soon as the click arrives (the waits below are only margins).
+    await expect.poll(async () => (await live(h)).status, { timeout: 2000 }).toBe('off');
+    expect(await live(h)).toEqual(LIVE_OFF);
+    await expect(hud.getByTestId('live-mark')).toHaveCount(0, { timeout: 3000 });
+    await expect(hud.getByTestId('input-label')).toHaveCount(1);
+    await expect(panel.getByTestId('live-go')).toHaveText('GO LIVE');
+    await expect.poll(() => fakePids(t.log).filter(running).length, { timeout: 5000 }).toBe(0);
   } finally {
     await h.close();
   }

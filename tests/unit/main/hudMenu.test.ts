@@ -111,6 +111,16 @@ test('the Go Live group follows the live state, and each item sends its command'
   expect(labels(off)).not.toContain('Copy the link');
 });
 
+test('after a failed Go Live the menu offers Try again and Stop the stream, which clears the failure', () => {
+  const sent: AppCommand[] = [];
+  const failed = { status: 'failed' as const, url: null, lanUrl: null, listeners: 0, problem: 'tunnel-failed' as const };
+  const items = hudMenuTemplate(sanitizeSettings(null), displays, (c) => sent.push(c), undefined, failed);
+  const names = labels(items);
+  expect(names.slice(names.indexOf('Hold effects stay on after a double press') + 1)).toEqual(['Try again', 'Stop the stream', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ']);
+  for (const label of ['Try again', 'Stop the stream', 'Go Live panel…']) (items.find((i) => i.label === label)!.click as () => void)();
+  expect(sent).toEqual([{ cmd: 'goLive' }, { cmd: 'stopLive' }, { cmd: 'showLivePanel' }]);
+});
+
 const notSetUp: RoutingState = { cable: 'unavailable', holding: false, apps: [], problem: 'not-set-up' };
 
 test("without Setup's yes the switch is off and cannot be used, and how to set the cable up is offered, on every platform", () => {

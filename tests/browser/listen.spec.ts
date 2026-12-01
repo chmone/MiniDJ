@@ -103,6 +103,38 @@ test('says the room is full', async ({ page }) => {
   } finally { await feed.close(); }
 });
 
+test('a listener whose seat went to someone else while they were away hears the room is full when back, not Reconnecting… for ever', async ({ page }) => {
+  const feed = await startLiveFeed({ kbps: 128, cap: 1 });
+  try {
+    await page.goto(feed.url); await page.getByTestId('listen-play').click(); await playing(page, 5000);
+    // Away (a phone between networks): every request fails, long enough for the seat to lapse (10 s without a playlist).
+    await page.route('**/*', (route) => route.abort('internetdisconnected'));
+    await expect(status(page)).toHaveText('Reconnecting…', { timeout: 10000 });
+    await page.waitForTimeout(12000);
+    const other = await page.context().browser()!.newContext();
+    try {
+      const friend = await other.newPage(); await friend.goto(feed.url); await friend.getByTestId('listen-play').click(); await playing(friend, 5000);
+      await page.unroute('**/*');
+      await expect(status(page)).toHaveText('The room is full', { timeout: 15000 });
+      await expect(page.getByTestId('listen-retry')).toBeVisible();
+      expect((await L(friend)).playing).toBe(true);
+    } finally { await other.close(); }
+  } finally { await feed.close(); }
+});
+
+test('a reconnect long after joining keeps its own seat in a full room: its playlists renewed it', async ({ page }) => {
+  const feed = await startLiveFeed({ kbps: 128, cap: 1 });
+  try {
+    await page.goto(feed.url); await page.getByTestId('listen-play').click(); await playing(page, 5000);
+    await page.waitForTimeout(15000); // well past 10 s since it joined: only its playlists say its seat is still its own
+    await page.route('**/*', (route) => route.abort('internetdisconnected'));
+    await expect(status(page)).toHaveText('Reconnecting…', { timeout: 10000 });
+    await page.unroute('**/*');
+    await expect(status(page)).toHaveText('Playing', { timeout: 15000 });
+    await expect(page.getByTestId('listen-retry')).toBeHidden();
+  } finally { await feed.close(); }
+});
+
 test('says the stream has ended', async ({ page }) => {
   const feed = await startLiveFeed({ kbps: 128 });
   try {
@@ -123,6 +155,43 @@ test('a server restart gives Reconnecting… then Playing', async ({ page }) => 
     await expect(status(page)).toHaveText('Playing', { timeout: 20000 });
   } finally { await feed.close(); }
 });
+
+/** Counts the players the page makes (each hls.js player makes a MediaSource), so a test can slow each new one. */
+const countPlayers = (page: Page) => page.addInitScript(() => {
+  const Base = window.MediaSource;
+  let made = 0;
+  (window as unknown as { __players: () => number }).__players = () => made;
+  window.MediaSource = class extends Base { constructor() { super(); made++; } } as typeof MediaSource;
+});
+const players = (page: Page) => page.evaluate(() => (window as unknown as { __players: () => number }).__players());
+
+// A reconnect whose first fragment comes late (a phone moving from Wi-Fi to mobile data, a busy uplink) still plays:
+// a new player has a start allowance of its own, longer than the 3 s that a stall after playing is given.
+for (const lateMs of [3500, 8000]) {
+  test(`after a reconnect, a first fragment ${lateMs / 1000} s late still plays`, async ({ page }) => {
+    const feed = await startLiveFeed({ kbps: 128 });
+    try {
+      await countPlayers(page);
+      // Each new player's first fragment is held back; the first player's is not, nor any player's later ones.
+      let servedFor = 1;
+      await page.route('**/s/**', async (route) => {
+        const made = await players(page).catch(() => servedFor);
+        if (made !== servedFor) { servedFor = made; await new Promise((r) => setTimeout(r, lateMs)); }
+        await route.continue().catch(() => {});
+      });
+      await page.goto(`${feed.url}?player=hlsjs`); await page.getByTestId('listen-play').click(); await playing(page, 5000);
+      const before = await players(page);
+      await feed.restart();
+      await expect(status(page)).toHaveText('Reconnecting…', { timeout: 10000 });
+      await expect(status(page)).toHaveText('Playing', { timeout: 30000 });
+      await playing(page, 5000);
+      const t = (await L(page)).currentTime; await page.waitForTimeout(4000);
+      expect((await L(page)).currentTime - t).toBeGreaterThanOrEqual(3);
+      // No loop: a player or two after the loss, not a new one every few seconds.
+      expect((await players(page)) - before).toBeLessThanOrEqual(3);
+    } finally { await feed.close(); }
+  });
+}
 
 test('a discontinuity plays through', async ({ page }) => {
   const feed = await startLiveFeed({ kbps: 128 });

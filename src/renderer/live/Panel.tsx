@@ -59,7 +59,8 @@ export function Panel(p: { state: AppState | null; bridge: UiBridge }) {
   const stream: StreamSettings = p.state?.stream ?? DEFAULT_STREAM;
   const send = (c: Parameters<UiBridge['command']>[0]) => p.bridge.command(c);
   const status = panelStatus(live);
-  const on = live.status === 'starting' || live.status === 'live';
+  // STOP while starting or live, and after a failure too: it clears the failure (beside TRY AGAIN).
+  const on = live.status !== 'off';
   const setStream = (change: Partial<StreamSettings>) => send({ cmd: 'setStream', stream: change });
 
   return (
