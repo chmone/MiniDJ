@@ -35,6 +35,15 @@ import type { StreamKbps } from '../shared/stream';
 import { endTunnelsForExit } from './stream/tunnel';
 import { attachStreaming } from './stream/wiring';
 import { guardWebContents, UiLink } from './windows/uiLink';
+// The settings window, and the Corner HUD: its settings copied, and a warning while it runs.
+import { screen } from 'electron';
+import { askCornerHudRunning, CORNER_HUD_RUNNING, cornerHudMessage, importCornerHud, readCornerHud, watchForCornerHud, type CornerHudImport } from './cornerHud';
+import { HELPER_CALL_LIMIT_MS } from './helper/audioCtl';
+import { runJson } from './helper/jsonProcess';
+import { SettingsInfoFeed } from './settingsInfoFeed';
+import { listSoundApps } from './soundApps';
+import { cornerHudChecks, cornerHudFile } from './testHooks';
+import { SettingsWindow } from './windows/settingsWindow';
 // Recording, the engine's step sizes and output device, Start with Windows, and the test seams.
 import type { MessageBoxOptions } from 'electron';
 import { syncLoginItem } from './loginItem';
@@ -195,6 +204,25 @@ function start(): void {
   void app.whenReady().then(() => attached).then(async () => {
     const settings = new SettingsStore(app.getPath('userData'));
     let current = settings.load();
+    // ---- The Corner HUD's settings, copied on the first run. ----
+    // On the first run (no settings file of MiniDJ's own before it loaded) its keys and layout are
+    // taken when its file is there, before anything is made from the settings, and saved at once, so
+    // the next start is not a first run. What was copied is said once the HUD is there (below). A file
+    // that cannot be read gives one log line and nothing else. In a test run the file is only the one
+    // in MINIDJ_CORNER_HUD_DIR.
+    const CORNER_HUD_COPIED = "Copied the Corner HUD's keys and layout";
+    const CORNER_HUD_UNREADABLE = "The Corner HUD's settings could not be read; nothing was copied";
+    const cornerFile = cornerHudFile(process.env, app.getPath('appData'));
+    let cornerHudCopied: CornerHudImport | null = null;
+    if (settings.firstRun && cornerFile !== null) {
+      const raw = readCornerHud(cornerFile);
+      if (raw === 'unreadable') log.write('info', CORNER_HUD_UNREADABLE);
+      else if (raw !== 'missing') {
+        cornerHudCopied = importCornerHud(raw, current);
+        current = settings.put(cornerHudCopied.settings);
+        log.write('info', CORNER_HUD_COPIED);
+      }
+    }
     const bus = new Bus(settings);
     // Whether Setup said MiniDJ may use the cable, read once: Setup closes MiniDJ before it changes its
     // answer. Without a yes nothing that concerns the cable runs, and the routing state says so throughout.
@@ -313,6 +341,54 @@ function start(): void {
       packaged: app.isPackaged, env: process.env, testMode, showPanel: () => livePanel.show(), log: (t) => log.write('info', t),
     });
     streamConfig = () => streaming.engineStream();
+    // ---- The settings window, and the Corner HUD: its settings copied on request, and a warning while it runs. ----
+    // What the first run copied from the Corner HUD (above) is said now that the HUD is there.
+    if (cornerHudCopied) void showMessage(cornerHudMessage(cornerHudCopied)).catch((e: unknown) => console.warn('Could not say what was copied from the Corner HUD:', e));
+    // "Copy from the Corner HUD…" in the settings window: the file is read again (without one nothing
+    // happens), and what it gives goes in as one patch of the settings, as every change from the window does.
+    bus.on('command', (c: AppCommand) => {
+      if (c.cmd !== 'importCornerHud' || cornerFile === null) return;
+      const raw = readCornerHud(cornerFile);
+      if (raw === 'unreadable') log.write('info', CORNER_HUD_UNREADABLE);
+      if (raw === 'missing' || raw === 'unreadable') return;
+      const copied = importCornerHud(raw, bus.currentSettings);
+      const { version: _version, ...patch } = copied.settings;
+      bus.command({ cmd: 'patchSettings', patch });
+      log.write('info', CORNER_HUD_COPIED);
+      void showMessage(cornerHudMessage(copied)).catch((e: unknown) => console.warn('Could not say what was copied from the Corner HUD:', e));
+    });
+    // The Corner HUD running beside MiniDJ (the helper opens its mutex), looked for 5 s and 60 s after
+    // start while there is a helper, and said once ever: `cornerHudWarned` is kept in the settings.
+    watchForCornerHud({
+      checksMs: cornerHudChecks(process.env),
+      warned: () => current.cornerHudWarned,
+      ask: helper ? () => askCornerHudRunning((args) => runJson(helper, args, HELPER_CALL_LIMIT_MS)) : null,
+      onRunning: () => {
+        log.write('info', 'The Corner HUD is running');
+        void showMessage({ ...CORNER_HUD_RUNNING, buttons: [...CORNER_HUD_RUNNING.buttons] }).catch((e: unknown) => console.warn('Could not say that the Corner HUD is running:', e));
+        bus.command({ cmd: 'patchSettings', patch: { cornerHudWarned: true } });
+      },
+    });
+    // The settings window: one at a time, made by "Settings…" (the tray, the HUD's menu), brought to the
+    // front when it is open, and destroyed when closed. Beside the settings it is told the devices, the
+    // apps making sound (asked of the helper every 3 s while the window is open), the displays, and
+    // whether the Corner HUD's file is there.
+    const appsCtl: AudioCtl = helper ? new HelperAudioCtl(helper) : new NullAudioCtl();
+    const settingsInfo = new SettingsInfoFeed({
+      version: app.getVersion(),
+      windows: onWindows,
+      devices: () => bus.devices,
+      listApps: () => listSoundApps(appsCtl),
+      appsListable: () => appsCtl.available,
+      displays: () => screen.getAllDisplays().map((d) => d.bounds),
+      cornerHudFile: () => cornerFile !== null && existsSync(cornerFile),
+    });
+    bus.on('devices', () => settingsInfo.refresh());
+    screen.on('display-added', () => settingsInfo.refresh());
+    screen.on('display-removed', () => settingsInfo.refresh());
+    screen.on('display-metrics-changed', () => settingsInfo.refresh());
+    const settingsWindow = new SettingsWindow(bus, link, settingsInfo);
+    bus.on('command', (c: AppCommand) => { if (c.cmd === 'showSettings') settingsWindow.show(); });
     // Keys: on Windows from the helper's keyboard hook, so the keypad works whatever program is in
     // front (MINIDJ_FORCE_HELPER_KEYS=1 asks for it on any platform, in tests); elsewhere from
     // MiniDJ's own windows. One source at a time: while the hook is used, the windows' keys are not
