@@ -1144,6 +1144,8 @@ test('the silent uninstall while MiniDJ plays gives the music back within five s
 
 /** The address headers a proxy could put a listener's address in, each with a marker no file may keep. */
 const MARKERS = { 'X-Forwarded-For': '203.0.113.77', 'CF-Connecting-IP': '203.0.113.78', 'True-Client-IP': '203.0.113.79', Forwarded: 'for=203.0.113.80' };
+/** The markers a client may send through Cloudflare: it refuses a request that sets its own CF-Connecting-IP (403) and keeps True-Client-IP for itself. */
+const TUNNEL_MARKERS = { 'X-Forwarded-For': MARKERS['X-Forwarded-For'], Forwarded: MARKERS.Forwarded };
 const liveNow = (app: AppHandle) => app.main<LiveState>('__minidj.bus.appState.live');
 const liveCommand = (app: AppHandle, c: object) => app.main(`__minidj.bus.command(${JSON.stringify(c)})`);
 /** The process ids of every cloudflared.exe running now (anyone's). */
@@ -1185,22 +1187,30 @@ async function launchForStreaming(): Promise<{ app: AppHandle; tone: ChildProces
 }
 /** Go Live, live within 45 s with a trycloudflare.com link; one more try after a failure, with cloudflared's last lines printed. */
 async function goLiveForReal(app: AppHandle): Promise<string> {
+  // Cloudflare limits how often quick tunnels are made from one address, and GitHub's runners share addresses, so a
+  // refusal with status 429 is waited out (20, 40 and 60 s) instead of failing the test; any other failure gets one
+  // more try, as before.
+  const busyWaits = [20000, 40000, 60000];
+  let otherFailures = 0;
   for (let attempt = 1; ; attempt++) {
     const t0 = Date.now();
     await liveCommand(app, { cmd: 'goLive' });
-    const ok = await expect.poll(async () => { const l = await liveNow(app); return l.status === 'live' && l.url !== null; }, { timeout: 45000 }).toBe(true).then(() => true, () => false);
+    await expect.poll(async () => { const l = await liveNow(app); return (l.status === 'live' && l.url !== null) || l.status === 'failed'; }, { timeout: 45000 }).toBe(true).catch(() => {});
     const l = await liveNow(app);
-    if (ok) {
+    if (l.status === 'live' && l.url !== null) {
       say(`Go Live: live with ${l.url} after ${Date.now() - t0} ms (try ${attempt})`);
       expect(l.url).toMatch(/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/);
-      return l.url!;
+      return l.url;
     }
     const lines = (await app.main<string[]>('[...__minidj.goLive.tunnelLines]')).join('\n');
-    say(`Go Live try ${attempt} did not go live within 45 s (${JSON.stringify(l)}); cloudflared's last lines:\n${lines}`);
+    say(`Go Live try ${attempt} did not go live within ${Date.now() - t0} ms (${JSON.stringify(l)}); cloudflared's last lines:\n${lines}`);
     await liveCommand(app, { cmd: 'stopLive' });
-    if (attempt === 2) throw new Error(`Go Live did not go live in two tries; cloudflared's last lines:\n${lines}`);
+    const busy = /status 429/.test(lines);
+    const wait = busy ? busyWaits.shift() : (++otherFailures < 2 ? 0 : undefined);
+    if (wait === undefined) throw new Error(`Go Live did not go live (try ${attempt}); cloudflared's last lines:\n${lines}`);
+    if (busy) say(`Cloudflare is limiting new quick tunnels (429): trying again in ${wait / 1000} s`);
     // Stop's 3 s tail first: a Go Live during it would only wait for it.
-    await sleep(4000);
+    await sleep(Math.max(wait, 4000));
   }
 }
 /** Opens the page at `url` in `browser`, trying the load again every 3 s for up to 60 s (a brand-new name can take a moment), and presses play. */
@@ -1246,7 +1256,7 @@ test('Go Live: a listener hears MiniDJ through a real quick tunnel, and Stop and
     const page = await openListener(browser, url);
     await expect.poll(async () => (await liveNow(app)).listeners, { timeout: 15000 }).toBe(1);
     say('MiniDJ says 1 listener');
-    const info = await fetch(`${url}/info?l=x`, { headers: MARKERS });
+    const info = await fetch(`${url}/info?l=x`, { headers: TUNNEL_MARKERS });
     say(`a request through the tunnel with the marker headers: ${info.status}`);
     expect(info.status).toBe(200);
     const stoppedAt = Date.now();
@@ -1298,8 +1308,14 @@ test("Go Live on the Wi-Fi: a listener at this PC's own address hears MiniDJ", a
     browser = await chromium.launch({ headless: false });
     await openListener(browser, lanUrl);
     expect(cloudflaredPids()).toEqual([]);
+    // Nothing strips headers on the Wi-Fi link, so every kind of forwarded address is sent here.
+    const info = await fetch(`${lanUrl}info?l=x`, { headers: MARKERS });
+    say(`a request on the Wi-Fi link with the marker headers: ${info.status}`);
+    expect(info.status).toBe(200);
     await liveCommand(app, { cmd: 'stopLive' });
     expect(cloudflaredPids()).toEqual([]);
+    await sleep(2000);
+    expect(filesHolding(app.userData, ['203.0.113.'])).toEqual([]);
   } finally {
     await browser?.close().catch(() => {});
     await closeLeftOpen(h);
