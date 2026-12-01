@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs the Windows proofs (P1 to P23) against a built helper:
+// Runs the Windows proofs (P1 to P24) against a built helper:
 //
 //   node tests/windows/proofs.mjs [--this-machine-is-throwaway] <path-to-minidj-helper.exe>
 //
@@ -669,6 +669,9 @@ const KEY_EVENTS = {
   home: (e) => e.vk === 0x24 && (e.flags & 1) === 1,
   f13: (e) => e.vk === 0x7c,
   f14: (e) => e.vk === 0x7d,
+  q: (e) => e.vk === 0x51,
+  g: (e) => e.vk === 0x47,
+  f12: (e) => e.vk === 0x7b,
 };
 const sawKey = (events, name) => events.some((e) => typeof e.vk === 'number' && KEY_EVENTS[name](e));
 const witnessText = (events) =>
@@ -701,8 +704,8 @@ async function keysPreflight() {
   }
 }
 
-/** Num Lock set, a witness, then `keys` with `entries` and the switch on. */
-async function keySession(ctx, numLockOn, entries) {
+/** Num Lock set, a witness, then `keys` with `entries`, the switch on and any `extra` fields of the configuration. */
+async function keySession(ctx, numLockOn, entries, extra = {}) {
   if (keysUnavailable === undefined) keysUnavailable = await keysPreflight();
   if (keysUnavailable) throw new CannotRun(keysUnavailable);
   await setNumLock(ctx, numLockOn);
@@ -717,7 +720,7 @@ async function keySession(ctx, numLockOn, entries) {
   const independent = await readNumLock(ctx);
   ctx.data.ready = ready.json;
   ctx.data.powershellNumLock = independent;
-  K.write(`${JSON.stringify({ switchOn: true, entries })}\n`);
+  K.write(`${JSON.stringify({ switchOn: true, entries, ...extra })}\n`);
   await ctx.sleep(400);
   return { W, K, ready: ready.json, independent };
 }
@@ -1237,6 +1240,22 @@ const PROOFS = [
         pass: numLockOff && out.code === 0 && keysOk && witnessOk,
         detail: `ready numLockOff ${s.ready.numLockOff} (PowerShell: Num Lock ${s.independent ? 'on' : 'off'}); keys printed: ${keysText(out.keys)}; witness saw: ${witnessText(out.witness)}`,
       };
+    },
+  },
+  {
+    id: 'P24',
+    name: 'letter chords act as keypad keys once Ctrl+Alt+F12 arms them, and only then',
+    required: true,
+    limitS: 60,
+    async run(ctx) {
+      const s = await keySession(ctx, true, [{ k: 'kp:9', m: 0, nl: true }], { letters: true });
+      const before = await sendKeys(ctx, s, ['ctrl+alt+q']);
+      const arm = await sendKeys(ctx, s, ['ctrl+alt+f12']);
+      const chords = await sendKeys(ctx, s, ['ctrl+alt+q', 'ctrl+alt+g:down', 'ctrl+alt+q', 'ctrl+alt+g:up', 'ctrl+alt+q:down', 'q:up']);
+      const want = [{ k: 'kp:9', m: 64, d: true }, { k: 'kp:9', m: 64, d: false }, { k: 'kp:*', m: 64, d: true }, { k: 'kp:9', m: 64, d: true }, { k: 'kp:9', m: 64, d: false }, { k: 'kp:*', m: 64, d: false }, { k: 'kp:9', m: 64, d: true }, { k: 'kp:9', m: 64, d: false }];
+      const ok = before.code === 0 && keyLines(before.keys).length === 0 && sawKey(before.witness, 'q') && arm.keys.some((l) => l.lettersArmed === true) && !sawKey(arm.witness, 'f12')
+        && sameKeys(chords.keys, want) && !sawKey(chords.witness, 'q') && !sawKey(chords.witness, 'g');
+      return { pass: ok, detail: `unarmed: ${keysText(before.keys)}, witness ${witnessText(before.witness)}; arming printed ${JSON.stringify(arm.keys)}; armed: ${keysText(chords.keys)}, witness ${witnessText(chords.witness)}` };
     },
   },
   {
