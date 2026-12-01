@@ -9,12 +9,17 @@ import { sanitizeSettings, type Settings } from '../shared/settings';
  */
 export class SettingsStore {
   private current: Settings | null = null;
+  private first = false;
 
   constructor(private readonly dir: string) {}
 
   private get file(): string { return join(this.dir, 'settings.json'); }
 
+  /** True when the last `load()` found no settings file (a broken or unreadable one is not a first run). */
+  get firstRun(): boolean { return this.first; }
+
   load(): Settings {
+    this.first = false;
     this.current = sanitizeSettings(this.read());
     return structuredClone(this.current);
   }
@@ -35,13 +40,21 @@ export class SettingsStore {
     return structuredClone(this.current);
   }
 
+  /** Sanitises `next`, makes it the settings and saves it even when nothing changed. */
+  put(next: Settings): Settings {
+    this.current = sanitizeSettings(next);
+    this.save(this.current);
+    return structuredClone(this.current);
+  }
+
   /** The parsed file, or undefined when there is none or it cannot be used. */
   private read(): unknown {
     let text: string;
     try {
       text = readFileSync(this.file, 'utf8').replace(/^\uFEFF/, '');
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') console.error('Could not read settings:', e);
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') this.first = true;
+      else console.error('Could not read settings:', e);
       return undefined;
     }
     try {

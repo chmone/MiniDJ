@@ -47,3 +47,14 @@ test('a file with a byte-order mark loads normally', () => {
   const d = dir(); writeFileSync(join(d, 'settings.json'), '\uFEFF' + JSON.stringify({ macroKeys: true }));
   expect(new SettingsStore(d).load().macroKeys).toBe(true); expect(existsSync(join(d, 'settings.bad.json'))).toBe(false);
 });
+
+test('the first run is the one that finds no settings file; a broken file is not a first run', () => {
+  const d = dir(); const a = new SettingsStore(d); a.load(); expect(a.firstRun).toBe(true);
+  a.update((s) => { s.macroKeys = true; }); const b = new SettingsStore(d); b.load(); expect(b.firstRun).toBe(false);
+  const e = dir(); writeFileSync(join(e, 'settings.json'), '{not json'); const c = new SettingsStore(e); c.load(); expect(c.firstRun).toBe(false);
+});
+test('put saves the settings even when nothing changed, sanitised', () => {
+  const d = dir(); const s = new SettingsStore(d); s.load(); expect(s.put(DEFAULT_SETTINGS)).toEqual(DEFAULT_SETTINGS);
+  expect(JSON.parse(readFileSync(join(d, 'settings.json'), 'utf8'))).toEqual(DEFAULT_SETTINGS);
+  expect(s.put({ ...DEFAULT_SETTINGS, hud: { ...DEFAULT_SETTINGS.hud, opacity: 9 } }).hud.opacity).toBe(1); expect(s.get().hud.opacity).toBe(1);
+});

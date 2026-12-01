@@ -47,6 +47,9 @@ export interface RoutingState { cable: 'on' | 'off' | 'absent' | 'unavailable'; 
 /** The routing state before the routing manager has said anything. */
 export const initialRouting = (): RoutingState => ({ cable: 'off', holding: false, apps: [], problem: null });
 
+/** Recording, as the bus shows it: the file is a file name, never a folder. */
+export interface RecordState { on: boolean; seconds: number; file: string | null; reason: string | null }
+
 export interface AppState {
   engine: EngineState | null;
   /**
@@ -59,4 +62,5 @@ export interface AppState {
   hud: { view: 'compact' | 'large'; opacity: number };
   source: { label: string };
   routing: RoutingState;
+  record?: RecordState;
 }

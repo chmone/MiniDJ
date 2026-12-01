@@ -1,4 +1,4 @@
-import { DEFAULT_FEEL, MUSIC_ACTIONS, type Feel, type MusicActionId } from './actions';
+import { DEFAULT_FEEL, DEFAULT_STEPS, MUSIC_ACTIONS, sanitizeSteps, type Feel, type MusicActionId, type Steps } from './actions';
 import { clamp } from './math';
 
 export type KeypadKey = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '.' | '/' | '*' | '-' | '+' | 'enter';
@@ -11,6 +11,9 @@ export const STAR_LAYER_KEYS: readonly StarLayerKey[] = KEYPAD_KEYS.filter((k): 
 /** The keys that have a second action under the held Enter: every keypad key but Enter itself. */
 export type EnterLayerKey = Exclude<KeypadKey, 'enter'>;
 export const ENTER_LAYER_KEYS: readonly EnterLayerKey[] = KEYPAD_KEYS.filter((k): k is EnterLayerKey => k !== 'enter');
+/** The macro keys: Ctrl+Home and F13 to F24. */
+export type MacroKey = 'home' | 'f13' | 'f14' | 'f15' | 'f16' | 'f17' | 'f18' | 'f19' | 'f20' | 'f21' | 'f22' | 'f23' | 'f24';
+export const MACRO_KEYS: readonly MacroKey[] = ['home', 'f13', 'f14', 'f15', 'f16', 'f17', 'f18', 'f19', 'f20', 'f21', 'f22', 'f23', 'f24'];
 /** What a loop's end does: rejoin Spotify, or carry on from the loop's end (behind Spotify). */
 export type LoopEndSetting = 'rejoin' | 'continue';
 
@@ -33,6 +36,13 @@ export interface Settings {
   routingOn: boolean;
   musicInputMatch: string;
   startWithWindows: boolean;
+  steps: Steps;
+  /** What each macro key does (Ctrl+Home, F13 to F24). */
+  musicMacroKeys: Record<MacroKey, MusicActionId | 'none'>;
+  /** The output device by name; null is the Windows default. */
+  outputDevice: string | null;
+  letterKeys: boolean;
+  cornerHudWarned: boolean;
 }
 
 function deepFreeze<T>(o: T): T {
@@ -70,11 +80,17 @@ export const DEFAULT_SETTINGS: Settings = deepFreeze<Settings>({
   routingOn: true,
   musicInputMatch: 'CABLE Output',
   startWithWindows: false,
+  steps: { ...DEFAULT_STEPS },
+  musicMacroKeys: Object.fromEntries(MACRO_KEYS.map((k) => [k, 'none'])) as Settings['musicMacroKeys'],
+  outputDevice: null,
+  letterKeys: false,
+  cornerHudWarned: false,
 });
 
 const MAX_ROUTED_APPS = 16;
 const MAX_APP_NAME = 260;
 const MAX_INPUT_MATCH = 200;
+const MAX_DEVICE_NAME = 200;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const bool = (v: unknown, dflt: boolean): boolean => (typeof v === 'boolean' ? v : dflt);
@@ -93,6 +109,7 @@ export function sanitizeSettings(raw: unknown): Settings {
   const keys = isRecord(r.musicKeys) ? r.musicKeys : {};
   const starKeys = isRecord(r.musicStarKeys) ? r.musicStarKeys : {};
   const enterKeys = isRecord(r.musicEnterKeys) ? r.musicEnterKeys : {};
+  const macroKeys = isRecord(r.musicMacroKeys) ? r.musicMacroKeys : {};
   const feel = isRecord(r.feel) ? r.feel : {};
 
   // A file of another version was written in full by an earlier MiniDJ with that version's defaults:
@@ -113,14 +130,20 @@ export function sanitizeSettings(raw: unknown): Settings {
     musicEnterKeys[k] = k in enterKeys ? oneOf(enterKeys[k], [...MUSIC_ACTIONS, 'none'], 'none') : d.musicEnterKeys[k];
   }
 
+  const musicMacroKeys = {} as Settings['musicMacroKeys'];
+  for (const k of MACRO_KEYS) {
+    musicMacroKeys[k] = k in macroKeys ? oneOf(macroKeys[k], [...MUSIC_ACTIONS, 'none'], 'none') : 'none';
+  }
+
   const routedApps = Array.isArray(r.routedApps)
     ? r.routedApps
         .filter((a): a is string => typeof a === 'string')
         .map((a) => a.trim())
-        .filter((a) => a !== '' && a.length <= MAX_APP_NAME)
+        .filter((a) => a !== '' && a.length <= MAX_APP_NAME && a.toLowerCase() !== 'minidj.exe')
         .slice(0, MAX_ROUTED_APPS)
     : [...d.routedApps];
 
+  const device = typeof r.outputDevice === 'string' ? r.outputDevice.trim() : '';
   const match = typeof r.musicInputMatch === 'string' ? r.musicInputMatch.trim() : '';
   return {
     version: 2,
@@ -149,5 +172,10 @@ export function sanitizeSettings(raw: unknown): Settings {
     routingOn: bool(r.routingOn, d.routingOn),
     musicInputMatch: match !== '' && match.length <= MAX_INPUT_MATCH ? match : d.musicInputMatch,
     startWithWindows: bool(r.startWithWindows, d.startWithWindows),
+    steps: sanitizeSteps(r.steps),
+    musicMacroKeys,
+    outputDevice: device !== '' && device.length <= MAX_DEVICE_NAME ? device : null,
+    letterKeys: bool(r.letterKeys, d.letterKeys),
+    cornerHudWarned: bool(r.cornerHudWarned, d.cornerHudWarned),
   };
 }

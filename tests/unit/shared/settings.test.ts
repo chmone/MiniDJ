@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
-import { DEFAULT_FEEL } from '../../../src/shared/actions';
-import { DEFAULT_SETTINGS, ENTER_LAYER_KEYS, KEYPAD_KEYS, STAR_LAYER_KEYS, sanitizeSettings } from '../../../src/shared/settings';
+import { DEFAULT_FEEL, DEFAULT_STEPS } from '../../../src/shared/actions';
+import { DEFAULT_SETTINGS, ENTER_LAYER_KEYS, KEYPAD_KEYS, MACRO_KEYS, STAR_LAYER_KEYS, sanitizeSettings } from '../../../src/shared/settings';
 test('garbage becomes defaults', () => { for (const raw of [null, 5, 'x', [], { hud: 7, musicKeys: 'no', feel: null }]) expect(sanitizeSettings(raw)).toEqual(DEFAULT_SETTINGS); });
 test('valid fields survive and invalid ones are replaced one by one', () => {
   const s = sanitizeSettings({ hud: { view: 'compact', opacity: 7, corner: 'top', x: 10, y: 'a' }, macroKeys: true, musicKeys: { '8': 'clutch', '9': 'explode' }, feel: { tapSeconds: 99, holdDelaySeconds: 0.5 }, routedApps: ['a.exe', '', 3] });
@@ -100,4 +100,30 @@ test('the Enter layer, the loop end and the latch have their defaults, and survi
   expect(sanitizeSettings({ musicEnterKeys: 'no' }).musicEnterKeys).toEqual(DEFAULT_SETTINGS.musicEnterKeys);
   // Every file written so far is version 2 without these fields: they arrive at their defaults.
   expect(sanitizeSettings({ version: 2, musicKeys: DEFAULT_SETTINGS.musicKeys })).toMatchObject({ version: 2, musicEnterKeys: DEFAULT_SETTINGS.musicEnterKeys, loopEnd: 'rejoin', holdLatch: false });
+});
+
+test('the new fields have their defaults, and a file written before them takes them', () => {
+  expect(DEFAULT_SETTINGS.steps).toEqual(DEFAULT_STEPS); expect(DEFAULT_SETTINGS.outputDevice).toBeNull(); expect(DEFAULT_SETTINGS.letterKeys).toBe(false); expect(DEFAULT_SETTINGS.cornerHudWarned).toBe(false);
+  expect(MACRO_KEYS).toEqual(['home', 'f13', 'f14', 'f15', 'f16', 'f17', 'f18', 'f19', 'f20', 'f21', 'f22', 'f23', 'f24']);
+  expect(Object.values(DEFAULT_SETTINGS.musicMacroKeys)).toEqual(MACRO_KEYS.map(() => 'none'));
+  expect(Object.values(DEFAULT_SETTINGS.musicKeys)).not.toContain('record_toggle');
+  const old = sanitizeSettings({ version: 2, macroKeys: true, hud: { view: 'compact' } });
+  expect(old).toMatchObject({ steps: DEFAULT_STEPS, outputDevice: null, letterKeys: false, cornerHudWarned: false, macroKeys: true }); expect(old.musicMacroKeys).toEqual(DEFAULT_SETTINGS.musicMacroKeys);
+});
+test('macro keys are checked key by key like the plain keys', () => {
+  const s = sanitizeSettings({ musicMacroKeys: { home: 'clutch', f13: 'record_toggle', f14: 'explode', f12: 'clutch', zzz: 'clutch' } });
+  expect(Object.keys(s.musicMacroKeys)).toEqual([...MACRO_KEYS]); expect([s.musicMacroKeys.home, s.musicMacroKeys.f13, s.musicMacroKeys.f14]).toEqual(['clutch', 'record_toggle', 'none']);
+  expect(sanitizeSettings({ musicMacroKeys: 'no' }).musicMacroKeys).toEqual(DEFAULT_SETTINGS.musicMacroKeys);
+});
+test('the output device is a trimmed name of 1 to 200 characters, or the Windows default', () => {
+  expect(sanitizeSettings({ outputDevice: '  Headphones (USB) ' }).outputDevice).toBe('Headphones (USB)');
+  for (const bad of ['', '   ', 'x'.repeat(201), 7, null, {}]) expect(sanitizeSettings({ outputDevice: bad }).outputDevice).toBeNull();
+  expect(sanitizeSettings({ outputDevice: 'x'.repeat(200) }).outputDevice).toHaveLength(200);
+});
+test('step sizes, the letter keys and the Corner HUD warning are kept when valid', () => {
+  expect(sanitizeSettings({ steps: { eqDb: 3, bigFilter: 6 }, letterKeys: true, cornerHudWarned: true })).toMatchObject({ steps: { ...DEFAULT_STEPS, eqDb: 3, bigFilter: 6 }, letterKeys: true, cornerHudWarned: true });
+  expect(sanitizeSettings({ letterKeys: 'yes', cornerHudWarned: 1 })).toMatchObject({ letterKeys: false, cornerHudWarned: false });
+});
+test('MiniDJ itself is never one of the apps sent through MiniDJ', () => {
+  expect(sanitizeSettings({ routedApps: ['Spotify.exe', 'MiniDJ.exe', 'minidj.EXE', 'Game.exe'] }).routedApps).toEqual(['Spotify.exe', 'Game.exe']);
 });
