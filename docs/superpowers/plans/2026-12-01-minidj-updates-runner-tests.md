@@ -172,9 +172,9 @@ export function insertBeforeQuit<T extends { label?: string; type?: string }>(it
 The service's rules (the tests pin each):
 - The state starts `off` (`load` null) or `idle`; version and percent are null except while `downloading` (version, percent once known) and `ready` (version). `'state'` is emitted only when something changed.
 - `start()`: nothing when `off` or started already; else one check after `FIRST_CHECK_MS`, then one every `CHECK_EVERY_MS` from then on. `stop()` clears both timers.
-- `checkNow()` resolves at once when the state is `off`, `checking`, `downloading` or `ready`, or once `beforeQuit` or `restartToUpdate` has been called. Otherwise: state `checking`; on the first check (or after a failed load) `load(warn)`, then `autoDownload = true`, `autoInstallOnAppQuit = true` and the listeners, once; then `checkForUpdates()`. When its promise fulfils, a `downloadPromise` in the result gets a `catch` that does nothing (failures come as `'error'` events), and a state still `checking` becomes a failure: `the check ended without an answer`. A rejection, or a failed load, while still `checking` is a failure with its own error.
+- `checkNow()` resolves at once when the state is `off`, `checking`, `downloading` or `ready`, or once `beforeQuit` or `restartToUpdate` has been called. Otherwise: state `checking`, set before its first `await` (so a second call made at once is skipped); on the first check (or after a failed load) `load(warn)`, then `autoDownload = true`, `autoInstallOnAppQuit = true` and the listeners, once; then `checkForUpdates()`. When its promise fulfils, a `downloadPromise` in the result gets a `catch` that does nothing (failures come as `'error'` events), and a state still `checking` becomes a failure: `the check ended without an answer`. A rejection, or a failed load, while still `checking` is a failure with its own error.
 - `'update-available'`: `downloading`, its version cut to 32 characters, percent null; logs `found`. `'download-progress'`: while `downloading`, percent = `Math.floor(percent)` kept within 0 to 100. `'update-downloaded'`: `ready`, logs `is downloaded`. `'update-not-available'`: a `checking` state becomes `current`.
-- `'error'` and every failure: while `ready`, logged once and nothing else. Otherwise a nothing-published error makes the state `current` and logs `Update: no release is published yet` once; any other makes it `error` and logs `Update: the check or download failed: {first line}` once. The first line is the error's message (or `String(e)`) up to its first line break, cut to 300 characters. At most 50 distinct lines are remembered; then the memory starts afresh.
+- `'error'` and every failure: once `beforeQuit` has let an install go ahead (`'restart'` with `install()` returning true, or `'ordinary'` with an update ready), an `'error'` event logs `Update: could not start Setup for {v}` once: electron-updater 6.8.11 starts Setup without waiting, so `install()` returns true even when Setup then fails to start, and that failure arrives later as an `'error'` event. Otherwise, while `ready`, logged once and nothing else. Otherwise a nothing-published error makes the state `current` and logs `Update: no release is published yet` once; any other makes it `error` and logs `Update: the check or download failed: {first line}` once. The first line is the error's message (or `String(e)`) up to its first line break, cut to 300 characters. At most 50 distinct lines are remembered; then the memory starts afresh.
 - `warn(message)` logs `Update: the updater warned: {first line}` once per distinct text.
 - `restartToUpdate()`: nothing unless the state is `ready` and it was not asked before; then `requestQuit()`. When that returns false, nothing more (and a later call may try again); when true, logs `installing … now (Restart to update)`.
 - `beforeQuit(kind)` marks MiniDJ as quitting (no check starts after it, loaded or not) and acts at the first call only; a later `'session-end'` still sets `autoInstallOnAppQuit = false`. Nothing more when the updater was never loaded. `'restart'` with an update ready: `stripTestSettings(env)`, then `install(true, true)`; false or an exception logs `could not start Setup for {v}` and sets `autoInstallOnAppQuit = false`. `'ordinary'` with an update ready: logs `{v} installs as MiniDJ quits`, `stripTestSettings(env)`, `autoInstallOnAppQuit = true` (electron-updater installs at the app's `quit`). `'ordinary'` without one: `autoInstallOnAppQuit = false`. `'second-launch'` and `'session-end'`: `autoInstallOnAppQuit = false`, and with an update ready the matching `stays downloaded` line.
@@ -344,6 +344,15 @@ test('Setup that cannot be started is logged, and nothing installs at the quit e
     r.u.install = (silent, forceRun) => { r.u.installs.push([silent, forceRun]); return make(); };
     r.s.restartToUpdate(); r.s.beforeQuit('restart');
     expect(r.log.at(-1)).toBe('Update: could not start Setup for 0.2.1'); expect(r.u.autoInstallOnAppQuit).toBe(false);
+  }
+});
+
+test('a Setup that fails to start after install() said yes is logged as Setup that could not start, once', async () => {
+  for (const kind of ['restart', 'ordinary'] as const) {
+    const r = rig(); r.u.onCheck = readyOnCheck; await r.s.checkNow();
+    if (kind === 'restart') r.s.restartToUpdate();
+    r.s.beforeQuit(kind); failed(r.u, 'spawn UNKNOWN'); failed(r.u, 'spawn UNKNOWN');
+    expect(r.log.filter((l) => l.includes('Setup') || l.includes('failed'))).toEqual(['Update: could not start Setup for 0.2.1']);
   }
 });
 
@@ -542,8 +551,8 @@ In `testhooks.rs`'s tests:
 - [ ] **Step 3: Implement** the parser, the refusal, `main.rs`'s check and `win/freeze.rs` as the Interfaces block says.
 - [ ] **Step 4: Verify**
 
-Run: `cd native/helper && cargo test && cargo check --target x86_64-pc-windows-msvc`
-Expected: all tests pass; the Windows build checks clean.
+Run: `cd native/helper && cargo test && rustup target add x86_64-pc-windows-msvc && cargo check --target x86_64-pc-windows-msvc` (as the CI's Linux job does; the target may already be there)
+Expected: all tests pass; the Windows build checks clean (the existing `windows` features cover every call).
 
 Run: `cd native/helper && cargo run -q -- test freeze --exe MiniDJ.exe --ms 100; echo "exit $?"; MINIDJ_TEST=1 cargo run -q -- test freeze --exe MiniDJ.exe --ms 100; echo "exit $?"`
 Expected: `{"error":"test freeze runs only in a test run (MINIDJ_TEST=1)"}`, `exit 1`, then `{"error":"windows-only"}`, `exit 2`.
@@ -946,8 +955,8 @@ Section 9's fail-open tests with MiniDJ itself: three tests in the managed legs,
 - Modify: `tests/app/windows-e2e.spec.ts`, `.github/workflows/windows.yml`
 
 **Interfaces:**
-- Consumes: Task 1.2 (the late beat; the freeze test's thaw depends on it), Task 1.3 (`test freeze`), Task 1.4 (`firstHeard`, `loudestBetween`); the spec's existing helpers (`playerCopy`, `toneStarted`, `runHelper`, `runHelperAsync`, `runJob`, `onScreamJob`, `onScreamLevelJob`, `cableStateJob`, `engineNow`, `probe440`, `routingNow`, `printSessions`, `printSessionsAfter`, `guardEvents`, `closeLeftOpen`, `killedMiniDJ`).
-- Produces: the three test titles in Global Constraints; `freezeMiniDJ(ms)` in the spec.
+- Consumes: Task 1.2 (the late beat; the freeze test's thaw depends on it), Task 1.3 (`test freeze`), Task 1.4 (`firstHeard`, `loudestBetween`); the spec's existing helpers (`playerCopy`, `toneStarted`, `runHelper`, `runHelperAsync`, `runJob`, `onScreamJob`, `onScreamLevelJob`, `cableStateJob`, `defaultsNow`, `engineNow`, `probe440`, `routingNow`, `printSessions`, `printSessionsAfter`, `guardEvents`, `closeLeftOpen`, `killedMiniDJ`, the `SessionRow` type).
+- Produces: the three test titles in Global Constraints; `freezeMiniDJ(ms)` and `activeDevices(exeName)` in the spec.
 
 - [ ] **Step 1: Write the tests.** Add `firstHeard, loudestBetween` to the import from `../support/gaps`. After the sleep test, add:
 
@@ -966,6 +975,9 @@ const FREEZE_MS = 20000;
 /** When P stops after MiniDJ went: past the five seconds in which it must be back, and for the freeze long before the thaw. L starts half a second later. */
 const P_STOPS_AFTER_MS = { quit: 6000, kill: 6000, freeze: 8000 } as const;
 const FREEZE_REFUSED = 'test freeze runs only in a test run (MINIDJ_TEST=1)';
+/** The devices of the active sound sessions of `exeName`, as the job's helper lists them. */
+const activeDevices = (exeName: string) => ((runHelper(['audio', 'sessions'], jobHelper).json?.sessions ?? []) as SessionRow[])
+  .filter((x) => x.exe.toLowerCase() === exeName.toLowerCase() && x.active).map((x) => x.device);
 
 interface FrozenLine { frozen: number[]; threads: number; atMs: number }
 interface ResumedLine { resumed: number[]; threads: number; atMs: number; ms: number }
@@ -1061,10 +1073,13 @@ async function musicBackWhenGone(how: 'quit' | 'kill' | 'freeze'): Promise<void>
     expect(pBack).not.toBeNull(); expect(pBack!).toBeLessThan(pStoppedAt); expect(pBack! - wentAt).toBeLessThan(5000);
     expect(lBack).not.toBeNull(); expect(lBack! - lStartedAt).toBeLessThan(5000);
     if (how !== 'freeze') {
-      // That L's figure could have failed: Windows still remembered L's route. Switched on, the cable takes L by itself.
+      // That L's figure could have failed: Windows still remembered L's route. Switched on, the cable takes L by itself,
+      // onto the cable itself, while Scream stays the default (so it is L's own route, not a default that moved).
       runJob('audio', 'cable', 'on'); await expect.poll(cableStateJob, { timeout: 15000 }).toBe('active');
       await expect.poll(() => onScreamJob(440), { timeout: 10000 }).toBeLessThan(-70);
       printSessions('with the cable switched on by the test', names.late);
+      expect(defaultsNow().renderName).toContain('Scream');
+      expect(activeDevices(names.late)).toEqual([expect.stringContaining('CABLE Input')]);
       runJob('audio', 'route', 'clear', '--exe', names.late);
       runJob('audio', 'cable', 'off'); await expect.poll(cableStateJob, { timeout: 15000 }).toBe('disabled');
     }
@@ -1110,7 +1125,8 @@ async function musicBackWhenGone(how: 'quit' | 'kill' | 'freeze'): Promise<void>
     await closeLeftOpen(h);
     for (const t of tones) t.kill();
     for (const name of [names.late, names.playing]) runHelper(['audio', 'route', 'clear', '--exe', name], jobHelper);
-    if (cableStateJob() !== 'disabled') runJob('audio', 'cable', 'off');
+    // runHelper never throws, so nothing here can hide the test's own error.
+    if (runHelper(['audio', 'cable', 'status'], jobHelper).json?.render?.state !== 'disabled') runHelper(['audio', 'cable', 'off'], jobHelper);
   }
 }
 
@@ -1191,7 +1207,7 @@ const updates = new UpdateService({
 - `quitAfterSteps` takes the kind of quit, returns whether it started one, and tells the update service after the steps, before `app.quit()`:
 
 ```ts
-const quitAfterSteps = (kind: 'ordinary' | 'second-launch' | 'restart'): boolean => {
+const quitAfterSteps = (kind: 'ordinary' | 'second-launch' | 'restart' = 'ordinary'): boolean => {
   if (quitting) return false;
   quitting = true;
   void shutdown.run().finally(() => {
@@ -1203,7 +1219,7 @@ const quitAfterSteps = (kind: 'ordinary' | 'second-launch' | 'restart'): boolean
 };
 ```
 
-  The `quit` command and `before-quit` call it with `'ordinary'`; the second launch's `--quit` with `'second-launch'`.
+  The `quit` command and `before-quit` call it with `'ordinary'` (also the default, so a call the streaming or loops/effects step added without an argument stays an ordinary quit); the second launch's `--quit` with `'second-launch'`. Because it returns at once while MiniDJ is quitting, a `--quit` that arrives during a quit (Setup's own, made when an update's Setup finds MiniDJ still on its way out) changes nothing and writes no "stays downloaded" line.
 - After everything else is set up: `updates.start()`; and in test mode `globalThis.__minidj!.updates = updates;` beside `hud`.
 
 - [ ] **Step 1: Write the failing app tests** `tests/app/updates.spec.ts`:
@@ -1436,7 +1452,7 @@ function expectFeedRequests(feed: Feed, next: string, o: { installer: boolean })
 }
 ```
 
-  - `musicBackWhile(action)`: before the tone starts, `const next = nextVersion(); const feed = await serveFolder(NEXT_DIR);`; the launch's `env` gains `MINIDJ_UPDATE_URL: feed.url`; once MiniDJ holds the cable and is muted, before `const t0 = Date.now()`, `await updateReady(app, next);`. After the existing checks:
+  - `musicBackWhile(action)`: before the tone starts, `const next = nextVersion(); const feed = await serveFolder(NEXT_DIR);`; the tone's `--seconds 170` becomes `290` (the wait for the update can take 120 s more); the launch's `env` gains `MINIDJ_UPDATE_URL: feed.url`; once MiniDJ holds the cable and is muted, before `const t0 = Date.now()`, `await updateReady(app, next);`. After the existing checks:
 
 ```ts
     // The update MiniDJ had downloaded must not install after Setup or the uninstaller asked MiniDJ to quit. NSIS runs
@@ -1451,7 +1467,21 @@ function expectFeedRequests(feed: Feed, next: string, o: { installer: boolean })
     expectFeedRequests(feed, next, { installer: false });
 ```
 
-    and `await feed.close();` in its `finally`. Both tests' `test.setTimeout(180000)` become `300000`.
+    Its `finally` becomes:
+
+```ts
+  } finally {
+    for (const b of background) await b.stop();
+    // A MiniDJ still running here belongs to a test that failed before Setup or the uninstaller asked it to quit. It
+    // is ended by force: an ordinary quit (closing it) would install the downloaded update beside the next job steps.
+    if (runningNow().minidj) spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { timeout: 15000, windowsHide: true });
+    await closeLeftOpen(h);
+    tone.kill();
+    await feed.close();
+  }
+```
+
+    Both tests' `test.setTimeout(180000)` become `300000`.
   - At the end of the file, the update tests:
 
 ```ts
@@ -1460,7 +1490,9 @@ const UPDATE_EXE = 'minidj-e2e-update.exe';
 
 // An update from a local copy of a release. The installed MiniDJ runs in test mode with its usual data folder and
 // MINIDJ_UPDATE_URL pointing at the spec's feed; what the MiniDJ that Setup starts does (not in test mode, without a
-// test driver) is read from outside: its log, the registry, its processes and the cable.
+// test driver) is read from outside: its log, the registry, its processes and the cable. That MiniDJ is an ordinary
+// packaged copy, so a minute after it starts it checks GitHub as any copy does: its log may then say
+// `Update: no release is published yet` (or name a real release), which nothing here relies on.
 async function updateFromFeed(how: 'restart' | 'quit'): Promise<void> {
   const next = nextVersion();
   const feed = await serveFolder(NEXT_DIR);
@@ -1533,7 +1565,8 @@ async function updateFromFeed(how: 'restart' | 'quit'): Promise<void> {
       for (const line of [`Update: found ${next}; downloading it`, `Update: ${next} is downloaded; it installs when MiniDJ restarts or quits`, `Update: installing ${next} now (Restart to update)`]) expect(log).toContain(line);
       expect(log.indexOf('A second launch asked MiniDJ to quit (--quit)', startedAt)).toBeGreaterThan(startedAt);
       if (managed) expect(log.indexOf('Routing: let go of the cable: MiniDJ is quitting', startedAt)).toBeGreaterThan(startedAt);
-      expect(log).not.toContain('Shutdown: the steps did not finish');
+      // Only the new MiniDJ's quit: the old one's Restart to update may run past the steps' limit (Setup starts all the same).
+      expect(log.slice(startedAt)).not.toContain('Shutdown: the steps did not finish');
     } else {
       // Within 180 s the update has installed and no installer is left running; no MiniDJ was started (R-u20).
       await expect.poll(() => {
@@ -1553,8 +1586,10 @@ async function updateFromFeed(how: 'restart' | 'quit'): Promise<void> {
     expectMachineAsAfterSetup();
     expectFeedRequests(feed, next, { installer: true });
   } finally {
+    // A MiniDJ still running here belongs to a test that failed: it is ended by force, because an ordinary quit
+    // (closing it) would install the downloaded update beside the next job steps.
+    if (h || runningNow().minidj) spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { timeout: 15000, windowsHide: true });
     await closeLeftOpen(h);
-    if (runningNow().minidj) spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { timeout: 15000, windowsHide: true });
     tone.kill();
     runHelper(['audio', 'route', 'clear', '--exe', UPDATE_EXE], jobHelper);
     if (settingsBefore === null) rmSync(settingsFile, { force: true }); else writeFileSync(settingsFile, settingsBefore);
@@ -1611,7 +1646,7 @@ git commit -m "Prove an update from a local copy of a release on the runner, wit
   - If you said no to VB-CABLE, an update does not ask again and installs no driver (no Windows prompt).
   - Item 17 (freeze) made precise: in Resource Monitor's CPU tab, tick every MiniDJ.exe and choose Suspend Process (leave `minidj-helper.exe` alone); within five seconds Spotify plays through the speakers; start a second music app or video now and check it plays on the speakers too; Resume Process on every MiniDJ.exe: within about fifteen seconds MiniDJ takes Spotify back and the HUD says PLAYING.
   - The hand-over notes: what the runner proved (adding the three fail-open tests and the update) and what only a PC can show; the known limits (an update is not signed, Windows may still warn about a Setup downloaded with a browser).
-- [ ] **Step 5: `docs/windows-proofs.md`:** a section "Build 1: updates and the full runner tests" with the run (number, id, commit, image) and, in plain words with figures: for quit, kill and freeze in both managed legs, the cable off, P back and L back in ms (and the freeze's hold after the thaw); the update in each leg (time to ready, the install, the new MiniDJ's start, the tone back in ms); the upgrade and the uninstall with an update downloaded (no install 45 s later, the log line); the staging id the feed saw. Then the final table of section 9's runner tests, each with what proves it and the run that showed it:
+- [ ] **Step 5: `docs/windows-proofs.md`:** a section "Build 1: updates and the full runner tests" with the run (number, id, commit, image) and, in plain words with figures: for quit, kill and freeze in both managed legs, the cable off, P back and L back in ms (and the freeze's hold after the thaw); the update in each leg (time to ready, the install, the new MiniDJ's start, the tone back in ms); the upgrade and the uninstall with an update downloaded (no install 45 s later, the log line); the staging id the feed saw; and that the MiniDJ Setup started checked GitHub a minute after it started, as every copy does (what its log said then). Then the final table of section 9's runner tests, each with what proves it and the run that showed it:
 
   | Section 9's runner test | Proven by | Run |
   | --- | --- | --- |
@@ -1634,4 +1669,4 @@ git commit -m "Prove an update from a local copy of a release on the runner, wit
 
 ## Amendments made during execution
 
-(None yet.)
+- **Pre-flight (before execution).** A fresh reader scanned the whole plan against the design, the code at commit 05ecaa5 and the libraries' own source (electron-updater 6.8.11, electron-builder 26.18.0) and found ten points, none blocking. Separately, every test in this plan was type-checked against stubs of the planned interfaces (with electron-updater 6.8.11's types: its `NsisUpdater` is assignable to `UpdaterLike` as it is); the unit tests of Tasks 1.1, 1.2, 1.3, 1.4, 2.1, 3.1 and 3.2 and the Linux app tests of Task 4.1 passed against scratch implementations of the stated rules, with the whole unit suite and the quit-related app tests still green; the freeze tool's Windows calls passed `cargo check` with the existing features; and with `electron-updater` in `dependencies` the main bundle keeps only a dynamic `import("electron-updater")`. Changes made: `checkNow()` marks `checking` before its first `await`; a Setup that fails to start after `install()` said yes (electron-updater starts it without waiting) is logged as `could not start Setup` (a new Task 1.1 test); a failed update test ends MiniDJ by force, so that no ordinary quit installs the update beside the next job steps; `musicBackWhile`'s tone plays 290 s; the Restart test's shutdown check reads only the new MiniDJ's lines; the new MiniDJ's own GitHub check is said in the spec and the hand-over; `quitAfterSteps` defaults to an ordinary quit; Task 1.3 adds the Windows target before its check; the fail-open tests' remembered-route check also requires Scream to stay the default and L's active session to be on the cable; their `finally` uses calls that cannot throw.
