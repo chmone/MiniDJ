@@ -4,6 +4,7 @@ import type { Bus } from './bus';
 import type { Recorder } from './record/recorder';
 import type { SettingsStore } from './settingsStore';
 import type { GoLive } from './stream/goLive';
+import type { UpdateService } from './update/updateService';
 import type { HudWindow } from './windows/hudWindow';
 
 declare global {
@@ -14,6 +15,8 @@ declare global {
   var __minidj: {
     bus: Bus; settings: SettingsStore; userData: string; hud?: HudWindow; goLive?: GoLive;
     messages?: MessageBoxOptions[]; opened?: string[]; recorder?: Recorder;
+    /** Updates: the update service, set in every test run (its state is `off` unless the test asks for updates). */
+    updates?: UpdateService;
   } | undefined;
 }
 
