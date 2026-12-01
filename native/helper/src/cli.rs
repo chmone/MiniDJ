@@ -64,7 +64,7 @@ pub enum KeyStep {
 pub struct KeyCodes { pub vk: u16, pub scan: u16, pub extended: bool }
 
 pub const CTRL_CODES: KeyCodes = KeyCodes { vk: 0x11, scan: 0x1D, extended: false };
-/// The left Alt, Shift and Windows keys.
+// The left Alt, Shift and Windows keys.
 pub const ALT_CODES: KeyCodes = KeyCodes { vk: 0x12, scan: 0x38, extended: false };
 pub const SHIFT_CODES: KeyCodes = KeyCodes { vk: 0x10, scan: 0x2A, extended: false };
 pub const WIN_CODES: KeyCodes = KeyCodes { vk: 0x5B, scan: 0x5B, extended: true };
