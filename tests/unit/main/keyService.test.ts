@@ -2,8 +2,9 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { MOD_CTRL, type KeyEvent } from '../../../src/keys/keyIds';
+import { MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN, type KeyEvent } from '../../../src/keys/keyIds';
 import type { KeyTableEntry } from '../../../src/keys/table';
+import { FocusedKeySource } from '../../../src/main/keys/focusedKeySource';
 import { KeyService, type KeyServiceOptions, type KeySource } from '../../../src/main/keys/keyService';
 import { Bus } from '../../../src/main/bus';
 import { SettingsStore } from '../../../src/main/settingsStore';
@@ -147,4 +148,51 @@ test('when the global keypad was asked for but there is no helper, the keypad co
   expect(bus.appState.keypad).toEqual({ switchOn: true, numLockOff: true, armed: true, available: false });
   src.key('kp:9', true); src.key('kp:9', false);
   expect(log).toEqual(['high_up:down', 'high_up:up']);
+});
+
+// Keys held together: the keypad with Ctrl, Alt or Shift held (K1, K2, K4), and two keypad keys at once (K5).
+
+test('with Num Lock off a key works with Ctrl, Alt or Shift held, and not with Win', () => {
+  const { src, svc, log } = setup(); svc.start();
+  src.key('kp:9', true, 0, MOD_SHIFT); src.key('kp:9', false, 10, MOD_SHIFT);
+  src.key('kp:9', true, 20, MOD_CTRL | MOD_ALT); src.key('kp:9', false, 30);
+  src.key('kp:9', true, 40, MOD_WIN); src.key('kp:9', false, 50, MOD_WIN);
+  expect(log).toEqual(['high_up:down', 'high_up:up', 'high_up:down', 'high_up:up']);
+});
+
+test('with Num Lock on only the Ctrl alias works, and only with exactly Ctrl', () => {
+  const { src, svc, bus, log } = setup(); svc.start(); bus.command({ cmd: 'setMacroKeys', on: true });
+  src.numLock(false); log.length = 0;
+  for (const mods of [MOD_SHIFT, MOD_ALT, MOD_CTRL | MOD_SHIFT, MOD_CTRL | MOD_ALT]) { src.key('kp:9', true, 0, mods); src.key('kp:9', false, 0, mods); }
+  expect(log).toEqual([]);
+  src.key('kp:9', true, 0, MOD_CTRL); src.key('kp:9', false, 0, MOD_CTRL);
+  expect(log).toEqual(['high_up:down', 'high_up:up']);
+});
+
+test('two keys held together each reach the engine on their own, and Num Lock coming on lets go of both', () => {
+  const { src, svc, log } = setup(); svc.start();
+  src.key('kp:9', true, 0); src.key('kp:3', true, 10, MOD_SHIFT); src.key('kp:9', false, 900); src.key('kp:3', false, 1000);
+  expect(log).toEqual(['high_up:down', 'low_up:down', 'high_up:up', 'low_up:up']);
+  log.length = 0; src.key('kp:3', true, 2000); src.key('kp:9', true, 2010, MOD_CTRL); src.numLock(false);
+  expect(log).toEqual(['low_up:down', 'high_up:down', 'low_up:up', 'high_up:up', 'cmd:releaseAll']);
+});
+
+type Listener = (e: { sender: unknown }, ...args: unknown[]) => void;
+test("MiniDJ's own windows follow the hook's rule: Ctrl, Alt and Shift count, Win does not, and two keys work at once", () => {
+  const settings = new SettingsStore(mkdtempSync(join(tmpdir(), 'minidj-keys-'))); settings.load();
+  const bus = new Bus(settings); const log: string[] = [];
+  bus.dispatchAction = (ev) => { log.push(`${ev.id}:${ev.phase}`); }; bus.engineCommand = (c) => { log.push(`cmd:${c.cmd}`); };
+  const listeners = new Map<string, Listener[]>();
+  const ipc = { on(channel: string, l: Listener) { listeners.set(channel, [...(listeners.get(channel) ?? []), l]); return this; } };
+  const svc = new KeyService(new FocusedKeySource(ipc, () => 0), bus, settings); svc.start();
+  const hud = { name: 'hud' };
+  const key = (code: string, type: 'keydown' | 'keyup', held: { ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean; metaKey?: boolean } = {}) => {
+    for (const l of listeners.get('ui:key') ?? []) l({ sender: hud }, { type, code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, repeat: false, ...held });
+  };
+  key('Numpad9', 'keydown', { shiftKey: true }); key('Numpad9', 'keyup', { shiftKey: true });
+  key('Numpad9', 'keydown', { ctrlKey: true, altKey: true }); key('Numpad9', 'keyup');
+  key('Numpad9', 'keydown', { metaKey: true }); key('Numpad9', 'keyup', { metaKey: true });
+  expect(log).toEqual(['high_up:down', 'high_up:up', 'high_up:down', 'high_up:up']);
+  log.length = 0; key('Numpad9', 'keydown'); key('Numpad3', 'keydown', { shiftKey: true }); key('Numpad9', 'keyup'); key('Numpad3', 'keyup');
+  expect(log).toEqual(['high_up:down', 'low_up:down', 'high_up:up', 'low_up:up']);
 });

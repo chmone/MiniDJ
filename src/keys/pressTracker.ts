@@ -98,10 +98,12 @@ export class PressTracker {
     return [];
   }
 
-  /** No modifier, or exactly Ctrl with macro keys on, counts as the key alone. */
+  /**
+   * Ctrl, Alt and Shift in any mix count as the key alone, as the hook takes them; with Win held the
+   * key is not MiniDJ's (the hook leaves it to Windows).
+   */
   private modsAllowed(mods: number): boolean {
-    const m = mods & MODIFIERS;
-    return m === 0 || (m === MOD_CTRL && this.rules.macroKeys);
+    return (mods & MOD_WIN) === 0;
   }
 
   /** A macro key's action with macro keys on and exactly its own modifiers (Ctrl for Home, none for an F key); else none. */
