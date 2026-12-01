@@ -1,6 +1,6 @@
 # MiniDJ Build 1 checklist
 
-Things to try on your own Windows PC with Build 1 (version 0.2.0), the installer from Windows proofs run 46608218623 (#108). Each item says what to do and what should happen. Tick it when it does, and write a note when it does not (or when something surprised you). Items marked "if you can" need something you may not have. The Go Live items need a friend who can listen (or a phone or second computer of your own, on another network). The update items need the owner to publish an update first: do them when that has happened.
+Things to try on your own Windows PC with Build 1 (version 0.2.0), the installer from the newest Windows proofs run on main that passed (the README says where to find it). Each item says what to do and what should happen. Tick it when it does, and write a note when it does not (or when something surprised you). Items marked "if you can" need something you may not have. The Go Live items need a friend who can listen (or a phone or second computer of your own, on another network). The update items need the owner to publish an update first: do them when that has happened.
 
 Before you start: write down which Windows version you have (10 or 11), and which speakers or headphones are your default in Windows sound settings, and which microphone. You will compare them later. Also write down whether your keyboard has a numeric keypad, and whether it has macro keys (such as G-keys).
 
@@ -305,7 +305,7 @@ If anything did not match what an item says, tell whoever gave you MiniDJ. Say w
 
 ## What was proven, and what only your PC can show
 
-Run 46608218623 (#108) of the Windows proofs workflow, on GitHub's Windows machine, is the run your installer comes from: it passed all its checks, and CI run 46608218741 (#171), on Linux and Windows, passed on the same commit. Earlier runs on that machine showed the following, and run #108 passed the same checks again (`docs/windows-proofs.md` has each run's number and figures):
+Run 46608218623 (#108) of the Windows proofs workflow, on GitHub's Windows machine, passed all its checks, and so did run 46692870025 (#110), with a fix from the pull request's review (an app you untick in Apps goes straight back to your speakers); CI, on Linux and Windows, passed on both. Your installer comes from the newest such run on main. Earlier runs on that machine showed the following, and run #108 passed the same checks again (`docs/windows-proofs.md` has each run's number and figures):
 
 - The helper could switch a real VB-CABLE on and off, and move an app's sound onto it and back.
 - Setup installed, upgraded and uninstalled MiniDJ in the three situations tested: no VB-CABLE before; VB-CABLE already there and a yes to using it; and VB-CABLE already there with no yes, where MiniDJ never touched it.

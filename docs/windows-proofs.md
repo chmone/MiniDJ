@@ -449,6 +449,7 @@ Build 1 (version 0.2.0) updates itself from this repository's GitHub Releases. I
 - **Machine image:** `windows-2025-vs2026`, version 20261123.321.1, in every job: Windows Server 2025 Datacenter, 10.0.26100, build 26100.33828.
 - **Installers:** `MiniDJ-Setup-0.2.0.exe` (131.7 MB), and for the update tests the same build numbered `0.2.1-e2e` (131.7 MB), each with its `latest.yml`, both built in the run.
 - **Tests:** every proof, P1 to P24, printed a PASS line. The installed-app legs' main runs had fresh 21 passed and 5 skipped, preinstalled 19 and 7, declined 9 and 17: the counts the job requires. Each of their separate steps (the update, Setup while MiniDJ plays, the uninstall while MiniDJ plays) passed its test. The installed-app tests are never tried twice, and none failed.
+- **After the pull request's review:** the review found that an app unticked in the settings window's Apps list kept its route into the cable while MiniDJ held it. The fix (a8a9e52) ran in run 46688754993 (#109): every job passed except one check in the fresh leg, the spacing of the blocked-microphone test's cable reads (one gap of 560 ms, against a bound of 500 ms, while a helper started beside MiniDJ; no read found the cable on). That bound is now 2 s (6c30e83). Run 46692870025 (#110), on that commit, passed all five jobs (its longest gap was 361 ms), and CI run 46692870244 (#178) passed on it. In the test that makes the cable the default before MiniDJ starts, MiniDJ's own sound briefly followed the default onto the cable, and the fix sent it back (`Routing: sent MiniDJ.exe back to its own output`); the test passed. The figures in this section are run #108's.
 
 ### Quit, kill and freeze, with MiniDJ itself
 
@@ -538,5 +539,7 @@ The installer job also built the same MiniDJ numbered 0.2.1-e2e. Each leg served
 - Go Live's listener was a browser on the test machine itself: through Cloudflare for the tunnel, and on the same machine for the Wi-Fi link. Phones, friends on other networks, long sessions and Windows Firewall's question were not tried.
 - The Enter layer was checked by what MiniDJ reported (the echo on, a loop, the phaser on), with a steady tone that has no beat. How loops and effects sound, and loops on the beat of real songs, are not shown here.
 - A recording longer than a few seconds (the runner's was 4 s), a really full disk and a real power cut were not tried. Nor were a real Corner HUD (only its single-instance mutex, held by PowerShell) and the settings window on a high-DPI screen.
+
+- Ticking and unticking an app in the settings window's Apps list was checked on Linux (the list it saves) and by the routing unit tests (the routes set and cleared), not on the machine.
 
 These points are checked by hand in the Build 1 checklist (`docs/preview-checklist.md`).
