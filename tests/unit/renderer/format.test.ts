@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest';
-import { BADGE_COLOUR, badgeText, formatDb, formatFilter, formatGain, ladderLit, LADDER_SIDE_SEGMENTS, meterFraction, meterSegmentsLit, METER_SEGMENTS, STATUS_COLOUR, statusText } from '../../../src/renderer/hud/format';
+import { BADGE_COLOUR, badgeText, compactStatus, formatDb, formatFilter, formatGain, formatTempo, fxLine, ladderLit, LADDER_SIDE_SEGMENTS, meterFraction, meterSegmentsLit, METER_SEGMENTS, STATUS_COLOUR, statusText, type FxPart } from '../../../src/renderer/hud/format';
+import type { LoopDeckState } from '../../../src/dsp/loopDeck';
+import type { FxState } from '../../../src/dsp/fx/musicFx';
 import type { AppState, EngineState } from '../../../src/shared/state';
 test('values read like the old HUD', () => { expect(formatDb(1.92)).toBe('+1.9'); expect(formatDb(-3.84)).toBe('-3.8'); expect(formatDb(0)).toBe('+0.0'); expect(formatGain(-2)).toBe('-2.0 dB'); expect(formatFilter(0)).toBe('CENTER'); expect(formatFilter(-1)).toBe('LP 16kHz'); expect(formatFilter(-12)).toBe('LP 250Hz'); expect(formatFilter(1)).toBe('HP 35Hz'); expect(formatFilter(12)).toBe('HP 2.6kHz'); });
 
@@ -132,4 +134,27 @@ test('the status is ivory while all is well, amber for what a key or a click fix
     'NO INPUT': 'var(--red)', 'NO CABLE': 'var(--red)', 'NO SPEAKERS': 'var(--red)', 'MIC BLOCKED': 'var(--red)', 'NO GUARD': 'var(--red)', 'NOT SET UP': 'var(--red)', 'HELPER LOST': 'var(--red)', 'AUDIO STOPPED · RESTART MINIDJ': 'var(--red)',
   });
   expect(BADGE_COLOUR).toEqual({ 'KEYPAD ARMED': 'var(--ivory)', 'NUM LOCK ON': 'var(--amber)', 'KEYPAD OFF': 'var(--legend)', 'KEYS UNAVAILABLE': 'var(--red)' });
+});
+const tape = (o: Partial<LoopDeckState> = {}): LoopDeckState => ({ loopBeats: 4, mode: 'live', rollBeats: null, exiting: false, behindMs: 0, ...o });
+const fx = (o: Partial<FxState> = {}): FxState => ({ echo: false, reverb: false, sweepLp: false, sweepHp: false, bassKill: false, extra: 'flanger', extraOn: false, ...o });
+const line = (t?: LoopDeckState, f?: FxState) => fxLine(engine({ tape: t, fx: f }));
+test('the effects line: the loop, the chosen extra effect, the effects that are on, and how far behind', () => { // R-l12
+  expect(line(tape(), fx())).toEqual([{ text: 'LOOP 4', colour: 'legend' }, { text: 'FLANGER', colour: 'legend' }]);
+  expect(line(tape({ mode: 'loop', loopBeats: 0.125 }), fx({ extra: 'gate', extraOn: true, echo: true }))).toEqual([{ text: 'LOOP 1/8', colour: 'hot' }, { text: 'GATE', colour: 'hot' }, { text: 'ECHO', colour: 'hot' }]);
+  expect(line(tape({ mode: 'roll', rollBeats: 0.5, loopBeats: 8 }), fx({ extra: 'crush', reverb: true, sweepLp: true, sweepHp: true, bassKill: true }))).toEqual([
+    { text: 'ROLL 1/2', colour: 'hot' }, { text: 'CRUSH', colour: 'legend' }, { text: 'REVERB', colour: 'hot' }, { text: 'LP SWEEP', colour: 'hot' }, { text: 'HP SWEEP', colour: 'hot' }, { text: 'BASS KILL', colour: 'hot' },
+  ]);
+  for (const mode of ['brake', 'stopped'] as const) expect(line(tape({ mode }), fx())[0]).toEqual({ text: 'BRAKE', colour: 'hot' });
+  expect(line(tape({ mode: 'delayed', behindMs: 3900, loopBeats: 2 }), fx({ extra: 'phaser' }))).toEqual([{ text: 'LOOP 2', colour: 'legend' }, { text: 'PHASER', colour: 'legend' }, { text: '-3.9 s', colour: 'amber' }]);
+  expect([0.125, 0.25, 0.5, 1, 2, 4, 8].map((b) => line(tape({ loopBeats: b }))[0]!.text)).toEqual(['LOOP 1/8', 'LOOP 1/4', 'LOOP 1/2', 'LOOP 1', 'LOOP 2', 'LOOP 4', 'LOOP 8']);
+  expect(line()).toEqual([]); expect(fxLine(null)).toEqual([]); // nothing before the engine has said anything about them
+});
+test('the compact status line adds only what is on or behind', () => { // R5.9
+  const p = (text: string, colour: FxPart['colour']): FxPart => ({ text, colour });
+  expect(compactStatus('PLAYING', [p('LOOP 4', 'hot'), p('GATE', 'hot')])).toBe('PLAYING · LOOP 4  GATE');
+  expect(compactStatus('PLAYING', [p('LOOP 4', 'legend'), p('FLANGER', 'legend')])).toBe('PLAYING');
+  expect(compactStatus('MUTED', [p('LOOP 4', 'legend'), p('FLANGER', 'legend'), p('-3.9 s', 'amber')])).toBe('MUTED · -3.9 s');
+});
+test('the tempo reads in whole beats a minute, and not at all without one', () => {
+  expect(formatTempo(124)).toBe('124 BPM'); expect(formatTempo(123.6)).toBe('124 BPM'); expect(formatTempo(null)).toBe(''); expect(formatTempo(undefined)).toBe('');
 });

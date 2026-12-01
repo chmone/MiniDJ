@@ -1,9 +1,9 @@
-import { useEffect, useRef, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
 import type { UiBridge } from '../../preload/ui';
 import { FILTER_POS_LIMIT, MUSIC_EQ_LIMIT_DB } from '../../shared/music';
 import type { AppState, EngineState } from '../../shared/state';
 import {
-  BADGE_COLOUR, badgeText, formatDb, formatFilter, formatGain, LADDER_SIDE_SEGMENTS, ladderLit, meterFraction, meterSegmentsLit, METER_SEGMENTS, STATUS_COLOUR, statusText,
+  BADGE_COLOUR, badgeText, compactStatus, formatDb, formatFilter, formatGain, formatTempo, fxLine, LADDER_SIDE_SEGMENTS, ladderLit, meterFraction, meterSegmentsLit, METER_SEGMENTS, STATUS_COLOUR, statusText,
 } from './format';
 
 type View = 'compact' | 'large';
@@ -38,6 +38,10 @@ const LONG_BADGE_CHARS = 12;
  * did, so that the status line has room for its longest word (`CHECK OUTPUT`).
  */
 const SOURCE = { labelX: 20, y: 58, gainSize: 15, statusY: 84, meterLeft: 132, meterRight: 344, footerY: 284, footerLeftX: 19, sectionY: 124 } as const;
+/** The tempo's right edge on the source row, the source name's widest, and the effects line's right edge (large view). */
+const TEMPO_RIGHT = 268, SOURCE_MAX_WIDTH = 190, EFFECTS_RIGHT = 345;
+/** The compact status line's widest, so that it ends 11 px from the window's edge (it starts 14 px in, past the panel's border). */
+const COMPACT_STATUS_MAX_WIDTH = 215;
 const METER_WIDTH = SOURCE.meterRight - SOURCE.meterLeft;
 
 /** The level meter falls by this factor every 100 ms… */
@@ -207,6 +211,10 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
   const drag = useDrag(p.bridge);
   const music = engine?.music;
   const titleShort = view === 'compact' && badge !== null && badge.length > LONG_BADGE_CHARS;
+  const parts = fxLine(engine);
+  const tempo = formatTempo(engine?.tempo);
+  // The compact line names what is on only while the music flows: STARTING and AUDIO STOPPED always show whole.
+  const compactText = !s?.engineStopped && engine?.audioFlowing ? compactStatus(status, parts) : status;
 
   return (
     <div
@@ -239,14 +247,18 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
 
       {view === 'large' && (
         <>
-          <Text x={SOURCE.labelX} y={SOURCE.y} size={13} bold>{s?.source.label ?? 'MUSIC'}</Text>
+          <Text x={SOURCE.labelX} y={SOURCE.y} size={13} bold maxWidth={SOURCE_MAX_WIDTH} testId="source-label">{s?.source.label ?? 'MUSIC'}</Text>
+          {tempo !== '' && <Text right={L.width - TEMPO_RIGHT} y={SOURCE.y} size={12} colour="var(--legend)" testId="tempo">{tempo}</Text>}
           <Text right={L.width - L.rows.valueX} y={SOURCE.y} size={SOURCE.gainSize} colour={music ? 'var(--hot)' : 'var(--legend)'} bold testId="gain-value">
             {music ? formatGain(music.gainDb) : '—'}
           </Text>
           <Text x={SOURCE.labelX} y={SOURCE.statusY} size={12} colour={STATUS_COLOUR[status]} testId="status-text">{status}</Text>
           {/* An engine that stopped has no level to show, and its message needs the whole line. */}
           {!s?.engineStopped && <Meter engine={engine} />}
-          <Text x={SOURCE.labelX} y={SOURCE.sectionY} size={11} label>3-BAND EQ</Text>
+          {/* The loop and the effects, where the old HUD printed 3-BAND EQ: one span a part, two spaces apart. */}
+          <Text x={SOURCE.labelX} y={SOURCE.sectionY} size={11} label maxWidth={EFFECTS_RIGHT - SOURCE.labelX} testId="effects">
+            {parts.map((p, i) => <Fragment key={i}>{i > 0 && '  '}<span data-testid={`fx-${i}`} style={{ color: `var(--${p.colour})` }}>{p.text}</span></Fragment>)}
+          </Text>
         </>
       )}
 
@@ -255,7 +267,7 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
       <EqRow view={view} y={L.eq[2]} label="LOW" db={music?.eqLowDb ?? null} testId="eq-low-value" ladderTestId="eq-low-ladder" />
       <FilterRow view={view} y={L.filt} engine={engine} />
 
-      {view === 'compact' && <Text x={L.ruleInset + 2} y={LAYOUT.compact.statusY} size={11} colour={STATUS_COLOUR[status]} testId="status-text">{status}</Text>}
+      {view === 'compact' && <Text x={L.ruleInset + 2} y={LAYOUT.compact.statusY} size={11} colour={STATUS_COLOUR[status]} maxWidth={COMPACT_STATUS_MAX_WIDTH} testId="status-text">{compactText}</Text>}
 
       {view === 'large' && (
         <>
