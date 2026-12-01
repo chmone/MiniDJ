@@ -6,6 +6,7 @@ on:
       - 'native/**'
       - 'tests/windows/**'
       - 'scripts/fetch-vendor.mjs'
+      - 'scripts/pinned-file.mjs'
       - 'vendor/**'
       - '.github/workflows/windows.yml'
       # What the installer is built from.
@@ -13,6 +14,7 @@ on:
       - 'resources/**'
       - 'installer/**'
       - 'electron-builder.yml'
+      - 'vite.listen.config.ts'
       - 'package.json'
       - 'package-lock.json'
       - 'scripts/make-icon.mjs'
@@ -103,7 +105,7 @@ jobs:
         run: cargo build --release
         working-directory: native/helper
         timeout-minutes: 12
-      - name: Fetch the VB-CABLE package
+      - name: Fetch the VB-CABLE package and cloudflared
         run: node scripts/fetch-vendor.mjs
         timeout-minutes: 5
       - name: Build the app
@@ -112,8 +114,26 @@ jobs:
       - name: Build the installer
         run: npm run dist
         timeout-minutes: 15
-      # The installer carries Electron, the helper and the cable package: one much smaller than 80 MB
-      # is missing something.
+      # Streaming: the installed app must carry cloudflared as pinned, its licence, the notices, and the LAME
+      # .wasm outside the archive.
+      - name: Check what the installer carries for streaming
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          $lock = Get-Content vendor/vendor.lock.json -Raw | ConvertFrom-Json
+          $pin = ($lock.files | Where-Object { $_.name -eq 'cloudflared' }).sha256
+          $exe = 'dist/win-unpacked/resources/bin/cloudflared.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { Write-Host "::error::$exe is missing"; exit 1 }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLower()
+          if ($hash -ne $pin) { Write-Host "::error::$exe has SHA-256 $hash, not the pinned $pin"; exit 1 }
+          $need = @('dist/win-unpacked/resources/bin/cloudflared-LICENSE.txt', 'dist/win-unpacked/resources/licenses/THIRD-PARTY-NOTICES.txt', 'dist/win-unpacked/resources/licenses/LAME-COPYING.txt', 'dist/win-unpacked/resources/licenses/hls.js-LICENSE.txt', 'dist/win-unpacked/resources/licenses/wasm-media-encoders-LICENSE.txt')
+          $missing = $need | Where-Object { -not (Test-Path -LiteralPath $_) }
+          if ($missing) { Write-Host "::error::missing: $($missing -join ', ')"; exit 1 }
+          $wasm = @(Get-ChildItem -Path 'dist/win-unpacked/resources/app.asar.unpacked/out/renderer/assets' -Filter '*.wasm' -File -ErrorAction SilentlyContinue)
+          if ($wasm.Count -lt 1) { Write-Host '::error::no .wasm under app.asar.unpacked/out/renderer/assets'; exit 1 }
+          Write-Host "cloudflared $hash, licences and $($wasm.Count) .wasm present"
+      # The installer carries Electron, the helper, the cable package and cloudflared: one much smaller than
+      # 95 MB is missing something.
       - name: Check the installer's size
         timeout-minutes: 1
         shell: pwsh
@@ -121,7 +141,7 @@ jobs:
           $setup = @(Get-ChildItem -Path dist -Filter 'MiniDJ-Setup-*.exe' -File)
           if ($setup.Count -ne 1) { Write-Host "::error::expected one dist/MiniDJ-Setup-*.exe, found $($setup.Count)"; exit 1 }
           $mb = [math]::Round($setup[0].Length / 1MB, 1)
-          if ($setup[0].Length -lt 80MB) { Write-Host "::error::$($setup[0].Name) is $mb MB, less than 80 MB"; exit 1 }
+          if ($setup[0].Length -lt 95MB) { Write-Host "::error::$($setup[0].Name) is $mb MB, less than 95 MB"; exit 1 }
           Write-Host "$($setup[0].Name) is $mb MB"
       - name: Upload the installer
         uses: actions/upload-artifact@v4
@@ -146,7 +166,7 @@ jobs:
   e2e:
     needs: installer
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
@@ -173,6 +193,10 @@ jobs:
       - name: Install the dependencies
         run: npm ci
         timeout-minutes: 10
+      # Streaming: the Go Live tests open the listener page in Playwright's Chromium.
+      - name: Install Playwright's Chromium
+        run: npx playwright install chromium
+        timeout-minutes: 5
       - name: Download the installer
         uses: actions/download-artifact@v4
         timeout-minutes: 5
@@ -222,12 +246,12 @@ jobs:
         if: matrix.cable != 'declined'
         timeout-minutes: 3
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckDefaults -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'defaults with the cable on'
-      # Above the sum of the tests' own time limits (about 26 minutes in the fresh leg), so that a hung
-      # test ends by its own limit and the results are still written.
+      # Above the sum of the tests' own time limits (about 33 minutes in the fresh leg, of which the two
+      # Go Live tests are 7), so that a hung test ends by its own limit and the results are still written.
       - name: Test the installed app
         id: spec
         if: always() && steps.install.outcome != 'skipped'
-        timeout-minutes: 35
+        timeout-minutes: 42
         env:
           MINIDJ_E2E_RESULTS: windows-e2e-results.json
         run: npx playwright test --config playwright.e2e.config.ts
@@ -284,8 +308,8 @@ jobs:
         timeout-minutes: 2
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckUninstalled -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'uninstall checks'
       # A spec that skipped what it should have run would still be green: the results must list exactly
-      # the tests expected to pass in this leg, and every other test skipped. The keypad needs no cable,
-      # so its test runs in every leg; the microphone switch is checked in one managed leg; the upgrade
+      # the tests expected to pass in this leg, and every other test skipped. The keypad and Go Live need
+      # no cable, so their tests run in every leg; the microphone switch is checked in one managed leg; the upgrade
       # and the uninstall with MiniDJ running run in their own steps, in the managed legs.
       - name: Check which tests ran
         if: always() && steps.install.outcome != 'skipped'
@@ -304,10 +328,13 @@ jobs:
           $micMidRun = 'with the microphone blocked while the app holds the cable, the app lets go at once and takes hold again when allowed'
           $upgradeRunning = 'Setup run again while MiniDJ plays gives the music back within five seconds'
           $uninstallRunning = 'the silent uninstall while MiniDJ plays gives the music back within five seconds'
+          # Streaming needs no cable: both Go Live tests run in every leg.
+          $tunnel = 'Go Live: a listener hears MiniDJ through a real quick tunnel, and Stop and a kill leave no cloudflared running'
+          $wifi = 'Go Live on the Wi-Fi: a listener at this PC''s own address hears MiniDJ'
           switch ($env:MINIDJ_E2E_CABLE) {
-            'fresh' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $keypad, $quit, $mic, $micMidRun); $skipped = 3 }
-            'preinstalled' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $keypad, $quit); $skipped = 5 }
-            'declined' { $passed = @($first, $keypad, $declined); $skipped = 10 }
+            'fresh' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $keypad, $quit, $mic, $micMidRun, $tunnel, $wifi); $skipped = 3 }
+            'preinstalled' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $keypad, $quit, $tunnel, $wifi); $skipped = 5 }
+            'declined' { $passed = @($first, $keypad, $declined, $tunnel, $wifi); $skipped = 10 }
           }
           $passed = $passed -join '|'
           $failed = 0

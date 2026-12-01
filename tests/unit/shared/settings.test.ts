@@ -48,6 +48,13 @@ test('routed apps are trimmed, capped and limited in length; the input match mus
   expect(sanitizeSettings({ musicInputMatch: 'Mix' }).musicInputMatch).toBe('Mix');
 });
 
+test('the stream settings are part of the settings, each field sanitised on its own, at version 2', () => {
+  expect(sanitizeSettings(null).stream).toEqual({ kbps: 256, cap: 25, lan: false, dj: 'MiniDJ' });
+  expect(sanitizeSettings({ stream: { kbps: 128, cap: 500, dj: '' } }).stream).toEqual({ kbps: 128, cap: 100, lan: false, dj: 'MiniDJ' });
+  const s = sanitizeSettings({ version: 2, stream: 'x' }); expect(s.version).toBe(2); expect(s.stream).toEqual(DEFAULT_SETTINGS.stream);
+  expect(() => { (DEFAULT_SETTINGS.stream as { dj: string }).dj = 'x'; }).toThrow();
+});
+
 test('hostile input does not throw, pollute prototypes or leak into the result', () => {
   const raw = JSON.parse('{"__proto__":{"polluted":1},"constructor":{"prototype":{"polluted":1}},"hud":{"__proto__":{"polluted":1},"opacity":null,"x":{"a":1},"view":{}},"musicKeys":{"__proto__":"clutch","constructor":"clutch","8":{"a":1},"9":"clutch"},"feel":{"tapSeconds":{},"holdDelaySeconds":[1],"holdSecondsCentreToEnd":null},"routedApps":[["a"],{"b":1},"ok.exe"],"musicInputMatch":{"x":1},"macroKeys":{}}');
   raw.hud.opacity = NaN; raw.feel.tapSeconds = Infinity;

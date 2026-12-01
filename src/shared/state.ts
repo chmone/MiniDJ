@@ -1,5 +1,9 @@
 import type { FxState } from '../dsp/fx/musicFx';
 import type { LoopDeckState } from '../dsp/loopDeck';
+import type { LiveState, StreamSettings } from './stream';
+
+// Streaming (Go Live): the live state's types live in ./stream.
+export type { LiveProblem, LiveState, LiveStatus } from './stream';
 
 export interface MusicState {
   gainDb: number;
@@ -63,4 +67,8 @@ export interface AppState {
   source: { label: string };
   routing: RoutingState;
   record?: RecordState;
+  /** Go Live: off, starting, live or failed, with the links and the listener count. The bus always sets it; absent reads as off. */
+  live?: LiveState;
+  /** The stream settings (quality, room, Wi-Fi switch, DJ name), for the Go Live panel. The bus always sets it. */
+  stream?: StreamSettings;
 }

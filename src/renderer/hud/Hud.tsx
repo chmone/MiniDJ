@@ -1,9 +1,10 @@
-import { Fragment, useEffect, useRef, type CSSProperties, type PointerEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type Ref } from 'react';
 import type { UiBridge } from '../../preload/ui';
 import { FILTER_POS_LIMIT, MUSIC_EQ_LIMIT_DB } from '../../shared/music';
 import type { AppState, EngineState } from '../../shared/state';
 import {
-  BADGE_COLOUR, badgeText, compactStatus, formatDb, formatFilter, formatGain, formatTempo, fxLine, LADDER_SIDE_SEGMENTS, ladderLit, meterFraction, meterSegmentsLit, METER_SEGMENTS, STATUS_COLOUR, statusText,
+  BADGE_COLOUR, badgeText, compactStatus, ENGINE_STOPPED_TEXT, formatDb, formatFilter, formatGain, formatTempo, fxLine, LADDER_SIDE_SEGMENTS, ladderLit, liveMark, meterFraction,
+  meterSegmentsLit, METER_SEGMENTS, STATUS_COLOUR, statusText, type LiveMark,
 } from './format';
 
 type View = 'compact' | 'large';
@@ -43,6 +44,11 @@ const TEMPO_RIGHT = 268, SOURCE_MAX_WIDTH = 190, EFFECTS_RIGHT = 345;
 /** The compact status line's widest, so that it ends 11 px from the window's edge (it starts 14 px in, past the panel's border). */
 const COMPACT_STATUS_MAX_WIDTH = 215;
 const METER_WIDTH = SOURCE.meterRight - SOURCE.meterLeft;
+
+/** Streaming: the compact view's LIVE mark ends here (its right edge, in pixels from the left). */
+const LIVE_MARK_COMPACT_RIGHT = 228;
+/** Streaming: the compact status line ends at least this far before the LIVE mark. */
+const LIVE_MARK_COMPACT_GAP = 4;
 
 /** The level meter falls by this factor every 100 ms… */
 const METER_FALL_PER_100MS = 0.81;
@@ -169,6 +175,30 @@ function Meter(p: { engine: EngineState | null }) {
   );
 }
 
+/**
+ * Streaming: the LIVE mark, a light and its word, placed by its vertical centre from the left or the right. A
+ * click opens the Go Live panel; pressing on it starts no drag, as with the view button.
+ */
+function LiveMarkView(p: { mark: LiveMark; bridge: UiBridge; y: number; left?: number; right?: number; markRef?: Ref<HTMLButtonElement> }) {
+  const style: CSSProperties = { top: p.y };
+  if (p.right !== undefined) style.right = p.right;
+  else style.left = p.left;
+  return (
+    <button
+      ref={p.markRef}
+      type="button"
+      className="el live-mark"
+      data-testid="live-mark"
+      style={style}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={() => p.bridge.command({ cmd: 'showLivePanel' })}
+    >
+      <i className={`live-light ${p.mark.light}`} data-testid="live-mark-light" />
+      <span data-testid="live-mark-text" style={{ color: p.mark.colour }}>{p.mark.text}</span>
+    </button>
+  );
+}
+
 /** Moves the window with the pointer while the left button is held, and says when the drag ends. */
 function useDrag(bridge: UiBridge) {
   const drag = useRef<{ x: number; y: number; moved: boolean } | null>(null);
@@ -215,6 +245,21 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
   const tempo = formatTempo(engine?.tempo);
   // The compact line names what is on only while the music flows: STARTING and AUDIO STOPPED always show whole.
   const compactText = !s?.engineStopped && engine?.audioFlowing ? compactStatus(status, parts) : status;
+  // Streaming: the LIVE mark while Go Live is not off. In the compact view it sits at the status line's right end,
+  // left out while the status needs the whole line, and the line is cut with an ellipsis before it.
+  const mark = liveMark(s?.live);
+  const compactMark = view === 'compact' && status !== ENGINE_STOPPED_TEXT ? mark : null;
+  const compactMarkRef = useRef<HTMLButtonElement>(null);
+  // Where the mark begins once drawn, in the coordinates `left` places things in (inside the HUD's border).
+  const [compactMarkLeft, setCompactMarkLeft] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const el = compactMarkRef.current;
+    const box = el?.offsetParent;
+    setCompactMarkLeft(el && box ? Math.floor(el.getBoundingClientRect().left - box.getBoundingClientRect().left - box.clientLeft) : null);
+  }, [compactMark?.text]);
+  const compactStatusMaxWidth = compactMark && compactMarkLeft !== null
+    ? Math.max(0, compactMarkLeft - LIVE_MARK_COMPACT_GAP - (LAYOUT.compact.ruleInset + 2))
+    : COMPACT_STATUS_MAX_WIDTH;
 
   return (
     <div
@@ -267,12 +312,17 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
       <EqRow view={view} y={L.eq[2]} label="LOW" db={music?.eqLowDb ?? null} testId="eq-low-value" ladderTestId="eq-low-ladder" />
       <FilterRow view={view} y={L.filt} engine={engine} />
 
-      {view === 'compact' && <Text x={L.ruleInset + 2} y={LAYOUT.compact.statusY} size={11} colour={STATUS_COLOUR[status]} maxWidth={COMPACT_STATUS_MAX_WIDTH} testId="status-text">{compactText}</Text>}
+      {view === 'compact' && <Text x={L.ruleInset + 2} y={LAYOUT.compact.statusY} size={11} colour={STATUS_COLOUR[status]} maxWidth={compactStatusMaxWidth} testId="status-text">{compactText}</Text>}
+      {/* Streaming: on the compact status line's right, left out while the status needs the whole line. */}
+      {compactMark && <LiveMarkView mark={compactMark} bridge={p.bridge} y={LAYOUT.compact.statusY} right={L.width - LIVE_MARK_COMPACT_RIGHT} markRef={compactMarkRef} />}
 
       {view === 'large' && (
         <>
-          <Text x={SOURCE.footerLeftX} y={SOURCE.footerY} size={11} colour="var(--legend)" maxWidth={150}>{engine?.input.label ?? 'No input yet'}</Text>
-          <Text right={L.width - L.rows.valueX} y={SOURCE.footerY} size={11} colour="var(--legend)">DRAG  •  RIGHT-CLICK SETTINGS</Text>
+          {/* Streaming: the LIVE mark takes the input's name's place while Go Live is not off. */}
+          {mark
+            ? <LiveMarkView mark={mark} bridge={p.bridge} y={SOURCE.footerY} left={SOURCE.footerLeftX} />
+            : <Text x={SOURCE.footerLeftX} y={SOURCE.footerY} size={11} colour="var(--legend)" maxWidth={150} testId="input-label">{engine?.input.label ?? 'No input yet'}</Text>}
+          <Text right={L.width - L.rows.valueX} y={SOURCE.footerY} size={11} colour="var(--legend)" testId="footer-hint">DRAG  •  RIGHT-CLICK SETTINGS</Text>
         </>
       )}
     </div>

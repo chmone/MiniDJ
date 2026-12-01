@@ -1,5 +1,6 @@
 import { DEFAULT_FEEL, DEFAULT_STEPS, MUSIC_ACTIONS, sanitizeSteps, type Feel, type MusicActionId, type Steps } from './actions';
 import { clamp } from './math';
+import { DEFAULT_STREAM, sanitizeStream, type StreamSettings } from './stream';
 
 export type KeypadKey = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '.' | '/' | '*' | '-' | '+' | 'enter';
 export const KEYPAD_KEYS: readonly KeypadKey[] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '/', '*', '-', '+', 'enter'];
@@ -43,6 +44,8 @@ export interface Settings {
   outputDevice: string | null;
   letterKeys: boolean;
   cornerHudWarned: boolean;
+  /** Go Live's settings: quality, room size, the Wi-Fi link and the DJ name (each sanitised on its own; still version 2). */
+  stream: StreamSettings;
 }
 
 function deepFreeze<T>(o: T): T {
@@ -85,6 +88,7 @@ export const DEFAULT_SETTINGS: Settings = deepFreeze<Settings>({
   outputDevice: null,
   letterKeys: false,
   cornerHudWarned: false,
+  stream: { ...DEFAULT_STREAM },
 });
 
 const MAX_ROUTED_APPS = 16;
@@ -177,5 +181,6 @@ export function sanitizeSettings(raw: unknown): Settings {
     outputDevice: device !== '' && device.length <= MAX_DEVICE_NAME ? device : null,
     letterKeys: bool(r.letterKeys, d.letterKeys),
     cornerHudWarned: bool(r.cornerHudWarned, d.cornerHudWarned),
+    stream: sanitizeStream(r.stream),
   };
 }

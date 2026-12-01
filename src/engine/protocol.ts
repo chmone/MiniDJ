@@ -9,6 +9,7 @@ import {
 } from '../shared/music';
 import { clamp } from '../shared/math';
 import type { MusicState } from '../shared/state';
+import { STREAM_KBPS, type StreamKbps } from '../shared/stream';
 
 /** The engine's audio context runs at this rate; probe lengths are counted in its frames. */
 export const ENGINE_SAMPLE_RATE = 48000;
@@ -17,10 +18,12 @@ export const ENGINE_SAMPLE_RATE = 48000;
  * What the engine window starts with; the main process passes it as a command-line argument of the
  * window. `steps` are how far a tap and a big move go; `output` is the name of the output device to play
  * on (`null`: the Windows default); `record` is the recording session a new engine goes on recording
- * into (`null`: none). `testMode` enables the test-only commands.
+ * into (`null`: none). `testMode` enables the test-only commands. `stream`: the quality to stream at from
+ * the start (an engine window made again while Go Live is on goes on streaming), or null.
  */
 export interface EngineConfig {
   inputMatch: string; feel: Feel; music: MusicSettings | null; tape: TapeSettings; steps: Steps; output: string | null; record: number | null; testMode: boolean;
+  stream: { kbps: StreamKbps } | null;
 }
 
 /** What the user has set on the music channel, which a restarted engine starts from. */
@@ -58,6 +61,7 @@ export function parseEngineConfig(text: string | undefined): EngineConfig {
     output: typeof o.output === 'string' && o.output !== '' ? o.output : null,
     record: typeof o.record === 'number' && Number.isInteger(o.record) && o.record >= 1 ? o.record : null,
     testMode: o.testMode === true,
+    stream: isRecord(o.stream) && STREAM_KBPS.includes(o.stream.kbps as StreamKbps) ? { kbps: o.stream.kbps as StreamKbps } : null,
   };
 }
 
@@ -106,11 +110,17 @@ export type ToCore =
   // How far a tap and a big move go, from the next press.
   | { t: 'steps'; steps: Steps }
   // Where the record tap writes what goes out; null stops it.
-  | { t: 'record'; ring: RingHandles | null };
+  | { t: 'record'; ring: RingHandles | null }
+  // Streaming: a copy of what goes to the speakers, after the limiter, into `ring` (null detaches it).
+  // Recording has its own message (`record`, above) and its own ring.
+  | { t: 'tap'; name: 'stream'; ring: RingHandles | null };
 
 export interface CoreInputState { attached: boolean; running: boolean; fillMs: number; underruns: number; levelDb: number }
 
-/** `recordDropped`: the frames the record ring had no room for since it was attached (0 without one). */
+/**
+ * `recordDropped`: the frames the record ring had no room for since it was attached (0 without one).
+ * `tapDropped`: frames the stream's tap dropped since its ring was attached (0 without one).
+ */
 export type FromCore =
-  | { t: 'state'; frames: number; music: MusicState; input: CoreInputState; tempo: number | null; tape: LoopDeckState; fx: FxState; recordDropped: number }
+  | { t: 'state'; frames: number; music: MusicState; input: CoreInputState; tempo: number | null; tape: LoopDeckState; fx: FxState; recordDropped: number; tapDropped: number }
   | { t: 'probe'; result: ProbeResult };

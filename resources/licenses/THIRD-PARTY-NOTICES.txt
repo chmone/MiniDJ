@@ -1,0 +1,35 @@
+MiniDJ: other people's software that comes with it
+==================================================
+
+MiniDJ's Go Live (streaming) uses three pieces of software written by others. Each is listed here with
+its version, its licence, and where its source is. The licence texts are in this folder, except
+cloudflared's, which sits next to the program in the "bin" folder.
+
+
+cloudflared 2026.11.2
+---------------------
+What it does: makes the public Go Live link (a Cloudflare quick tunnel).
+Licence: Apache-2.0. The licence text is in bin/cloudflared-LICENSE.txt.
+Source: https://github.com/cloudflare/cloudflared
+Shipped unmodified, as Cloudflare publishes it (cloudflared-windows-amd64.exe, checked against its
+published SHA-256 when MiniDJ is built).
+
+
+LAME 3.100 (the MP3 encoder)
+----------------------------
+What it does: turns the music into MP3 for the people listening.
+Licence: GNU LGPL, version 2 or (at your option) any later version. The licence text is in
+LAME-COPYING.txt.
+Source: https://lame.sourceforge.io/
+MiniDJ uses LAME as compiled to WebAssembly by wasm-media-encoders 0.7.0 (MIT licence, its text in
+wasm-media-encoders-LICENSE.txt; source: https://github.com/arseneyr/wasm-media-encoders).
+LAME's WebAssembly file is a file of its own, not built into MiniDJ's code. It is in the installed app
+under resources/app.asar.unpacked/out/renderer/assets/ (its name starts with "mp3" and ends in ".wasm").
+You may replace it with your own build of LAME from its source, under the same name.
+
+
+hls.js 1.7.4
+------------
+What it does: plays the stream in the listeners' browsers (it is part of the listener page MiniDJ serves).
+Licence: Apache-2.0. The licence text is in hls.js-LICENSE.txt.
+Source: https://github.com/video-dev/hls.js

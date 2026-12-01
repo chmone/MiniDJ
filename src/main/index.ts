@@ -30,6 +30,11 @@ import { musicSettingsOf, type MusicSettings } from '../engine/protocol';
 import { EngineKeeper } from './engineKeeper';
 import { keptEngineWindow } from './windows/engineWindow';
 import { HudWindow } from './windows/hudWindow';
+import { LiveWindow } from './windows/liveWindow';
+// Streaming (Go Live).
+import type { StreamKbps } from '../shared/stream';
+import { endTunnelsForExit } from './stream/tunnel';
+import { attachStreaming } from './stream/wiring';
 import { guardWebContents, UiLink } from './windows/uiLink';
 
 const testMode = process.env.MINIDJ_TEST === '1';
@@ -103,6 +108,9 @@ function routeThroughCable(bus: Bus, helper: HelperCommand | null, o: { routedAp
 // is switching it off or clearing a route is left to finish.
 app.once('quit', () => endRunsForExit());
 process.once('exit', () => endRunsForExit());
+// Streaming: a tunnel program still running when the app ends is ended with it.
+app.once('quit', () => endTunnelsForExit());
+process.once('exit', () => endTunnelsForExit());
 
 // A test run's own data folder (only in a test run).
 const userDataForTest = testUserData(process.env);
@@ -211,8 +219,13 @@ function start(): void {
     // window is destroyed, other than while the app is ending. Its configuration is the one of the
     // moment. Routing takes the apps back by its own rules once audio flows again.
     let keptMusic: MusicSettings | null = null;
+    // Streaming: a new engine window goes on streaming while Go Live is on (set below, once streaming is attached).
+    let streamConfig = (): { kbps: StreamKbps } | null => null;
     const keeper = new EngineKeeper({
-      make: () => keptEngineWindow({ inputMatch: inputMatch(), feel: current.feel, music: keptMusic, tape: { loopEnd: current.loopEnd, holdLatch: current.holdLatch }, steps: DEFAULT_STEPS, output: null, record: null, testMode }, (wc) => bus.attachEngine(wc)),
+      make: () => keptEngineWindow({
+        inputMatch: inputMatch(), feel: current.feel, music: keptMusic, tape: { loopEnd: current.loopEnd, holdLatch: current.holdLatch }, steps: DEFAULT_STEPS, output: null, record: null,
+        testMode, stream: streamConfig(),
+      }, (wc) => bus.attachEngine(wc)),
       quitting: () => quitting || quit.ending,
       setStopped: (stopped) => bus.setEngineStopped(stopped),
     });
@@ -225,6 +238,15 @@ function start(): void {
     const hud = new HudWindow(bus, link, current, quit);
     showHud = () => { if (!hud.visible) bus.command({ cmd: 'toggleHud' }); };
     createTray(bus, join(app.getAppPath(), 'resources/icon.png'), hud);
+    // Streaming: the Go Live panel, one window at a time, opened by "Go Live panel…" (and by Go Live).
+    const livePanel = new LiveWindow(link, quit);
+    bus.on('command', (c: AppCommand) => { if (c.cmd === 'showLivePanel') livePanel.show(); });
+    // Streaming: Go Live, Stop and the links, the tunnel program, the stream server and the encoder in the engine.
+    const streaming = attachStreaming({
+      bus, settings, userData: app.getPath('userData'), appPath: app.getAppPath(), resourcesPath: process.resourcesPath,
+      packaged: app.isPackaged, env: process.env, testMode, showPanel: () => livePanel.show(), log: (t) => log.write('info', t),
+    });
+    streamConfig = () => streaming.engineStream();
     // Keys: on Windows from the helper's keyboard hook, so the keypad works whatever program is in
     // front (MINIDJ_FORCE_HELPER_KEYS=1 asks for it on any platform, in tests); elsewhere from
     // MiniDJ's own windows. One source at a time: while the hook is used, the windows' keys are not
@@ -258,12 +280,16 @@ function start(): void {
     // closes), and whatever a held key was turning is let go.
     shutdown.add('stop the keys', () => keys.stop());
     if (routed) shutdown.add('give the music back to the speakers', routed.giveBack);
+    // Streaming: the tunnel and the stream's sockets end (Go Live itself went off as quitting began).
+    shutdown.add('end the stream', () => streaming.endForQuit());
     // Last: what the steps above told the log is in the file before the app ends.
     shutdown.add('write the log', () => log.flush());
     let stepsDone = false;
     const quitAfterSteps = () => {
       if (quitting) return;
       quitting = true;
+      // Streaming: the end into the playlist and off at once, before anything waits.
+      streaming.quitBegins();
       void shutdown.run().finally(() => {
         stepsDone = true;
         app.quit();
@@ -283,6 +309,7 @@ function start(): void {
       quitAfterSteps();
     });
     if (testMode) globalThis.__minidj!.hud = hud;
+    if (testMode) globalThis.__minidj!.goLive = streaming.goLive;
     bus.on('settings', (next: Settings) => {
       const prev = current;
       current = next;

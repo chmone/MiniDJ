@@ -22,6 +22,22 @@ extraResources:
   # The VB-CABLE package (a VB-Audio product, donationware: www.vb-cable.com), shipped unmodified.
   - from: vendor/vbcable
     to: vbcable
+  # Streaming (Go Live): cloudflared, which makes the public link, fetched by scripts/fetch-vendor.mjs against
+  # its pinned SHA-256 and shipped unmodified, with its licence beside it (Apache-2.0).
+  - from: vendor/bin/cloudflared.exe
+    to: bin/cloudflared.exe
+  - from: vendor/bin/cloudflared-LICENSE.txt
+    to: bin/cloudflared-LICENSE.txt
+  # The notices and licences of the software Go Live uses: LAME (LGPL), wasm-media-encoders (MIT), hls.js (Apache-2.0).
+  - from: resources/licenses
+    to: licenses
+  - from: node_modules/hls.js/LICENSE
+    to: licenses/hls.js-LICENSE.txt
+  - from: node_modules/wasm-media-encoders/LICENSE
+    to: licenses/wasm-media-encoders-LICENSE.txt
+# LAME's WebAssembly file stays a file of its own outside the app archive, so that it can be replaced (LGPL).
+asarUnpack:
+  - out/renderer/assets/*.wasm
 win:
   target:
     - target: nsis

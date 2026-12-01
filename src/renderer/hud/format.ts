@@ -2,6 +2,7 @@
 import { dialFilter } from '../../shared/music';
 import type { AppState, EngineState } from '../../shared/state';
 import { ENGINE_STOPPED_TEXT, type StatusText } from '../../shared/status';
+import type { LiveState } from '../../shared/stream';
 
 /** Positions this close to the centre read as the centre. */
 const CENTRE_TOLERANCE = 0.05;
@@ -128,4 +129,24 @@ export function fxLine(e: EngineState | null): FxPart[] {
 export function compactStatus(status: string, parts: readonly FxPart[]): string {
   const shown = parts.filter((p) => p.colour !== 'legend').map((p) => p.text);
   return shown.length === 0 ? status : `${status} · ${shown.join('  ')}`;
+}
+
+// ---- Streaming (Go Live) ----
+
+/** The LIVE mark: its light, its text and the text's colour (a CSS value). */
+export interface LiveMark { light: 'hot' | 'amber' | 'red'; text: string; colour: string }
+
+/**
+ * The LIVE mark for a live state: vermilion while live with nothing wrong, amber while starting or with a
+ * warning (any problem while live, even a tunnel fault while the Wi-Fi link plays), red with no link; none while off.
+ */
+export function liveMark(live: LiveState | null | undefined): LiveMark | null {
+  switch (live?.status) {
+    case 'starting': return { light: 'amber', text: 'GOING LIVE', colour: 'var(--legend)' };
+    case 'live': return live.problem === null
+      ? { light: 'hot', text: `LIVE ${live.listeners}`, colour: 'var(--hot)' }
+      : { light: 'amber', text: `LIVE ${live.listeners}`, colour: 'var(--amber)' };
+    case 'failed': return { light: 'red', text: 'NO LINK', colour: 'var(--red)' };
+    default: return null;
+  }
 }

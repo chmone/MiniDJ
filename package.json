@@ -8,8 +8,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build": "electron-vite build",
+    "build": "electron-vite build && vite build -c vite.listen.config.ts",
     "test:app": "playwright test",
+    "test:browser": "playwright test -c playwright.browser.config.ts",
     "icon": "node scripts/make-icon.mjs",
     "dist": "electron-builder --win nsis --x64 --publish never",
     "check": "npm run typecheck && npm test && npm run build && npm run test:app"
@@ -24,10 +25,12 @@
     "electron": "45.5.0",
     "electron-builder": "26.18.0",
     "electron-vite": "6.0.0",
+    "hls.js": "1.7.4",
     "playwright": "1.63.0",
     "typescript": "7.0.2",
     "vite": "8.4.0",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "wasm-media-encoders": "0.7.0"
   },
   "dependencies": {
     "react": "^19.3.1",
