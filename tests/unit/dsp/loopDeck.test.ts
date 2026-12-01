@@ -240,6 +240,65 @@ test("a brake from a loop that has left the tape slows the loop's own copy", () 
   for (let k = 1; k < 9; k++) expect(zc[k]).toBeLessThan(zc[k - 1]!);
   expect(maxDelta(out.l)).toBeLessThan(maxDelta(l) * 1.05); expect(d.state().mode).toBe('stopped');
 });
+/** [position, quarter beat] of each click of a quarter-beat click track in `out`. */
+const quartersIn = (out: { l: Float32Array }, from: number) => clicksIn(out, from).map(([pos, h]) => [pos, Math.round((h - 0.2) * 1000)]);
+test('a roll pressed during a loop that has left the tape repeats the part of the loop it was pressed in, from the loop\'s own copy', () => { // I-1
+  const d = deck(); const q = clickTrack({ frames: at(266), periodFrames: B / 4 }); // a click every quarter beat; height says which
+  feed(d, q.l, q.r, 0, at(20.1)); d.loopToggle(); // the loop [16, 20): quarters 64 to 79
+  feed(d, q.l, q.r, at(20.1), at(260.3)); // 120 s on, the tape no longer holds the loop's beats; at 260.3 the loop plays beat 16.3
+  d.rollDown(0.25); // the nearest quarter is 16.25: the roll repeats quarter 64
+  const held = feed(d, q.l, q.r, at(260.3), at(262)); d.rollUp(0.25);
+  expect(quartersIn(held, at(260.3))).toEqual([6252000, 6258000, 6264000, 6270000, 6276000, 6282000].map((pos) => [pos, 64]));
+  const after = feed(d, q.l, q.r, at(262), at(264));
+  expect(after.l.subarray(6294000 - at(262))).toEqual(q.l.subarray(6294000, at(264))); // live again from the end of the roll cycle
+  expect(d.state()).toMatchObject({ mode: 'live', rollBeats: null, behindMs: 0 });
+});
+test('a roll pressed during a loop that has left the tape sounds at full level, without a jump', () => { // I-1
+  const d = deck(); const l = sine(1000, 0.5, at(266)), r = l.slice();
+  feed(d, l, r, 0, at(20.1)); d.loopToggle(); feed(d, l, r, at(20.1), at(260));
+  d.rollDown(0.25); const held = feed(d, l, r, at(260), at(262)); d.rollUp(0.25);
+  expect(rmsDb(held.l)).toBeGreaterThan(-9.1); // a 0.5 sine is -9 dB: the loop's copy, not the silence of the tape that no longer holds it
+  expect(maxDelta(held.l)).toBeLessThan(maxDelta(l) * 1.3);
+});
+test('a loop pressed during such a roll repeats what the roll plays, outlives the roll key, and its end rejoins live even when continue is chosen', () => { // I-1
+  const d = deck('continue'); const q = clickTrack({ frames: at(274), periodFrames: B / 4 });
+  feed(d, q.l, q.r, 0, at(20.1)); d.loopToggle(); feed(d, q.l, q.r, at(20.1), at(260.3)); d.rollDown(0.25); // as above: quarter 64, again and again
+  feed(d, q.l, q.r, at(260.3), at(261)); d.loopToggle(); // at 261 the roll plays from quarter 64's start: four beats of it
+  feed(d, q.l, q.r, at(261), at(261.5)); d.rollUp(0.25);
+  const looped = feed(d, q.l, q.r, at(261.5), at(268));
+  expect(d.state()).toMatchObject({ mode: 'loop', loopBeats: 4, rollBeats: null, exiting: false });
+  const clicks = quartersIn(looped, at(261.5));
+  expect(clicks.map(([, k]) => k)).toEqual(Array(26).fill(64));
+  clicks.forEach(([pos], i) => expect(pos).toBe(at(261.5) + 6000 * i));
+  d.loopToggle(); const out = feed(d, q.l, q.r, at(268), at(272)); // the loop's cycles end at 265, 269, …
+  expect(out.l.subarray(at(269) - at(268))).toEqual(q.l.subarray(at(269), at(272)));
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+});
+test('a roll longer than the loop it is pressed in repeats what the loop plays, not the music around it on the tape', () => { // I-1
+  const d = deck(); for (let i = 0; i < 3; i++) d.halve(); // half-beat loops
+  const q = clickTrack({ frames: at(26), periodFrames: B / 4 });
+  feed(d, q.l, q.r, 0, at(20.1)); d.loopToggle(); // the half beat [19.5, 20): quarters 78 and 79
+  feed(d, q.l, q.r, at(20.1), at(21)); d.rollDown(1); // the beat that ends at the nearest beat (20), through the loop: its half beat twice
+  const held = feed(d, q.l, q.r, at(21), at(23));
+  expect(quartersIn(held, at(21))).toEqual([[504000, 78], [510000, 79], [516000, 78], [522000, 79], [528000, 78], [534000, 79], [540000, 78], [546000, 79]]);
+});
+test('rolls and loops cut one from another in quick succession, from a loop that has left the tape, wait for what they need and never fall silent or jump', () => { // I-1
+  const d = deck(); const l = sine(1000, 0.5, at(268)), r = l.slice();
+  feed(d, l, r, 0, at(20.1)); d.loopToggle(); feed(d, l, r, at(20.1), at(260));
+  const out = new Float32Array(at(264) - at(260)); let from = at(260);
+  const steps: [number, () => void][] = [
+    [at(260), () => d.rollDown(0.5)], // a roll from the loop's copy
+    [at(260) + 128, () => d.loopToggle()], // a loop of what the roll plays, asked for while the roll fades in
+    [at(260) + 640, () => d.rollDown(0.25)], // a roll of that loop: it waits until the loop has its own copy of its four beats
+    [at(262), () => d.rollUp(0.25)],
+  ];
+  for (const [to, act] of steps) { out.set(feed(d, l, r, from, to).l, from - at(260)); act(); from = to; }
+  expect(d.state()).toMatchObject({ mode: 'roll', rollBeats: 0.25, exiting: true });
+  out.set(feed(d, l, r, from, at(264)).l, from - at(260));
+  for (let w = 0; w + 1200 <= at(262) - at(260); w += 1200) expect(rmsDb(out.subarray(w, w + 1200)), `at ${w}`).toBeGreaterThan(-9.5);
+  expect(maxDelta(out)).toBeLessThan(maxDelta(l) * 1.3);
+  expect(d.state()).toMatchObject({ mode: 'live', rollBeats: null });
+});
 test('while braking or stopped, the loop, roll and catch-up keys do nothing, and the brake still comes back on the beat', () => { // R-l18
   const d = deck('continue'); const l = sine(1000, 0.5, at(26)), r = l.slice();
   feed(d, l, r, 0, at(20)); d.brakeToggle(); feed(d, l, r, at(20), at(20.5));
