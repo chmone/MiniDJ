@@ -236,6 +236,13 @@ test('with Win held a key does nothing under a held layer key either, and the la
     expect(t.handle(ev('kp:9', true, 30, MOD_SHIFT)), layer).toEqual([{ id, phase: 'down' }]);
   }
 });
+test("a key pressed with Win while a layer key is held spoils no tap: the hook leaves it to Windows and never reports it", () => {
+  for (const [layer, id] of [['enter', 'filter_toggle'], ['*', 'clutch']] as const) {
+    const t = new PressTracker({ ...DEFAULT_SETTINGS, musicKeys: { ...DEFAULT_SETTINGS.musicKeys, '*': 'clutch' } });
+    t.handle(ev(`kp:${layer}`, true, 0)); expect(t.handle(ev('kp:9', true, 10, MOD_WIN)), layer).toEqual([]); expect(t.handle(ev('kp:9', false, 20)), layer).toEqual([]);
+    expect(t.handle(ev(`kp:${layer}`, false, 100)), layer).toEqual([{ id, phase: 'down' }, { id, phase: 'up' }]);
+  }
+});
 test('two keys held together each act on their own, whichever comes up first', () => {
   const t = make();
   expect(t.handle(ev('kp:9', true, 0))).toEqual([{ id: 'high_up', phase: 'down' }]); expect(t.handle(ev('kp:3', true, 10))).toEqual([{ id: 'low_up', phase: 'down' }]);

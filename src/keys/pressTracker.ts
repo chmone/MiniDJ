@@ -42,20 +42,20 @@ export class PressTracker {
     if (this.held.has(ev.key)) return [];
     // Before any layer: a macro key never belongs to one, and leaves the taps of the layer keys held now alone.
     if (isMacroKey(ev.key)) return this.start(ev, this.macroAction(ev.key, ev.mods));
+    // So does a key the hook leaves to Windows (Win held): it is held silent, so that its release pairs.
+    if (!this.modsAllowed(ev.mods)) {
+      this.held.set(ev.key, { kind: 'silent' });
+      return [];
+    }
     const name = ev.key.slice(3) as KeypadKey;
 
     const layer = this.layerOf(ev);
     if (layer) {
       // Whatever it does, it spoils the taps of the layer keys held now.
       for (const h of this.held.values()) if (h.kind === 'layer') h.cancelled = true;
-      const assigned = this.modsAllowed(ev.mods) ? layer.table(this.rules)[name] : undefined;
-      return this.start(ev, assigned);
+      return this.start(ev, layer.table(this.rules)[name]);
     }
 
-    if (!this.modsAllowed(ev.mods)) {
-      this.held.set(ev.key, { kind: 'silent' });
-      return [];
-    }
     const assigned = this.rules.musicKeys[name];
     const own = KEY_LAYERS.find((l) => l.key === name);
     if (own && layerInUse(own, this.rules)) {
