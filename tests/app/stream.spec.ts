@@ -263,7 +263,7 @@ test('Cloudflare refusing new links for now (429) says so in plain words, with T
   }
 });
 
-test('a failed Go Live can be stopped: STOP clears NO LINK on the HUD at once and gives the input its place back', async () => {
+test('a failed Go Live can be stopped: STOP clears NO LINK on the HUD at once and gives the footer its hint back', async () => {
   const t = tunnelEnv('silent', { MINIDJ_TUNNEL_READY_MS: '2000' });
   const h = await launchApp({ fakeCapture: wav, env: t.env });
   try {
@@ -272,14 +272,15 @@ test('a failed Go Live can be stopped: STOP clears NO LINK on the HUD at once an
     const panel = await h.windowByPath('/live/');
     await expect.poll(async () => (await live(h)).status, { timeout: 6000 }).toBe('failed');
     await expect(hud.getByTestId('live-mark-text')).toHaveText('NO LINK', { timeout: 4000 });
-    await expect(hud.getByTestId('input-label')).toHaveCount(0);
+    // The large footer's hint gives way while a mark is lit (the input's name left the footer with the REC mark).
+    await expect(hud.getByTestId('footer-hint')).toHaveCount(0);
     await expect(panel.getByTestId('live-go')).toHaveText('STOP');
     await panel.getByTestId('live-go').click();
     // At once: the state is off as soon as the click arrives (the waits below are only margins).
     await expect.poll(async () => (await live(h)).status, { timeout: 2000 }).toBe('off');
     expect(await live(h)).toEqual(LIVE_OFF);
     await expect(hud.getByTestId('live-mark')).toHaveCount(0, { timeout: 3000 });
-    await expect(hud.getByTestId('input-label')).toHaveCount(1);
+    await expect(hud.getByTestId('footer-hint')).toBeVisible();
     await expect(panel.getByTestId('live-go')).toHaveText('GO LIVE');
     await expect.poll(() => fakePids(t.log).filter(running).length, { timeout: 5000 }).toBe(0);
   } finally {
