@@ -30,6 +30,14 @@ test('the tempo, the loop and the effects show on the HUD, and the longest line 
     const name = (await hud.getByTestId('source-label').boundingBox())!; const tempo = (await hud.getByTestId('tempo').boundingBox())!;
     expect(name.x + name.width).toBeLessThanOrEqual(20 + 190 + 1); expect(tempo.x).toBeGreaterThan(name.x + name.width);
     await hud.screenshot({ path: 'test-results/hud-large-fx.png' });
+    // While the audio does not flow, the line and the tempo are blank, as the compact line leaves them out: a silent or stopped engine's are no longer true.
+    await show(looping); await expect(parts).toHaveCount(3);
+    await h.main(`(() => { const s = __minidj.bus.appState; s.engine = { ...s.engine, audioFlowing: false }; ${HUD}.webContents.send("ui:state", s); })()`);
+    await expect(parts).toHaveCount(0); await expect(hud.getByTestId('tempo')).toHaveCount(0);
+    await show(looping); await expect(hud.getByTestId('tempo')).toHaveText('124 BPM');
+    await h.main(`(() => { const s = { ...__minidj.bus.appState, engineStopped: true }; ${HUD}.webContents.send("ui:state", s); })()`);
+    await expect(hud.getByTestId('status-text')).toHaveText('AUDIO STOPPED · RESTART MINIDJ');
+    await expect(parts).toHaveCount(0); await expect(hud.getByTestId('tempo')).toHaveCount(0);
     // Before the engine has said anything about them, the line is empty.
     await h.main(`(() => { const s = __minidj.bus.appState; s.engine = { ...s.engine, audioFlowing: true }; delete s.engine.tape; delete s.engine.fx; delete s.engine.tempo; ${HUD}.webContents.send("ui:state", s); })()`);
     await expect(parts).toHaveCount(0); await expect(hud.getByTestId('tempo')).toHaveCount(0);
