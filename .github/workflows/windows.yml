@@ -205,10 +205,10 @@ jobs:
   e2e:
     needs: installer
     runs-on: windows-latest
-    # Above the sum of its steps' own limits (198 minutes in the preinstalled leg, 197 in fresh, 169 in declined),
+    # Above the sum of its steps' own limits (208 minutes in the preinstalled leg, 207 in fresh, 179 in declined),
     # with room for the job's own setting up: a step that hangs ends by its own limit, and the results are still
     # uploaded and checked.
-    timeout-minutes: 210
+    timeout-minutes: 220
     strategy:
       fail-fast: false
       matrix:
@@ -296,13 +296,13 @@ jobs:
         if: matrix.cable != 'declined'
         timeout-minutes: 3
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckDefaults -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'defaults with the cable on'
-      # Above the sum of the tests' own time limits (about 45 minutes in the fresh leg, of which the two
-      # Go Live tests are 7 and the three fail-open tests of quit, kill and freeze 10), so that a hung test
-      # ends by its own limit and the results are still written.
+      # Above the sum of the tests' own time limits (about 56 minutes in the fresh leg, of which the two
+      # Go Live tests are 7, the three fail-open tests of quit, kill and freeze 10, and the recording step's
+      # five 10.5), so that a hung test ends by its own limit and the results are still written.
       - name: Test the installed app
         id: spec
         if: always() && steps.install.outcome != 'skipped'
-        timeout-minutes: 52
+        timeout-minutes: 62
         env:
           MINIDJ_E2E_RESULTS: windows-e2e-results.json
         run: npx playwright test --config playwright.e2e.config.ts
@@ -384,10 +384,12 @@ jobs:
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckUninstalled -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'uninstall checks'
       # A spec that skipped what it should have run would still be green: the results must list exactly
       # the tests expected to pass in this leg, and every other test skipped. The keypad and Go Live need
-      # no cable, so their tests run in every leg; the microphone switch is checked in one managed leg; the
-      # three fail-open tests (MiniDJ quit, killed and frozen) run in the managed legs; the upgrade and the
-      # uninstall with MiniDJ running run in their own steps, in the managed legs; the two update tests run
-      # in their own step, one in each leg (both skip in the main run).
+      # no cable, so their tests run in every leg, as do macro keys, the Corner HUD's warning and Start with
+      # Windows; a recording and the outputs need the routed tone, so they run in the managed legs; the
+      # microphone switch is checked in one managed leg; the three fail-open tests (MiniDJ quit, killed and
+      # frozen) run in the managed legs; the upgrade and the uninstall with MiniDJ running run in their own
+      # steps, in the managed legs; the two update tests run in their own step, one in each leg (both skip in
+      # the main run).
       - name: Check which tests ran
         if: always() && steps.install.outcome != 'skipped'
         timeout-minutes: 1
@@ -403,6 +405,13 @@ jobs:
           $frozen = 'MiniDJ frozen: a routed app is back on the speakers within five seconds, and so is one started while it is frozen; MiniDJ takes the music back when it thaws'
           $keypad = 'keypad keys work with another window in front, and only when armed'
           $keysTogether = 'keypad keys work with Shift held and two at once, with another window in front'
+          # The recording step's five: macro keys, the Corner HUD's warning and Start with Windows need no cable (every
+          # leg); a recording and the outputs need the routed tone (the managed legs).
+          $macro = 'macro keys: F13 and Ctrl+Home act with Notepad in front and do not reach it, and pass through with macro keys off'
+          $recording = 'a recording of the routed tone lands in Music\MiniDJ\Recordings at 48 kHz, 16-bit stereo, and the log names only the file'
+          $cornerRunning = 'a running Corner HUD is told once'
+          $loginItem = 'Start with Windows writes MiniDJ''s sign-in entry and removes it'
+          $outputs = 'the outputs never list the cable; a chosen output plays, and a missing one falls back to the Windows default'
           $quit = 'quitting normally also switches the cable off'
           $declined = 'the declined leg: the app leaves the cable alone'
           $mic = 'with the microphone blocked for desktop apps the app never switches the cable on'
@@ -417,9 +426,9 @@ jobs:
           $updateRestart = 'update from a local feed: Restart to update installs the next version and starts it again'
           $updateQuit = 'update from a local feed: a downloaded update installs when MiniDJ quits'
           switch ($env:MINIDJ_E2E_CABLE) {
-            'fresh' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $quitGone, $killGone, $frozen, $keypad, $keysTogether, $quit, $mic, $micMidRun, $tunnel, $wifi); $skipped = 5 }
-            'preinstalled' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $quitGone, $killGone, $frozen, $keypad, $keysTogether, $quit, $tunnel, $wifi); $skipped = 7 }
-            'declined' { $passed = @($first, $keypad, $keysTogether, $declined, $tunnel, $wifi); $skipped = 15 }
+            'fresh' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $quitGone, $killGone, $frozen, $keypad, $keysTogether, $macro, $recording, $cornerRunning, $loginItem, $outputs, $quit, $mic, $micMidRun, $tunnel, $wifi); $skipped = 5 }
+            'preinstalled' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $quitGone, $killGone, $frozen, $keypad, $keysTogether, $macro, $recording, $cornerRunning, $loginItem, $outputs, $quit, $tunnel, $wifi); $skipped = 7 }
+            'declined' { $passed = @($first, $keypad, $keysTogether, $macro, $cornerRunning, $loginItem, $declined, $tunnel, $wifi); $skipped = 17 }
           }
           $passed = $passed -join '|'
           $failed = 0

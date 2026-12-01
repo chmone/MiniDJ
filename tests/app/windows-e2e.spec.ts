@@ -32,8 +32,10 @@ import { latestVersion, serveFolder, type Feed } from '../support/feedServer';
 import { firstHeard, longestSilence, loudestBetween, type GapRecording } from '../support/gaps';
 import { guideCutOff } from '../support/guideFit';
 import { launchApp, type AppHandle } from '../support/launch';
+import { toneDb } from '../support/measure';
 import { removeDir } from '../support/removeDir';
 import { killedMiniDJ, type TaskkillResult } from '../support/taskkill';
+import { readWav } from '../support/wav';
 
 const exe = process.env.MINIDJ_E2E_EXE!;
 const leg = process.env.MINIDJ_E2E_CABLE as 'fresh' | 'preinstalled' | 'declined' | undefined;
@@ -346,6 +348,9 @@ const isKpDiv = (e: WitnessEvent) => e.scan === 0x35 && (e.flags & 1) === 1;
 const isKp8 = (e: WitnessEvent) => e.scan === 0x48 && (e.flags & 1) === 0;
 const isKp4 = (e: WitnessEvent) => e.scan === 0x4b && (e.flags & 1) === 0;
 const isKpEnter = (e: WitnessEvent) => e.scan === 0x1c && (e.flags & 1) === 1;
+/** F13, and the navigation Home key: the extended one, not keypad 7 with Num Lock off, which shares its virtual key. */
+const isF13 = (e: WitnessEvent) => e.vk === 0x7c;
+const isHome = (e: WitnessEvent) => e.vk === 0x24 && (e.flags & 1) === 1;
 const keysText = (events: WitnessEvent[]) => events.map((e) => `vk 0x${e.vk.toString(16)} scan 0x${e.scan.toString(16)}${e.flags & 0x80 ? ' up' : ' down'}${e.flags & 1 ? ' ext' : ''}`).join(', ') || 'nothing';
 
 /**
@@ -1059,6 +1064,114 @@ test('keypad keys work with Shift held and two at once, with another window in f
     witness.stop();
     await closeLeftOpen(h);
   }
+});
+
+// Macro keys, in every leg: they need no cable. As in the keypad tests, the witness stands in for notepad, which is
+// in front: F13 and Ctrl+Home, assigned with macro keys on, act with Num Lock on and never reach it; with macro keys
+// off, F13 reaches it and does nothing.
+test('macro keys: F13 and Ctrl+Home act with Notepad in front and do not reach it, and pass through with macro keys off', async () => { // Review Focus 3
+  test.setTimeout(120000);
+  const witness = startWitness(100); let h: AppHandle | null = null; let pad: ChildProcess | null = null;
+  try {
+    expect(await witness.ready(10000)).toBe(true);
+    h = await launchApp({ executablePath: exe }); const app = h;
+    const keypad = async () => { const k = (await app.main<AppState>('__minidj.bus.appState')).keypad; say(`keypad: ${JSON.stringify(k)}`); return k; };
+    const treble = async () => { const v = (await app.engineState())!.music.eqHighDb; say(`eqHighDb: ${v}`); return v; };
+    await expect.poll(async () => (await keypad()).available, { timeout: 15000 }).toBe(true); await expect.poll(async () => (await app.engineState()) !== null, { timeout: 15000 }).toBe(true);
+    await app.main('__minidj.bus.command({ cmd: "patchSettings", patch: { macroKeys: true, musicMacroKeys: { home: "high_up", f13: "high_down" } } })');
+    pad = spawn('notepad.exe'); pad.once('error', (e) => say(`notepad.exe could not run: ${e.message}`)); await sleep(2000);
+    await expect.poll(() => inFront().split(':')[0]!.toLowerCase(), { timeout: 15000 }).toBe('notepad');
+    // Macro keys act whatever Num Lock says: shown with it on.
+    const numLockWasOff = (await keypad()).numLockOff; if (numLockWasOff) sendKeys('numlock');
+    await expect.poll(async () => (await keypad()).numLockOff, { timeout: 10000 }).toBe(false);
+    let from = witness.events.length;
+    sendKeys('f13'); await expect.poll(() => treble()).toBeCloseTo(-1.92, 1); sendKeys('ctrl+home'); await expect.poll(() => treble()).toBeCloseTo(0, 1);
+    await sleep(2000); const taken = witness.events.slice(from); say(`the witness saw, with macro keys on: ${keysText(taken)}`);
+    expect(taken.filter((e) => isF13(e) || isHome(e))).toEqual([]);
+    await app.main('__minidj.bus.command({ cmd: "patchSettings", patch: { macroKeys: false } })'); await sleep(2500); // the new table reaches the hook
+    from = witness.events.length; sendKeys('f13'); await sleep(2000); const passed = witness.events.slice(from); say(`the witness saw, with macro keys off: ${keysText(passed)}`);
+    expect(passed.filter(isF13).length).toBeGreaterThan(0); expect(await treble()).toBeCloseTo(0, 1);
+    if (numLockWasOff) sendKeys('numlock'); pad.kill(); h = null; await app.close();
+  } finally { pad?.kill(); witness.stop(); await closeLeftOpen(h); }
+});
+
+// A real recording of the routed tone, in the managed legs, in the user's own Music\MiniDJ\Recordings (the job sets
+// no MINIDJ_MUSIC_DIR); the file is removed afterwards.
+test('a recording of the routed tone lands in Music\\MiniDJ\\Recordings at 48 kHz, 16-bit stereo, and the log names only the file', async () => {
+  test.skip(!managed, 'the declined leg: no app is sent through MiniDJ');
+  test.setTimeout(150000);
+  const tone = spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '120'], { windowsHide: true }); let h: AppHandle | null = null; let file = '';
+  try {
+    say(`test tone started: ${await toneStarted(tone)}`);
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: 'minidj-helper.exe', MINIDJ_INPUT_MATCH: 'CABLE Output' } }); const app = h;
+    await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok'); await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
+    const music = await app.app.evaluate(({ app: electronApp }) => electronApp.getPath('music'));
+    await app.main('__minidj.bus.command({ cmd: "startRecording" })');
+    await expect.poll(async () => (await app.main<AppState>('__minidj.bus.appState')).record?.seconds ?? 0, { timeout: 20000 }).toBeGreaterThanOrEqual(4);
+    await app.main('__minidj.bus.command({ cmd: "stopRecording" })');
+    const r = (await app.main<AppState>('__minidj.bus.appState')).record!; file = join(music, 'MiniDJ', 'Recordings', r.file!); say(`recorded ${r.file} (${r.seconds} s)`);
+    const logFile = join(app.userData, 'minidj.log'); h = null; await app.close({ keepData: true });
+    const f = readWav(file); expect([f.sampleRate, f.channels, f.bits]).toEqual([48000, 2, 16]); expect(f.dataSize).toBe(f.fileSize - 44);
+    const level = toneDb(f.l, 440, 48000, f.l.length - 48000); say(`the tone in the last second of the recording: ${level.toFixed(1)} dB`); expect(level).toBeGreaterThan(-45);
+    const log = readFileSync(logFile, 'utf8'); expect(log).toContain(`Recording started: ${r.file}`); expect(log).not.toMatch(/Recordings[\\/]/);
+    await app.removeData();
+  } finally { await closeLeftOpen(h); tone.kill(); if (file) rmSync(file, { force: true }); }
+});
+
+// The Corner HUD running beside MiniDJ, in every leg: PowerShell holds its single-instance mutex, as proof P22 does,
+// and MiniDJ, looking 2 s and 4 s after it starts, says so once (the message box is recorded, not shown).
+test('a running Corner HUD is told once', async () => {
+  test.setTimeout(90000);
+  const holder = spawn('pwsh', ['-NoProfile', '-NonInteractive', '-Command', "$m = [System.Threading.Mutex]::new($true, 'Local\\VoicemeeterCornerHUD_OneInstance'); 'held'; Start-Sleep -Seconds 60"], { windowsHide: true });
+  let h: AppHandle | null = null;
+  try {
+    await new Promise<void>((resolve, reject) => { const t = setTimeout(() => reject(new Error('PowerShell did not take the mutex within 15 s')), 15000); holder.stdout?.on('data', (c: Buffer) => { if (c.toString().includes('held')) { clearTimeout(t); resolve(); } }); });
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_CORNER_HUD_CHECKS_MS: '2000,4000', MINIDJ_TEST_DIALOGS: 'record' } }); const app = h;
+    const messages = async () => (await app.main<{ message: string }[]>('__minidj.messages ?? []')).map((m) => m.message);
+    await expect.poll(messages, { timeout: 20000 }).toEqual(['The Corner HUD is running.']);
+    await sleep(4000); expect(await messages()).toHaveLength(1); expect(await app.main<boolean>('__minidj.settings.get().cornerHudWarned')).toBe(true);
+    const logFile = join(app.userData, 'minidj.log'); h = null; await app.close({ keepData: true });
+    expect(readFileSync(logFile, 'utf8').split('The Corner HUD is running').length - 1).toBe(1); await app.removeData();
+  } finally { holder.kill(); await closeLeftOpen(h); }
+});
+
+// Start with Windows in the installed app, in every leg: the login item named MiniDJ is written and removed. (The
+// upgrade and the uninstall write an entry of their own before Setup or the uninstaller runs: e2e-machine.ps1.)
+test("Start with Windows writes MiniDJ's sign-in entry and removes it", async () => {
+  let h: AppHandle | null = null;
+  try {
+    expect(regValue(RUN_KEY, 'MiniDJ')).toBeNull();
+    h = await launchApp({ executablePath: exe }); const app = h;
+    await app.main('__minidj.bus.command({ cmd: "patchSettings", patch: { startWithWindows: true } })');
+    await expect.poll(() => regValue(RUN_KEY, 'MiniDJ')?.toLowerCase() ?? '', { timeout: 10000 }).toContain(exe.toLowerCase());
+    await app.main('__minidj.bus.command({ cmd: "patchSettings", patch: { startWithWindows: false } })');
+    await expect.poll(() => regValue(RUN_KEY, 'MiniDJ'), { timeout: 10000 }).toBeNull();
+    h = null; await app.close();
+  } finally { await closeLeftOpen(h); if (regValue(RUN_KEY, 'MiniDJ') !== null) regDelete(RUN_KEY, 'MiniDJ'); }
+});
+
+// The outputs, in the managed legs: the cable is never offered; Scream, chosen by its name, plays; a name that is not
+// there leaves the Windows default (Scream) playing, and the name is not logged.
+test('the outputs never list the cable; a chosen output plays, and a missing one falls back to the Windows default', async () => { // Review Focus 5
+  test.skip(!managed, 'the declined leg: no app is sent through MiniDJ');
+  test.setTimeout(150000);
+  const tone = spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '120'], { windowsHide: true }); let h: AppHandle | null = null;
+  try {
+    say(`test tone started: ${await toneStarted(tone)}`);
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: 'minidj-helper.exe', MINIDJ_INPUT_MATCH: 'CABLE Output' } }); const app = h;
+    await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
+    const devices = () => app.main<{ inputs: string[]; outputs: string[]; outputMissing: boolean } | null>('__minidj.bus.devices');
+    await expect.poll(async () => (await devices())?.outputs.length ?? 0, { timeout: 15000 }).toBeGreaterThan(0);
+    const d = (await devices())!; say(`outputs offered: ${d.outputs.join(' | ')}`);
+    expect(d.outputs.filter((n) => n.includes(CABLE) || n.startsWith('CABLE In'))).toEqual([]);
+    const scream = d.outputs.find((n) => n.includes('Scream')); expect(scream, 'Scream is offered').toBeTruthy();
+    await app.main(`__minidj.bus.command({ cmd: "patchSettings", patch: { outputDevice: ${JSON.stringify(scream)} } })`);
+    await expect.poll(async () => (await devices())?.outputMissing, { timeout: 10000 }).toBe(false); await expect.poll(() => onScreamLevel(), { timeout: 15000 }).toBeGreaterThan(-30);
+    await app.main('__minidj.bus.command({ cmd: "patchSettings", patch: { outputDevice: "No Such Speakers" } })');
+    await expect.poll(async () => (await devices())?.outputMissing, { timeout: 10000 }).toBe(true); await expect.poll(() => onScreamLevel(), { timeout: 15000 }).toBeGreaterThan(-30); // Scream is the default
+    expect(readFileSync(join(app.userData, 'minidj.log'), 'utf8')).not.toContain('No Such Speakers'); // device names are never logged
+    h = null; await app.close();
+  } finally { await closeLeftOpen(h); tone.kill(); }
 });
 
 test('quitting normally also switches the cable off', async () => {
