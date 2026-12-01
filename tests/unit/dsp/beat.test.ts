@@ -20,10 +20,10 @@ const runGridsTimed = (x: Float32Array) => { const out: [number, BeatGrid | null
 const concat = (a: Float32Array, b: Float32Array) => { const x = new Float32Array(a.length + b.length); x.set(a); x.set(b, a.length); return x; };
 const seededNoise = (frames: number, amplitude: number) => { let s = 1; const x = new Float32Array(frames); for (let i = 0; i < frames; i++) { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; x[i] = amplitude * (s / 2 ** 31 - 1); } return x; };
 for (const [style, bpm] of [['four', 128], ['house', 120], ['swing', 90], ['syncopated', 100], ['breaks', 140], ['house', 124]] as const) {
-  test(`${style} at ${bpm} BPM: the tempo within 1 BPM and every beat within 20 ms of the grid, confidently, after 8 s`, () => {
+  test(`${style} at ${bpm} BPM: the tempo within 0.03 BPM and every beat within 4 ms of the grid, confidently, after 8 s`, () => {
     const p = drumPattern({ bpm, seconds: 12, style, startSeconds: 0.137 }); const g = run(p)!;
-    expect(g.confident).toBe(true); expect(Math.abs(bpmOf(g, 48000) - bpm)).toBeLessThan(1);
-    for (const t of p.beats.filter((b) => b > 8)) { const f = t * 48000; expect(Math.abs(f - nearestPoint(g, f, g.periodFrames))).toBeLessThan(0.02 * 48000); }
+    expect(g.confident).toBe(true); expect(Math.abs(bpmOf(g, 48000) - bpm)).toBeLessThan(0.03);
+    for (const t of p.beats.filter((b) => b > 8)) { const f = t * 48000; expect(Math.abs(f - nearestPoint(g, f, g.periodFrames))).toBeLessThan(0.004 * 48000); }
   });
 }
 test('twelve seconds of silence, and of seeded white noise, give no confident tempo', () => {
