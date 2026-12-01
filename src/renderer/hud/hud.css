@@ -231,10 +231,6 @@ body {
   cursor: pointer;
 }
 
-.guide-legend + .guide-close {
-  margin-left: 0;
-}
-
 .guide-close:hover {
   background: var(--panel);
   color: var(--ivory);
@@ -285,11 +281,24 @@ body {
   color: var(--legend);
 }
 
-.guide-legend {
-  margin-left: auto;
-  margin-right: 8px;
+/* The third line: the key under a held Enter. */
+.key-enter {
+  display: block;
+  clear: both;
+  margin-top: 1px;
+  font-size: 9px;
+  line-height: 11px;
+  color: var(--hot);
+}
+
+/* Under the keypad: which line belongs to which layer key. */
+.guide-foot {
+  flex: none;
+  margin-top: 2px;
   font-size: 10px;
+  line-height: 14px;
   color: var(--legend);
+  text-align: center;
 }
 
 .key.unassigned {
@@ -299,7 +308,8 @@ body {
 
 .key.unassigned .key-name,
 .key.unassigned .key-label,
-.key.unassigned .key-layer {
+.key.unassigned .key-layer,
+.key.unassigned .key-enter {
   color: var(--dim);
 }
 

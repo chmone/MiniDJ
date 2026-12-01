@@ -9,7 +9,7 @@ import type { QuitState } from '../quitState';
 import { uiWindowOptions, type UiLink } from './uiLink';
 
 /** The guide's size; its page is laid out for exactly this. */
-export const GUIDE_SIZE = { width: 366, height: 318 } as const;
+export const GUIDE_SIZE = { width: 366, height: 384 } as const;
 
 /** What the `*` key's cell says when `*` has no action of its own but holds a layer (its line is drawn in grey). */
 export const STAR_KEY_LABEL = 'Hold for the grey line';

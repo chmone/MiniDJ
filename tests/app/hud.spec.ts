@@ -32,21 +32,26 @@ test('the keybind guide opens with the HUD and shows the key table from the sett
     await guide.screenshot({ path: 'test-results/guide.png' });
   } finally { await h.close(); }
 });
-test('the guide shows the * layer on a second line of each key, with a legend, and nothing in it is cut off', async () => {
+test('the guide shows the * layer and the Enter layer on lines of their own, with a legend in its foot, and nothing in it is cut off', async () => {
   const h = await launchApp(); const guide = await h.windowByPath('/guide/');
   try {
     await expect(guide.getByTestId('guide-star-9')).toHaveText('Highs +6 dB');
-    await expect(guide.getByTestId('guide-star-7')).toHaveText('EQ kill toggle');
     await expect(guide.getByTestId('guide-star-enter')).toHaveText('Filter to centre');
-    await expect(guide.getByTestId('guide-star-+')).toHaveText('Bass drop / boost');
     await expect(guide.getByTestId('guide-star-/')).toHaveText('');
     await expect(guide.getByTestId('guide-star-*')).toHaveCount(0);
-    await expect(guide.getByTestId('guide-legend')).toHaveText('Second line: hold *');
-    expect(await h.main<number[]>(`${GUIDE}.getSize()`)).toEqual([366, 318]);
-    // Every cell, and everything in it, shows whole: nothing overflows its box.
-    const cutOff = await guideCutOff(guide);
-    expect(cutOff).toEqual([]);
-    await guide.screenshot({ path: 'test-results/guide-star-layer.png' });
+    for (const [k, text] of [['4', 'Loop on / off'], ['5', 'Loop ÷ 2'], ['6', 'Loop × 2'], ['1', 'Roll 1 beat'], ['2', 'Roll ½ beat'], ['3', 'Roll ¼ beat'], ['7', 'LP sweep'], ['9', 'HP sweep'],
+      ['8', 'Echo'], ['0', 'Reverb'], ['.', 'Brake / back'], ['+', 'Bass kill'], ['-', 'Catch up'], ['/', 'Next effect'], ['*', 'Hold effect']] as const) {
+      await expect(guide.getByTestId(`guide-enter-${k}`), k).toHaveText(text);
+    }
+    await expect(guide.getByTestId('guide-enter-enter')).toHaveCount(0);
+    await expect(guide.getByTestId('guide-legend')).toHaveText('Grey line: hold * · Vermilion line: hold Enter');
+    expect(await guide.getByTestId('guide-enter-9').evaluate((el) => getComputedStyle(el).color)).toBe('rgb(255, 90, 31)');
+    expect(await h.main<number[]>(`${GUIDE}.getSize()`)).toEqual([366, 384]);
+    // Every cell, and everything in it, shows whole; the foot sits under the keypad, inside the window.
+    expect(await guideCutOff(guide)).toEqual([]);
+    const foot = (await guide.getByTestId('guide-legend').boundingBox())!; const pad = (await guide.locator('.pad').boundingBox())!;
+    expect(foot.y).toBeGreaterThanOrEqual(pad.y + pad.height); expect(foot.y + foot.height).toBeLessThanOrEqual(384);
+    await guide.screenshot({ path: 'test-results/guide-layers.png' });
   } finally { await h.close(); }
 });
 
