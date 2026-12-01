@@ -18,6 +18,16 @@ export const SESSION_SEGMENT_LIMIT = 2;
 export const TOTAL_SEGMENT_LIMIT = 150;
 /** /join says wait until the stream holds this many segments. */
 export const JOIN_MIN_SEGMENTS = 3;
+/**
+ * Connections each socket keeps at most; one more is closed at once. Far above a full room (100 listeners, each with
+ * a connection or two), it bounds what anyone holding a link can tie up. The limits above count only the answers
+ * MiniDJ is still writing: a segment is handed to the system at once, so they bind only while a listener lags.
+ */
+export const MAX_CONNECTIONS = 256;
+/** A request's headers must come within HEADERS_MS and the whole request within REQUEST_MS (looked at every CHECK_MS). */
+const HEADERS_MS = 10000;
+const REQUEST_MS = 15000;
+const CHECK_MS = 5000;
 /** The page's own origin only, plus blob: for media and hls.js' worker; no WebAssembly, nothing from elsewhere. */
 export const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -45,6 +55,8 @@ export interface StreamServerOptions {
   sweepMs?: number;
   sessionLimit?: number;
   totalLimit?: number;
+  /** Connections each socket keeps at most (MAX_CONNECTIONS). */
+  maxConnections?: number;
 }
 
 const BASE_HEADERS: OutgoingHttpHeaders = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex', 'Cache-Control': 'no-store' };
@@ -82,6 +94,7 @@ export class StreamServer extends EventEmitter {
   private readonly now: () => number;
   private readonly sessionLimit: number;
   private readonly totalLimit: number;
+  private readonly maxConnections: number;
   private readonly page: Buffer | null;
   private readonly assets = new Map<string, { body: Buffer; type: string }>();
   private info = { dj: 'MiniDJ', cap: 25 };
@@ -106,6 +119,7 @@ export class StreamServer extends EventEmitter {
     this.now = o.now ?? (() => performance.now());
     this.sessionLimit = o.sessionLimit ?? SESSION_SEGMENT_LIMIT;
     this.totalLimit = o.totalLimit ?? TOTAL_SEGMENT_LIMIT;
+    this.maxConnections = o.maxConnections ?? MAX_CONNECTIONS;
     let page: Buffer | null = null;
     try {
       let html = readFileSync(join(o.pageDir, 'index.html'), 'utf8');
@@ -214,7 +228,8 @@ export class StreamServer extends EventEmitter {
   }
 
   private makeServer(): Server {
-    const server = createServer((req, res) => this.handle(req, res));
+    const server = createServer({ headersTimeout: HEADERS_MS, requestTimeout: REQUEST_MS, connectionsCheckingInterval: CHECK_MS }, (req, res) => this.handle(req, res));
+    server.maxConnections = this.maxConnections;
     server.on('clientError', (_e, socket) => socket.destroy());
     return server;
   }
