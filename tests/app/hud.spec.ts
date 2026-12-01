@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { guideCutOff } from '../support/guideFit';
-import { launchApp } from '../support/launch';
+import { launchApp, type AppHandle } from '../support/launch';
 import { mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; import { testSignal } from '../support/wav';
 const wav = join(mkdtempSync(join(tmpdir(), 'minidj-')), 'signal.wav'); testSignal(wav);
 test('the HUD shows live values and stays out of the way', async () => {
@@ -251,5 +251,140 @@ test('the HUD and the guide have a look of their own: graphite, ivory, vermilion
     await show({ eqHighDb: 3.84, eqMidDb: -12, eqLowDb: 0, filterPos: -3, filterOn: true });
     await expect.poll(async () => (await ladder('eq-high-ladder')).on).toEqual([1, 2, 3, 4]);
     await hud.screenshot({ path: 'test-results/hud-look-compact.png' });
+  } finally { await h.close(); }
+});
+
+/**
+ * Until the app has a recorder of its own on the bus (the wiring task makes it), the test plays its part: each
+ * toggleRecording turns recording on or off, and while on, the time counts whole seconds as the recorder's does.
+ * Once the app has one (its bus carries a recording state from the start), this does nothing.
+ */
+const standInRecorder = (h: AppHandle) => h.main(`(() => {
+  const m = globalThis.__minidj; if (m.recorder || m.bus.appState.record) return;
+  let on = false, seconds = 0, timer;
+  const say = () => m.bus.setRecord({ on, seconds, file: on ? 'MiniDJ 2026-12-01 21-05-09.wav' : null, reason: null });
+  m.bus.on('command', (c) => {
+    if (c.cmd !== 'toggleRecording') return;
+    on = !on; seconds = 0; clearInterval(timer);
+    if (on) timer = setInterval(() => { seconds++; say(); }, 1000);
+    say();
+  });
+  say();
+})()`);
+
+test('the REC mark: grey at rest, vermilion with the time while recording, a click toggles it, and the input name is gone', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'minidj-music-')); const h = await launchApp({ fakeCapture: wav, env: { MINIDJ_MUSIC_DIR: dir } }); const hud = await h.windowByPath('/hud/');
+  try {
+    await standInRecorder(h);
+    const mark = hud.getByTestId('rec-mark'); const colour = () => mark.evaluate((el) => getComputedStyle(el).color);
+    await expect(hud.getByTestId('status-text')).toHaveText('PLAYING', { timeout: 10000 });
+    await expect(mark).toHaveText('○ REC'); expect(await colour()).toBe('rgb(163, 154, 139)'); await expect(hud.getByTestId('footer-marks')).not.toContainText('Fake');
+    await mark.click(); await expect(mark).toHaveText(/^● REC 0:0\d$/, { timeout: 10000 }); expect(await colour()).toBe('rgb(255, 90, 31)');
+    await expect(hud.getByTestId('footer-hint')).toHaveCount(0); await hud.screenshot({ path: 'test-results/hud-rec.png' });
+    await h.main('__minidj.bus.command({ cmd: "toggleHudView" })'); await expect(hud.getByTestId('status-text')).toHaveText(/^PLAYING · REC 0:\d\d$/, { timeout: 10000 });
+    await hud.screenshot({ path: 'test-results/hud-rec-compact.png' }); await h.main('__minidj.bus.command({ cmd: "toggleHudView" })');
+    await hud.getByTestId('rec-mark').click(); await expect(hud.getByTestId('rec-mark')).toHaveText('○ REC', { timeout: 10000 }); await expect(hud.getByTestId('footer-hint')).toBeVisible();
+  } finally { await h.close(); }
+});
+
+test('pressing on the REC mark sends toggleRecording and does not drag the HUD', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'minidj-music-')); const h = await launchApp({ env: { MINIDJ_MUSIC_DIR: dir } }); const hud = await h.windowByPath('/hud/');
+  try {
+    await expect(hud.getByTestId('rec-mark')).toHaveText('○ REC');
+    await h.main('(() => { globalThis.__cmds = []; __minidj.bus.on("command", (c) => globalThis.__cmds.push(c)); })()');
+    const before = await h.main<number[]>(`${HUD}.getPosition()`);
+    const b = (await hud.getByTestId('rec-mark').boundingBox())!;
+    await hud.mouse.move(b.x + 4, b.y + b.height / 2); await hud.mouse.down(); await hud.mouse.move(b.x + 30, b.y + b.height / 2, { steps: 4 }); await hud.mouse.up();
+    await expect.poll(() => h.main<unknown[]>('globalThis.__cmds')).toContainEqual({ cmd: 'toggleRecording' });
+    expect(await h.main<number[]>(`${HUD}.getPosition()`)).toEqual(before);
+  } finally { await h.close(); }
+});
+
+test('every mark fits the large footer, and the hint gives way while one is lit', async () => {
+  const h = await launchApp(); const hud = await h.windowByPath('/hud/');
+  try {
+    await expect.poll(async () => (await h.engineState()) !== null, { timeout: 15000 }).toBe(true);
+    await h.main(`${ENGINE}.webContents.ipc.removeAllListeners("engine:state")`);
+    await expect.poll(() => h.main<boolean>('__minidj.bus.engineState?.audioFlowing ?? false'), { timeout: 10000 }).toBe(false);
+    const show = (part: object) => h.main(`(() => { const s = { ...__minidj.bus.appState, ...${JSON.stringify(part)} }; ${HUD}.webContents.send("ui:state", s); })()`);
+    const box = async (id: string) => (await hud.getByTestId(id).boundingBox())!;
+    await show({ record: { on: false, seconds: 0, file: null, reason: null } }); await expect(hud.getByTestId('footer-hint')).toBeVisible();
+    expect((await box('footer-marks')).x + (await box('footer-marks')).width).toBeLessThan((await box('footer-hint')).x);
+    await show({ record: { on: true, seconds: 3725, file: 'x.wav', reason: null }, live: { status: 'live', url: null, lanUrl: null, listeners: 100, problem: null } });
+    await expect(hud.getByTestId('footer-hint')).toHaveCount(0); await expect(hud.getByTestId('rec-mark')).toHaveText('● REC 1:02:05');
+    const m = await box('footer-marks'); expect(m.x + m.width).toBeLessThanOrEqual(345);
+    const over = await hud.getByTestId('footer-marks').evaluate((el) => el.scrollWidth > el.clientWidth + 1); expect(over).toBe(false);
+  } finally { await h.close(); }
+});
+
+test('recording and live: both marks side by side in the large footer, and in the compact view every status word whole and REC before the effects', async () => {
+  const h = await launchApp(); const hud = await h.windowByPath('/hud/');
+  try {
+    await expect.poll(async () => (await h.engineState()) !== null, { timeout: 15000 }).toBe(true);
+    // Only the states sent here reach the page: stop the engine's, and wait out the bus's stale notice.
+    await h.main(`${ENGINE}.webContents.ipc.removeAllListeners("engine:state")`);
+    await expect.poll(() => h.main<boolean>('__minidj.bus.engineState?.audioFlowing ?? false'), { timeout: 10000 }).toBe(false);
+    const REC = { on: true, seconds: 3725, file: 'MiniDJ 2026-12-01 21-05-09.wav', reason: null };
+    const OFF = { status: 'off', url: null, lanUrl: null, listeners: 0, problem: null };
+    const LIVES = [
+      { status: 'starting', url: null, lanUrl: null, listeners: 0, problem: null },
+      { status: 'live', url: null, lanUrl: null, listeners: 100, problem: null },
+      { status: 'failed', url: null, lanUrl: null, listeners: 0, problem: 'tunnel-timeout' },
+    ];
+    // The app state with the music flowing, recording for 1:02:05, Go Live as given, then `patch`.
+    const show = (live: object, patch = '') => h.main(`(() => { const s = __minidj.bus.appState; s.engine = { ...s.engine, audioFlowing: true, input: { ...s.engine.input, status: "ok" }, music: { ...s.engine.music, muted: false, clutched: false } }; s.routing = { ...s.routing, problem: null }; s.record = ${JSON.stringify(REC)}; s.live = ${JSON.stringify(live)}; ${patch}; ${HUD}.webContents.send("ui:state", s); })()`);
+    const box = async (id: string) => (await hud.getByTestId(id).boundingBox())!;
+    // Large view: the hint has gone, the LIVE mark comes first and REC after it, apart and level, both inside the footer.
+    for (const live of LIVES) {
+      await show(live);
+      await expect(hud.getByTestId('live-mark')).toHaveCount(1); await expect(hud.getByTestId('rec-mark')).toHaveText('● REC 1:02:05');
+      await expect(hud.getByTestId('footer-hint')).toHaveCount(0);
+      const row = await box('footer-marks'); const lm = await box('live-mark'); const rm = await box('rec-mark');
+      expect(lm.x, live.status).toBeGreaterThanOrEqual(row.x); expect(rm.x, live.status).toBeGreaterThanOrEqual(lm.x + lm.width + 8); expect(rm.x + rm.width, live.status).toBeLessThanOrEqual(row.x + row.width + 0.5);
+      expect(row.x + row.width, live.status).toBeLessThanOrEqual(345);
+      expect(Math.abs((lm.y + lm.height / 2) - (rm.y + rm.height / 2)), live.status).toBeLessThan(1.5);
+      if (live.status === 'live') await hud.screenshot({ path: 'test-results/hud-rec-live-large.png' });
+    }
+    await h.main('__minidj.bus.command({ cmd: "toggleHudView" })'); await expect.poll(() => h.main<number[]>(`${HUD}.getSize()`)).toEqual([240, 154]);
+    // Whether the compact line's first `n` characters show whole: they end before its right edge, less the
+    // ellipsis that takes the end of a line that is cut.
+    const shows = (n: number) => hud.getByTestId('status-text').evaluate((el, n) => {
+      const range = document.createRange(); range.setStart(el.firstChild!, 0); range.setEnd(el.firstChild!, n);
+      const css = getComputedStyle(el); const ctx = document.createElement('canvas').getContext('2d')!; ctx.font = `${css.fontWeight} ${css.fontSize} ${css.fontFamily}`;
+      const cut = el.scrollWidth > el.clientWidth ? ctx.measureText('…').width : 0;
+      return range.getBoundingClientRect().right <= el.getBoundingClientRect().right - cut + 0.5;
+    }, n);
+    const statuses: [string, string][] = [
+      ['PLAYING', ''], ['STARTING', 's.engine = null'], ['MUTED', 's.engine.music.muted = true'], ['CLUTCH', 's.engine.music.clutched = true'],
+      ['NO SOUND', 's.engine.input.status = "silent"'], ['NO INPUT', 's.engine.input.status = "missing"'],
+      ...([['not-following', 'CHECK OUTPUT'], ['no-cable', 'NO CABLE'], ['no-speakers', 'NO SPEAKERS'], ['mic-blocked', 'MIC BLOCKED'], ['no-guard', 'NO GUARD'], ['not-set-up', 'NOT SET UP'], ['helper-blocked', 'HELPER LOST']] as const)
+        .map(([problem, text]): [string, string] => [text, `s.routing.problem = ${JSON.stringify(problem)}`]),
+    ];
+    for (const [text, patch] of statuses) {
+      for (const live of LIVES) {
+        await show(live, patch);
+        await expect(hud.getByTestId('status-text')).toHaveText(`${text} · REC 1:02:05`);
+        const status = await box('status-text'); const mark = await box('live-mark');
+        expect(status.x + status.width, `${text} beside ${live.status}`).toBeLessThanOrEqual(mark.x - 4);
+        expect(await shows(text.length), `${text} whole beside ${live.status}`).toBe(true);
+      }
+    }
+    // The loops step's parts come after REC, so a long line loses them first: while playing, REC shows whole beside every mark.
+    const everything = 's.engine.tape = { loopBeats: 4, mode: "roll", rollBeats: 0.25, exiting: false, behindMs: 60000 }; s.engine.fx = { echo: true, reverb: true, sweepLp: true, sweepHp: true, bassKill: true, extra: "crush", extraOn: true }';
+    for (const live of LIVES) {
+      await show(live, everything);
+      await expect(hud.getByTestId('status-text')).toContainText('PLAYING · REC 1:02:05 · ROLL 1/4  CRUSH');
+      const status = await box('status-text'); const mark = await box('live-mark');
+      expect(status.x + status.width, `the effects line beside ${live.status}`).toBeLessThanOrEqual(mark.x - 4); expect(status.x).toBeGreaterThanOrEqual(11);
+      expect(await shows('PLAYING · REC'.length), `REC whole beside ${live.status}`).toBe(true);
+      if (live.status === 'live') await hud.screenshot({ path: 'test-results/hud-rec-live-compact.png' });
+    }
+    await show(OFF, everything);
+    await expect(hud.getByTestId('live-mark')).toHaveCount(0);
+    const whole = await box('status-text'); expect(whole.x + whole.width).toBeLessThanOrEqual(240 - 11); expect(await shows('PLAYING · REC 1:02:05'.length)).toBe(true);
+    // An engine that stopped needs the whole line: no REC and no LIVE mark there.
+    await show(LIVES[1]!, 's.engineStopped = true');
+    await expect(hud.getByTestId('status-text')).toHaveText('AUDIO STOPPED · RESTART MINIDJ'); await expect(hud.getByTestId('live-mark')).toHaveCount(0);
+    const stopped = await box('status-text'); expect(stopped.x).toBeGreaterThanOrEqual(11); expect(stopped.x + stopped.width).toBeLessThanOrEqual(240 - 11);
   } finally { await h.close(); }
 });

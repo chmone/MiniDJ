@@ -43,13 +43,13 @@ test("the LIVE mark shows each live state in both views, in the look's colours",
         expect(await colourOf(hud, 'live-mark-text', 'color')).toBe(textColour);
         expect(await colourOf(hud, 'live-mark-light', 'background-color')).toBe(lightColour);
         expect(await colourOf(hud, 'live-mark-light', 'box-shadow') !== 'none').toBe(live === LIVE3);
-        if (view === 'large') await expect(hud.getByTestId('input-label')).toHaveCount(0);
+        if (view === 'large') await expect(hud.getByTestId('footer-hint')).toHaveCount(0);
         else { const b = await box(hud, 'live-mark'); expect(b.x + b.width).toBeLessThanOrEqual(228.5); }
         await hud.screenshot({ path: `test-results/hud-live-${live.status}${live.problem ? `-${live.problem}` : ''}-${view}.png` });
       }
       await show(h, OFF);
       await expect(hud.getByTestId('live-mark')).toHaveCount(0);
-      if (view === 'large') await expect(hud.getByTestId('input-label')).toHaveCount(1);
+      if (view === 'large') await expect(hud.getByTestId('footer-hint')).toBeVisible();
     }
   } finally { await h.close(); }
 });
@@ -78,8 +78,10 @@ test('every status text fits beside every mark in the compact view, and the mark
     for (const live of marks) {
       await show(h, live);
       await expect(hud.getByTestId('live-mark')).toHaveCount(1);
-      const mark = await box(hud, 'live-mark'); const hint = await box(hud, 'footer-hint');
-      expect(mark.x + mark.width, `${live.status} beside the footer`).toBeLessThanOrEqual(hint.x - 4);
+      // The hint gives way while the mark is lit; the mark, and REC after it, stay inside the footer.
+      await expect(hud.getByTestId('footer-hint')).toHaveCount(0);
+      const row = await box(hud, 'footer-marks');
+      expect(row.x + row.width, `${live.status} in the footer`).toBeLessThanOrEqual(345);
     }
     await h.main('__minidj.bus.command({ cmd: "toggleHudView" })'); await expect.poll(() => h.main<number[]>(`${HUD}.getSize()`)).toEqual([240, 154]);
     const statuses: [string, string][] = [

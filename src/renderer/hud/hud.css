@@ -119,6 +119,36 @@ body {
   color: var(--ivory);
 }
 
+/* The large view's footer marks: a row (Go Live's mark while it is not off, then REC), placed by its vertical centre. */
+.hud .marks {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  transform: translateY(-50%);
+}
+
+/* The LIVE mark keeps its own look; in the row, the row places it. */
+.hud .marks > .live-mark {
+  position: static;
+  transform: none;
+}
+
+/* A mark that is a button, printed like a legend: REC, grey at rest and vermilion while recording. */
+.hud .mark {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--legend);
+  font: 600 11px/1 var(--font);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+
+.hud .mark.rec.on {
+  color: var(--hot);
+}
+
 /*
  * LED ladders: a row of segments around a centre one, lit outward from it. Whole-pixel segments
  * keep every one the same width; the row sits centred in the old bar's place.
