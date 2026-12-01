@@ -114,3 +114,9 @@ test('Keys: the macro keys, dimmed while they are off, each with its dropdown', 
   html = markup(MacroKeys, { settings: sanitizeSettings({ macroKeys: true, musicMacroKeys: { f13: 'clutch' } }), patch: () => {} });
   expect(tag(html, 'macros')).not.toMatch(/\bdim\b/); expect(selected(html, 'macro-f13')).toBe('clutch'); expect(text(html, 'macro-f13-dups')).toBe('Also on +');
 });
+test('Keys: the letter preset, and each cap with its letter while it is on', () => {
+  expect(tag(render('keys'), 'letter-switch')).toContain('aria-checked="false"'); expect(tag(render('keys'), 'capletter-9')).toBe('');
+  const html = render('keys', { settings: sanitizeSettings({ letterKeys: true }) });
+  expect(tag(html, 'letter-switch')).toContain('aria-checked="true"'); expect(text(html, 'capletter-9')).toBe('Q'); expect(text(html, 'capletter-enter')).toBe('T');
+  expect(html).toContain('Ctrl+Alt+F12 switches the letter keys on and off.');
+});

@@ -18,7 +18,7 @@ import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, vi } from 'vitest';
-import { MOD_CTRL, type KeyId } from '../../../src/keys/keyIds';
+import { MOD_CTRL, MOD_LETTER, type KeyId } from '../../../src/keys/keyIds';
 import { Bus } from '../../../src/main/bus';
 import { resolveHelper } from '../../../src/main/helper/helperPath';
 import { makeSpawner, type Spawner } from '../../../src/main/helper/jsonProcess';
@@ -347,4 +347,64 @@ test('the fake helper\'s keys takes a table of every macro key, as the real one 
   source.stop();
   await vi.waitFor(() => expect(t.ends).toEqual([0]), PROCESS_WAIT);
   expect(logs).toEqual([]);
+});
+
+test('the letter preset goes to the helper only while it is on, and the armed state comes back', () => {
+  const r = rig(); const s = new HelperKeySource(r.spawn, { setTimer: r.setTimer }); const armed: boolean[] = []; s.onLettersArmed((a) => armed.push(a)); s.start();
+  s.setTable([{ key: 'kp:8', mods: 0, numLockOff: true }], true, false); expect(JSON.parse(r.kids[0]!.written[0]!)).toEqual({ switchOn: true, entries: [{ k: 'kp:8', m: 0, nl: true }] });
+  s.setTable([{ key: 'kp:8', mods: 0, numLockOff: true }], true, true); expect(JSON.parse(r.kids[0]!.written[1]!)).toEqual({ switchOn: true, entries: [{ k: 'kp:8', m: 0, nl: true }], letters: true });
+  r.kids[0]!.line('{"ready":true,"numLockOff":true}'); r.kids[0]!.line('{"lettersArmed":true}'); r.kids[0]!.exit(1); expect(armed).toEqual([true, false]);
+});
+
+// Beyond the brief: the letter keys' lines, the order of what a helper that ends while armed says, a letter
+// chord through the key service, and the fake helper's record of the preset.
+
+test('the letter keys being armed or disarmed parses, and a letter chord is a key like any other; other values do not parse', () => {
+  expect(parseKeyLine('{"lettersArmed":true}', 0)).toEqual({ lettersArmed: true }); expect(parseKeyLine('{"lettersArmed":false}\r', 0)).toEqual({ lettersArmed: false });
+  expect(parseKeyLine(down('kp:9', MOD_LETTER), 4)).toEqual({ key: { key: 'kp:9', down: true, mods: 64, timeMs: 4 } });
+  for (const bad of ['{"lettersArmed":"yes"}', '{"lettersArmed":1}', '{"lettersArmed":null}']) expect(parseKeyLine(bad, 0), bad).toBeNull();
+});
+
+test('the armed state is passed on when it changes; a helper that ends or is stopped while armed says it is unavailable, then disarmed, then lets go of its keys', () => {
+  const b = bench(); const order: string[] = [];
+  b.source.onAvailable((a) => order.push(`available ${a}`)); b.source.onLettersArmed((a) => order.push(`armed ${a}`)); b.source.onKey((e) => order.push(`${e.key} ${e.down} ${e.mods}`));
+  b.source.start(); b.kid().line(READY);
+  for (const l of ['{"lettersArmed":false}', '{"lettersArmed":true}', '{"lettersArmed":true}', down('kp:9', MOD_LETTER)]) b.kid().line(l);
+  b.kid().exit(1);
+  expect(order).toEqual(['available true', 'armed true', 'kp:9 true 64', 'available false', 'armed false', 'kp:9 false 64']);
+  // A helper that ends disarmed says nothing of the letters; a stopped one that was armed says so as it goes.
+  b.restart(); b.kid().line(READY); b.kid().exit(1); expect(order.slice(6)).toEqual(['available true', 'available false']);
+  b.restart(); b.kid().line(READY); b.kid().line('{"lettersArmed":true}'); b.source.stop();
+  expect(order.slice(8)).toEqual(['available true', 'armed true', 'available false', 'armed false']);
+});
+
+test('through the hook, an armed letter chord acts with Num Lock on, and a helper that ends lets go of it once and the letters are no longer armed', () => {
+  const s = withService(); s.svc.start(); s.kid().line(READY);
+  s.bus.command({ cmd: 'patchSettings', patch: { letterKeys: true } }); expect(JSON.parse(s.kid().written.at(-1)!)).toMatchObject({ switchOn: true, letters: true });
+  s.kid().line('{"numLockOff":false}'); s.kid().line('{"lettersArmed":true}'); s.log.length = 0;
+  expect(s.bus.appState.keypad).toMatchObject({ numLockOff: false, armed: false, lettersArmed: true });
+  s.kid().line(down('kp:9', MOD_LETTER)); expect(s.log).toEqual(['high_up:down']);
+  s.kid().exit(1);
+  expect(s.log).toEqual(['high_up:down', 'high_up:up']); expect('lettersArmed' in s.bus.appState.keypad).toBe(false);
+});
+
+test('the fake helper\'s keys records the letter preset when the line has it, and refuses a preset that is not true or false', async () => {
+  const state = join(mkdtempSync(join(tmpdir(), 'minidj-fake-keys-')), 'state.json');
+  writeFileSync(state, JSON.stringify({ cable: 'off', sessions: [], calls: [], defaultIsCable: false }));
+  const helper = resolveHelper({ MINIDJ_HELPER: resolve('tests/support/fake-helper.mjs') }, '/res', '/app', process.platform)!;
+  Object.assign(helper.env, { MINIDJ_FAKE_HELPER_STATE: state });
+  const t = tracked(makeSpawner(helper)); const logs: string[] = [];
+  const source = new HelperKeySource(t.spawn, { log: (m) => logs.push(m) });
+  const configs = () => (JSON.parse(readFileSync(state, 'utf8')) as { keyConfigs?: unknown[] }).keyConfigs;
+  const entries = [{ k: 'kp:9', m: 0, nl: true }];
+  source.setTable([{ key: 'kp:9', mods: 0, numLockOff: true }], true, true); source.start();
+  await vi.waitFor(() => expect(configs()).toEqual([{ switchOn: true, entries, letters: true }]), PROCESS_WAIT);
+  source.setTable([{ key: 'kp:9', mods: 0, numLockOff: true }], true, false);
+  await vi.waitFor(() => expect(configs()).toEqual([{ switchOn: true, entries, letters: true }, { switchOn: true, entries }]), PROCESS_WAIT);
+  // A line the app never sends: an error, and the configuration in force stays the last one recorded.
+  (children.at(-1) as unknown as ChildLike).stdin.write('{"switchOn":true,"entries":[],"letters":"yes"}\n');
+  await vi.waitFor(() => expect(logs.join('\n')).toContain('letters: expected a boolean'), PROCESS_WAIT);
+  expect(configs()).toHaveLength(2);
+  source.stop();
+  await vi.waitFor(() => expect(t.ends).toEqual([0]), PROCESS_WAIT);
 });

@@ -30,6 +30,14 @@ export function editorLayers(s: Settings): EditorLayer[] {
   return out;
 }
 
+/**
+ * The letter on each keypad key for keyboards without a numpad: once Ctrl+Alt+F12 has armed them, Ctrl+Alt
+ * with the letter acts as the key (R7.5; the hook's own table is `letter_key` in native/helper/src/decider.rs).
+ */
+export const LETTER_OF: Readonly<Record<KeypadKey, string>> = {
+  '9': 'Q', '8': 'A', '6': 'W', '5': 'S', '3': 'E', '2': 'D', '.': 'R', '0': 'F', enter: 'T', '4': 'X', '1': 'Z', '7': 'C', '+': 'V', '-': 'B', '*': 'G', '/': 'H',
+};
+
 export function keyName(k: KeypadKey | MacroKey): string {
   if (k === 'enter') return 'Enter';
   if (k === 'home') return 'Ctrl+Home';

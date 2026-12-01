@@ -62,7 +62,11 @@ export interface AppState {
    */
   engineStopped?: true;
   mode: 'music';
-  keypad: { switchOn: boolean; numLockOff: boolean; armed: boolean; available: boolean };
+  /**
+   * The keypad switch, Num Lock and whether keys can be had. `lettersArmed` is there (true) only while the
+   * letter keys of a keyboard without a numpad are armed (Ctrl+Alt+F12), as the hook says.
+   */
+  keypad: { switchOn: boolean; numLockOff: boolean; armed: boolean; available: boolean; lettersArmed?: true };
   hud: { view: 'compact' | 'large'; opacity: number };
   source: { label: string };
   routing: RoutingState;

@@ -268,6 +268,11 @@ test('what the key source says about Num Lock and availability is part of the ap
   ]);
 });
 
+test('the letter keys being armed shows in the keypad state, and only while they are', () => {
+  const bus = new Bus(testStore()); bus.setKeypad({ numLockOff: false, available: true, lettersArmed: true }); expect(bus.appState.keypad).toMatchObject({ lettersArmed: true, numLockOff: false });
+  bus.setKeypad({ numLockOff: false, available: true, lettersArmed: false }); expect('lettersArmed' in bus.appState.keypad).toBe(false);
+});
+
 test('choosing a corner or a monitor drops the dragged position, so the HUD goes to the anchor', () => {
   const { store, bus } = appBus();
   bus.command({ cmd: 'setHudPosition', x: 100, y: 200, monitor: 0 });

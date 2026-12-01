@@ -14,8 +14,11 @@ export const RESTART_RESET_AFTER_MS = 30000;
 /** At most this many distinct messages are remembered as already logged. */
 const MAX_LOGGED = 50;
 
-/** What a line from the helper's `keys` says: a key going down or up, a change of Num Lock, or that the hook is in place. */
-export type KeyLine = { key: KeyEvent } | { numLockOff: boolean } | { ready: true; numLockOff: boolean };
+/**
+ * What a line from the helper's `keys` says: a key going down or up, a change of Num Lock, that the hook
+ * is in place, or that the letter keys of a keyboard without a numpad were armed or disarmed.
+ */
+export type KeyLine = { key: KeyEvent } | { numLockOff: boolean } | { ready: true; numLockOff: boolean } | { lettersArmed: boolean };
 
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -39,14 +42,15 @@ function readLine(line: string, timeMs: number): HelperLine | null {
   if ('k' in v) return isKeyId(v.k) && isMods(v.m) && typeof v.d === 'boolean' ? { key: { key: v.k, down: v.d, mods: v.m, timeMs } } : null;
   if ('ready' in v) return v.ready === true && typeof v.numLockOff === 'boolean' ? { ready: true, numLockOff: v.numLockOff } : null;
   if (typeof v.numLockOff === 'boolean') return { numLockOff: v.numLockOff };
+  if (typeof v.lettersArmed === 'boolean') return { lettersArmed: v.lettersArmed };
   if (typeof v.error === 'string') return { error: v.error };
   return null;
 }
 
 /**
- * One line of the helper's output (`{"k","m","d"}`, `{"numLockOff"}` or `{"ready","numLockOff"}`),
- * with a key event stamped `timeMs`. Null for anything else: a line that is not JSON, one of
- * another shape, a key the app does not know, and the helper's `{"error"}` lines.
+ * One line of the helper's output (`{"k","m","d"}`, `{"numLockOff"}`, `{"ready","numLockOff"}` or
+ * `{"lettersArmed"}`), with a key event stamped `timeMs`. Null for anything else: a line that is not
+ * JSON, one of another shape, a key the app does not know, and the helper's `{"error"}` lines.
  */
 export function parseKeyLine(line: string, timeMs: number): KeyLine | null {
   const l = readLine(line, timeMs);
@@ -66,15 +70,17 @@ export interface HelperKeySourceOptions {
  * Key events from the helper's global keyboard hook (`keys`, see `native/helper/src/win/hook.rs`),
  * which hears the keypad and the macro keys whatever program is in front and keeps the keys it
  * reports from reaching that program. The table goes to the helper as one line per change, and
- * again to every new helper. The source is available from the helper's `ready` line until the
- * helper ends. A helper that ends, or cannot be started, is started again after a wait of
- * RESTART_FIRST_MS that doubles each time up to RESTART_MAX_MS, and goes back to the first once a
- * helper has stayed up RESTART_RESET_AFTER_MS.
- * When a helper ends, the source first says it is unavailable, then reports a release for every key
- * it believes is down: a listener that lets go of everything at the first then sees no release that
- * could pass for a tap. `error` lines are logged once per message and change nothing; other lines
- * that do not parse are ignored. `stop` is final: it closes the helper's input, which ends it, and
- * nothing starts after it. Nothing here throws.
+ * again to every new helper; while the letter preset is on, the line says `"letters":true`, and the
+ * helper's `{"lettersArmed"}` lines (Ctrl+Alt+F12) are passed on when they change what is so. The
+ * source is available from the helper's `ready` line until the helper ends. A helper that ends, or
+ * cannot be started, is started again after a wait of RESTART_FIRST_MS that doubles each time up to
+ * RESTART_MAX_MS, and goes back to the first once a helper has stayed up RESTART_RESET_AFTER_MS.
+ * When a helper ends, the source first says it is unavailable, then that the letter keys are no
+ * longer armed (a new helper starts with them off), then reports a release for every key it believes
+ * is down: a listener that lets go of everything at the first then sees no release that could pass
+ * for a tap. `error` lines are logged once per message and change nothing; other lines that do not
+ * parse are ignored. `stop` is final: it closes the helper's input, which ends it, and nothing
+ * starts after it. Nothing here throws.
  */
 export class HelperKeySource implements KeySource {
   private readonly now: () => number;
@@ -84,6 +90,7 @@ export class HelperKeySource implements KeySource {
   private readonly keyCbs: ((e: KeyEvent) => void)[] = [];
   private readonly numLockCbs: ((off: boolean) => void)[] = [];
   private readonly availableCbs: ((available: boolean) => void)[] = [];
+  private readonly lettersCbs: ((armed: boolean) => void)[] = [];
   /** The keys reported down and not up yet, with the modifiers of their press. */
   private readonly held = new Map<KeyId, number>();
   private readonly logged = new Set<string>();
@@ -91,6 +98,8 @@ export class HelperKeySource implements KeySource {
   /** The table as the line the helper is given. */
   private config: string | null = null;
   private ready = false;
+  /** Whether the helper last said the letter keys are armed. */
+  private lettersArmed = false;
   private started = false;
   private stopped = false;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
@@ -129,8 +138,9 @@ export class HelperKeySource implements KeySource {
     this.letGo();
   }
 
-  setTable(entries: KeyTableEntry[], switchOn: boolean): void {
-    const line = `${JSON.stringify({ switchOn, entries: entries.map((e) => ({ k: e.key, m: e.mods, nl: e.numLockOff })) })}\n`;
+  /** `letters`: the letter preset is on, so the helper may arm the letter keys (it says so on the line only then). */
+  setTable(entries: KeyTableEntry[], switchOn: boolean, letters = false): void {
+    const line = `${JSON.stringify({ switchOn, entries: entries.map((e) => ({ k: e.key, m: e.mods, nl: e.numLockOff })), ...(letters ? { letters: true } : {}) })}\n`;
     if (line === this.config) return;
     this.config = line;
     if (this.child) this.write(this.child, line);
@@ -146,6 +156,10 @@ export class HelperKeySource implements KeySource {
 
   onAvailable(cb: (available: boolean) => void): void {
     this.availableCbs.push(cb);
+  }
+
+  onLettersArmed(cb: (armed: boolean) => void): void {
+    this.lettersCbs.push(cb);
   }
 
   private launch(): void {
@@ -185,6 +199,10 @@ export class HelperKeySource implements KeySource {
       this.key(l.key);
       return;
     }
+    if ('lettersArmed' in l) {
+      this.letters(l.lettersArmed);
+      return;
+    }
     // Num Lock first, so that a source that becomes available never shows an old Num Lock.
     this.emit(this.numLockCbs, l.numLockOff);
     if ('ready' in l && !this.ready) {
@@ -204,6 +222,13 @@ export class HelperKeySource implements KeySource {
     this.emit(this.keyCbs, e);
   }
 
+  /** The letter keys armed or disarmed; saying what is already so is not news. */
+  private letters(armed: boolean): void {
+    if (armed === this.lettersArmed) return;
+    this.lettersArmed = armed;
+    this.emit(this.lettersCbs, armed);
+  }
+
   private ended(code: number | null): void {
     this.child = null;
     const upMs = this.now() - this.spawnedAt;
@@ -212,12 +237,14 @@ export class HelperKeySource implements KeySource {
     this.retry(upMs);
   }
 
-  /** Unavailable now: says so, then reports a release for every key still held. */
+  /** Unavailable now: says so, then that the letter keys are no longer armed, then reports a release for every key still held. */
   private letGo(): void {
     if (this.ready) {
       this.ready = false;
       this.emit(this.availableCbs, false);
     }
+    // The helper took the letter keys with it: a new one starts with them off.
+    this.letters(false);
     const t = this.now();
     const held = [...this.held];
     this.held.clear();

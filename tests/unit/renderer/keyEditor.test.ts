@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { KEY_LAYERS } from '../../../src/keys/layers';
 import { DEFAULT_STEPS, MUSIC_ACTIONS } from '../../../src/shared/actions';
 import { DEFAULT_SETTINGS, sanitizeSettings } from '../../../src/shared/settings';
-import { actionChoices, allSlots, duplicatesOf, editorLayers, keyHasDuplicate, layerField, restoreKeysPatch, slotName, slotPatch, slotsOf } from '../../../src/renderer/settings/keyEditor';
+import { actionChoices, allSlots, duplicatesOf, editorLayers, keyHasDuplicate, layerField, LETTER_OF, restoreKeysPatch, slotName, slotPatch, slotsOf } from '../../../src/renderer/settings/keyEditor';
 
 test('layers are found at run time: * is the musicStarKeys field, and a table that is not a settings field shows no layer', () => {
   const s = sanitizeSettings(null); const star = KEY_LAYERS.find((l) => l.key === '*')!;
@@ -48,4 +48,7 @@ test('restoring the keys puts back the plain keys, every layer with a field and 
   expect(p.musicKeys).toEqual(DEFAULT_SETTINGS.musicKeys); expect(p.musicMacroKeys).toEqual(DEFAULT_SETTINGS.musicMacroKeys);
   for (const l of editorLayers(s)) expect(p[l.field], l.field).toEqual((DEFAULT_SETTINGS as unknown as Record<string, unknown>)[l.field]);
   expect(Object.keys(p).sort()).toEqual(['musicKeys', 'musicMacroKeys', ...editorLayers(s).map((l) => l.field)].sort());
+});
+test('the letters of the preset for keyboards without a numpad', () => {
+  expect(LETTER_OF).toEqual({ '9': 'Q', '8': 'A', '6': 'W', '5': 'S', '3': 'E', '2': 'D', '.': 'R', '0': 'F', enter: 'T', '4': 'X', '1': 'Z', '7': 'C', '+': 'V', '-': 'B', '*': 'G', '/': 'H' });
 });

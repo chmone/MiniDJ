@@ -133,7 +133,12 @@ test('the status is ivory while all is well, amber for what a key or a click fix
     PLAYING: 'var(--ivory)', STARTING: 'var(--legend)', CLUTCH: 'var(--amber)', MUTED: 'var(--amber)', 'NO SOUND': 'var(--amber)', 'CHECK OUTPUT': 'var(--amber)',
     'NO INPUT': 'var(--red)', 'NO CABLE': 'var(--red)', 'NO SPEAKERS': 'var(--red)', 'MIC BLOCKED': 'var(--red)', 'NO GUARD': 'var(--red)', 'NOT SET UP': 'var(--red)', 'HELPER LOST': 'var(--red)', 'AUDIO STOPPED · RESTART MINIDJ': 'var(--red)',
   });
-  expect(BADGE_COLOUR).toEqual({ 'KEYPAD ARMED': 'var(--ivory)', 'NUM LOCK ON': 'var(--amber)', 'KEYPAD OFF': 'var(--legend)', 'KEYS UNAVAILABLE': 'var(--red)' });
+  expect(BADGE_COLOUR).toEqual({ 'KEYPAD ARMED': 'var(--ivory)', 'NUM LOCK ON': 'var(--amber)', 'KEYPAD OFF': 'var(--legend)', 'KEYS UNAVAILABLE': 'var(--red)', 'LETTER KEYS ARMED': 'var(--ivory)' });
+});
+test('the badge says when the letter keys are armed, before Num Lock', () => {
+  const k = { switchOn: true, numLockOff: false, armed: false, available: true };
+  expect(badgeText({ ...k, lettersArmed: true })).toBe('LETTER KEYS ARMED'); expect(badgeText(k)).toBe('NUM LOCK ON');
+  expect(badgeText({ ...k, switchOn: false, lettersArmed: true })).toBe('KEYPAD OFF'); expect(badgeText({ ...k, available: false, lettersArmed: true })).toBe('KEYS UNAVAILABLE');
 });
 const tape = (o: Partial<LoopDeckState> = {}): LoopDeckState => ({ loopBeats: 4, mode: 'live', rollBeats: null, exiting: false, behindMs: 0, ...o });
 const fx = (o: Partial<FxState> = {}): FxState => ({ echo: false, reverb: false, sweepLp: false, sweepHp: false, bassKill: false, extra: 'flanger', extraOn: false, ...o });

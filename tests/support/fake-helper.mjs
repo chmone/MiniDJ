@@ -4,7 +4,7 @@
 //   { "cable": "on" | "off" | "absent", "sessions": [{ pid, exe, device, deviceId, active }],
 //     "calls": [[...args]], "defaultIsCable": false, "fallback"?: string | null,
 //     "guardFails"?: boolean, "guardStuck"?: boolean, "guards"?: [pid], "guardEnds"?: ['stopped' | 'parent' | 'heartbeat'],
-//     "keyPids"?: [pid], "keyConfigs"?: [{ switchOn, entries: [{ k, m, nl }] }], "cornerHud"?: boolean }
+//     "keyPids"?: [pid], "keyConfigs"?: [{ switchOn, entries: [{ k, m, nl }], letters?: true }], "cornerHud"?: boolean }
 // Every run appends its arguments to `calls`; each watching guard adds its process id to `guards`,
 // and how it ended to `guardEnds`; each `keys` adds its process id to `keyPids`, and every
 // configuration it accepts to `keyConfigs`. `keys` prints whatever is appended to the file named by
@@ -346,8 +346,9 @@ const KEY_NAMES = ['kp:0', 'kp:1', 'kp:2', 'kp:3', 'kp:4', 'kp:5', 'kp:6', 'kp:7
   'home', 'f13', 'f14', 'f15', 'f16', 'f17', 'f18', 'f19', 'f20', 'f21', 'f22', 'f23', 'f24'];
 
 /**
- * One configuration line, read as the real helper's `parse_config` reads it: `switchOn`, and
- * `entries` of `{ k, m, nl }` with `m` a byte (other fields are ignored). Returns `{ config }`, or
+ * One configuration line, read as the real helper's `parse_config` reads it: `switchOn`, `entries`
+ * of `{ k, m, nl }` with `m` a byte, and the letter preset's `letters`, off when missing; other
+ * fields are ignored. Returns `{ config }`, with `letters: true` only when the line has it, or
  * `{ error }` for a line that is not such a configuration or that names a key it does not know.
  */
 function parseKeyConfig(line) {
@@ -360,6 +361,7 @@ function parseKeyConfig(line) {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return { error: 'expected a configuration object' };
   if (typeof v.switchOn !== 'boolean') return { error: 'switchOn: expected a boolean' };
   if (!Array.isArray(v.entries)) return { error: 'entries: expected a list' };
+  if (v.letters !== undefined && typeof v.letters !== 'boolean') return { error: 'letters: expected a boolean' };
   const entries = [];
   for (const e of v.entries) {
     const shaped = typeof e === 'object' && e !== null && typeof e.k === 'string' && Number.isInteger(e.m) && e.m >= 0 && e.m <= 255 && typeof e.nl === 'boolean';
@@ -368,7 +370,7 @@ function parseKeyConfig(line) {
   }
   const unknown = entries.find((e) => !KEY_NAMES.includes(e.k));
   if (unknown) return { error: `unknown key ${unknown.k}` };
-  return { config: { switchOn: v.switchOn, entries } };
+  return { config: { switchOn: v.switchOn, entries, ...(v.letters === true ? { letters: true } : {}) } };
 }
 
 /** How often `keys` looks at the MINIDJ_FAKE_KEYS file for what was appended. */
