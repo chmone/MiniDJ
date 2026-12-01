@@ -2,7 +2,7 @@ import { Menu, Tray, nativeImage, type MenuItemConstructorOptions } from 'electr
 import { existsSync } from 'node:fs';
 import type { EventEmitter } from 'node:events';
 import type { AppState } from '../shared/state';
-import { statusText } from '../shared/status';
+import { recordTime, statusText } from '../shared/status';
 import type { AppCommand, Bus } from './bus';
 import { liveMenuItems } from './stream/liveMenu';
 import { insertBeforeQuit, updateMenuItem, UPDATE_READY_TIP, type UpdateMenuItem, type UpdateSource } from './update/updateMenu';
@@ -15,31 +15,48 @@ export interface TrayMenuItem {
   command?: AppCommand;
 }
 
+const SEP: TrayMenuItem = { label: '', type: 'separator' };
+
+/**
+ * The tray menu's groups, in order: the HUD and Settings; Go Live; recording; the keypad and the
+ * key guide; Quit MiniDJ. No label carries a running time.
+ */
+export function trayGroups(s: AppState, hudVisible: boolean): TrayMenuItem[][] {
+  return [
+    [
+      { label: hudVisible ? 'Hide HUD' : 'Show HUD', command: { cmd: 'toggleHud' } },
+      { label: 'Settings…', command: { cmd: 'showSettings' } },
+    ],
+    // Streaming (Go Live).
+    liveMenuItems(s.live),
+    [
+      s.record?.on ? { label: 'Stop recording', command: { cmd: 'stopRecording' } } : { label: 'Start recording', command: { cmd: 'startRecording' } },
+      { label: 'Open the recordings folder', command: { cmd: 'showRecordings' } },
+    ],
+    [
+      { label: 'Keypad keys', type: 'checkbox', checked: s.keypad.switchOn, command: { cmd: 'toggleKeypadSwitch' } },
+      { label: 'Show keybinds', command: { cmd: 'showGuide', show: true } },
+    ],
+    [{ label: 'Quit MiniDJ', command: { cmd: 'quit' } }],
+  ];
+}
+
 /** The tray menu for the app state `s` and whether the HUD is showing. A separator has an empty label. */
 export function buildTrayMenu(s: AppState, hudVisible: boolean, update: UpdateMenuItem | null = null): TrayMenuItem[] {
-  const menu: TrayMenuItem[] = [
-    { label: hudVisible ? 'Hide HUD' : 'Show HUD', command: { cmd: 'toggleHud' } },
-    { label: 'Keypad keys', type: 'checkbox', checked: s.keypad.switchOn, command: { cmd: 'toggleKeypadSwitch' } },
-    // Streaming (Go Live).
-    { label: '', type: 'separator' },
-    ...liveMenuItems(s.live),
-    { label: '', type: 'separator' },
-    { label: 'Show keybinds', command: { cmd: 'showGuide', show: true } },
-    { label: '', type: 'separator' },
-    { label: 'Quit MiniDJ', command: { cmd: 'quit' } },
-  ];
+  const menu = trayGroups(s, hudVisible).flatMap((g, i) => (i === 0 ? g : [SEP, ...g]));
   if (!update) return menu;
   const item: TrayMenuItem = { label: update.label, enabled: update.enabled, ...(update.command ? { command: update.command } : {}) };
-  return insertBeforeQuit(menu, item, { label: '', type: 'separator' });
+  return insertBeforeQuit(menu, item, SEP);
 }
 
 /**
- * The tray icon's tooltip: the app's name, what the music is doing and, while live, the listener count (short
- * enough for the 127 characters Windows shows).
+ * The tray icon's tooltip: the app's name, what the music is doing, the listener count while live and
+ * the recording time while recording (short enough for the 127 characters Windows shows).
  */
 export function trayToolTip(s: AppState, updateReady = false): string {
   const live = s.live?.status === 'live' ? ` · LIVE ${s.live.listeners}` : '';
-  return `MiniDJ · ${statusText(s)}${live}${updateReady ? UPDATE_READY_TIP : ''}`;
+  const rec = s.record?.on ? ` · REC ${recordTime(s.record.seconds)}` : '';
+  return `MiniDJ · ${statusText(s)}${live}${rec}${updateReady ? UPDATE_READY_TIP : ''}`;
 }
 
 /** What the tray needs to know of the HUD: whether it shows, and when that changes. */

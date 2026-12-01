@@ -25,11 +25,12 @@ function menu(s = sanitizeSettings(null)) {
 
 test('the menu has the items in order and reflects the settings', () => {
   const { items, find } = menu();
+  expect(items[1]!.type).toBe('separator');
   expect(items.filter((i) => i.type !== 'separator').map((i) => i.label)).toEqual([
-    'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
-    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Go Live', 'Go Live panel…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+    'Settings…', 'Keypad keys', 'Macro keys: Ctrl + keypad, F13 to F24', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
+    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Go Live', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
   ]);
-  expect(find('Keypad keys').checked).toBe(true); expect(find('Macro keys: Ctrl + keypad').checked).toBe(false);
+  expect(find('Keypad keys').checked).toBe(true); expect(find('Macro keys: Ctrl + keypad, F13 to F24').checked).toBe(false);
   expect(find('Large view').checked).toBe(true); expect(find('Compact view').checked).toBe(false);
   expect(find('Anchor bottom right').checked).toBe(true); expect(find('Show keybinds').checked).toBe(true);
   const monitors = find('Monitor').submenu as MenuItemConstructorOptions[];
@@ -42,14 +43,14 @@ test('every item sends a command through the bus', () => {
   const s = sanitizeSettings({ ...DEFAULT_SETTINGS, hud: { ...DEFAULT_SETTINGS.hud, opacity: 0.7 } });
   const { sent, find, click } = menu(s);
   expect((find('Opacity').submenu as MenuItemConstructorOptions[]).find((o) => o.checked)?.label).toBe('70%');
-  click(find('Keypad keys')); click(find('Macro keys: Ctrl + keypad')); click(find('Large view')); click(find('Compact view'));
+  click(find('Settings…')); click(find('Keypad keys')); click(find('Macro keys: Ctrl + keypad, F13 to F24')); click(find('Large view')); click(find('Compact view'));
   click(find('Anchor bottom left')); click(find('Monitor 2 (2560×1440)', find('Monitor').submenu as MenuItemConstructorOptions[]));
   click(find('50%', find('Opacity').submenu as MenuItemConstructorOptions[]));
-  click(find('Show keybinds')); click(find('Hide to tray')); click(find('Quit MiniDJ'));
+  click(find('Start recording')); click(find('Show keybinds')); click(find('Hide to tray')); click(find('Quit MiniDJ'));
   expect(sent).toEqual([
-    { cmd: 'setKeypadSwitch', on: false }, { cmd: 'setMacroKeys', on: true }, { cmd: 'toggleHudView' },
+    { cmd: 'showSettings' }, { cmd: 'setKeypadSwitch', on: false }, { cmd: 'setMacroKeys', on: true }, { cmd: 'toggleHudView' },
     { cmd: 'setCorner', corner: 'bottom-left' }, { cmd: 'setMonitor', index: 1 }, { cmd: 'setOpacity', value: 0.5 },
-    { cmd: 'showGuide', show: false }, { cmd: 'toggleHud' }, { cmd: 'quit' },
+    { cmd: 'startRecording' }, { cmd: 'showGuide', show: false }, { cmd: 'toggleHud' }, { cmd: 'quit' },
   ]);
 });
 
@@ -61,9 +62,9 @@ test('the routing items: a switch everywhere, the Windows pages only on Windows'
   const s = sanitizeSettings(null);
   const win = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: routing(), windows: true });
   expect(labels(win)).toEqual([
-    'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
+    'Settings…', 'Keypad keys', 'Macro keys: Ctrl + keypad, F13 to F24', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
     'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Send apps through MiniDJ', 'Open Windows volume mixer',
-    'Go Live', 'Go Live panel…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+    'Go Live', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
   ]);
   const toggle = win.find((i) => i.label === 'Send apps through MiniDJ')!;
   expect(toggle).toMatchObject({ type: 'checkbox', checked: true });
@@ -81,9 +82,9 @@ test('a missing cable offers how to set it up in place of the installer, and a b
   const s = sanitizeSettings(null);
   const noCable = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: routing('no-cable'), windows: true });
   expect(labels(noCable)).toEqual([
-    'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
+    'Settings…', 'Keypad keys', 'Macro keys: Ctrl + keypad, F13 to F24', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
     'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Set up the audio cable…',
-    'Go Live', 'Go Live panel…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+    'Go Live', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
   ]);
   // With consent the switch works as before.
   expect(noCable.find((i) => i.label === 'Send apps through MiniDJ')).toMatchObject({ type: 'checkbox', checked: true, enabled: true });
@@ -101,7 +102,7 @@ test('the Go Live group follows the live state, and each item sends its command'
   const live = { status: 'live' as const, url: 'https://a.trycloudflare.com', lanUrl: null, listeners: 2, problem: null };
   const items = hudMenuTemplate(sanitizeSettings(null), displays, (c) => sent.push(c), undefined, live);
   const names = labels(items);
-  expect(names.slice(names.indexOf('Hold effects stay on after a double press') + 1)).toEqual(['Stop the stream', 'Copy the link', 'Go Live panel…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ']);
+  expect(names.slice(names.indexOf('Hold effects stay on after a double press') + 1)).toEqual(['Stop the stream', 'Copy the link', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ']);
   for (const label of ['Stop the stream', 'Copy the link', 'Go Live panel…']) (items.find((i) => i.label === label)!.click as () => void)();
   expect(sent).toEqual([{ cmd: 'stopLive' }, { cmd: 'copyLiveLink' }, { cmd: 'showLivePanel' }]);
   const off = hudMenuTemplate(sanitizeSettings(null), displays, (c) => sent.push(c));
@@ -119,14 +120,14 @@ test("without Setup's yes the switch is off and cannot be used, and how to set t
   const win = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: notSetUp, windows: true });
   const other = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: notSetUp, windows: false });
   expect(labels(win)).toEqual([
-    'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
+    'Settings…', 'Keypad keys', 'Macro keys: Ctrl + keypad, F13 to F24', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
     'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Set up the audio cable…',
-    'Go Live', 'Go Live panel…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+    'Go Live', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
   ]);
   expect(labels(other)).toEqual([
-    'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
+    'Settings…', 'Keypad keys', 'Macro keys: Ctrl + keypad, F13 to F24', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
     'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Send apps through MiniDJ', 'Set up the audio cable…',
-    'Go Live', 'Go Live panel…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+    'Go Live', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
   ]);
   for (const items of [win, other]) {
     expect(items.find((i) => i.label === 'Send apps through MiniDJ')).toMatchObject({ type: 'checkbox', checked: false, enabled: false });
@@ -178,6 +179,15 @@ test("the guide's labels follow the step sizes", () => {
   const keys = guideKeys(sanitizeSettings({ steps: { eqDb: 3, bigEqDb: 9 } }));
   expect(keys).toContainEqual({ key: '9', label: 'Highs +3 dB' }); expect(keys).toContainEqual({ key: '*+9', label: 'Highs +9 dB' });
   expect(guideKeys(sanitizeSettings(null))).toContainEqual({ key: '9', label: 'Highs +1.92 dB' });
+});
+
+test('while recording the item says Stop recording, and it comes after the routing items and Go Live', () => {
+  const sent: AppCommand[] = []; const rec = { on: true, seconds: 12, file: 'MiniDJ 2026-12-01 21-05-09.wav', reason: null };
+  const items = hudMenuTemplate(sanitizeSettings(null), displays, (c) => sent.push(c), { state: routing(), windows: true }, undefined, rec);
+  const l = labels(items); expect(l).not.toContain('Start recording');
+  expect(l.indexOf('Stop recording')).toBeGreaterThan(l.indexOf('Send apps through MiniDJ')); expect(l.indexOf('Stop recording')).toBeGreaterThan(l.indexOf('Go Live'));
+  expect(l.indexOf('Stop recording')).toBe(l.indexOf('Show keybinds') - 1);
+  (items.find((i) => i.label === 'Stop recording')!.click as () => void)(); expect(sent).toEqual([{ cmd: 'stopRecording' }]);
 });
 
 test('the update item sits just before Quit MiniDJ with a separator before it, and sends its command', () => {

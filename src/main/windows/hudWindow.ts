@@ -1,12 +1,13 @@
 import { BrowserWindow, dialog, Menu, screen, type MenuItemConstructorOptions, type MessageBoxOptions, type Rectangle } from 'electron';
 import { EventEmitter } from 'node:events';
 import type { Settings } from '../../shared/settings';
-import type { RoutingState } from '../../shared/state';
+import type { RecordState, RoutingState } from '../../shared/state';
 import type { LiveState } from '../../shared/stream';
 import type { AppCommand, Bus } from '../bus';
 import { liveMenuItems } from '../stream/liveMenu';
 import type { QuitState } from '../quitState';
 import { insertBeforeQuit, updateMenuItem, type UpdateMenuItem, type UpdateSource } from '../update/updateMenu';
+import { monitorLabels } from '../settingsInfoFeed';
 import { keepOnScreen, placeGuide, placeHud, resizeKeepingCorner, type Rect } from '../hudPlacement';
 import { GUIDE_SIZE, GuideWindow } from './guideWindow';
 import { IS_WINDOWS, uiWindowOptions, type UiLink } from './uiLink';
@@ -37,11 +38,13 @@ function routingItems(s: Settings, r: RoutingMenu, send: (c: AppCommand) => void
  * The HUD's right-click menu for the settings `s` and the attached displays; every item sends a
  * command. With `routing`, it also has the routing items. The Go Live group follows `live` (off when absent).
  */
-export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppCommand) => void, routing?: RoutingMenu, live?: LiveState): MenuItemConstructorOptions[] {
+export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppCommand) => void, routing?: RoutingMenu, live?: LiveState, record?: RecordState): MenuItemConstructorOptions[] {
   const percent = Math.round(s.hud.opacity * 100);
   return [
+    { label: 'Settings…', click: () => send({ cmd: 'showSettings' }) },
+    { type: 'separator' },
     { label: 'Keypad keys', type: 'checkbox', checked: s.keypadSwitchOn, click: () => send({ cmd: 'setKeypadSwitch', on: !s.keypadSwitchOn }) },
-    { label: 'Macro keys: Ctrl + keypad', type: 'checkbox', checked: s.macroKeys, click: () => send({ cmd: 'setMacroKeys', on: !s.macroKeys }) },
+    { label: 'Macro keys: Ctrl + keypad, F13 to F24', type: 'checkbox', checked: s.macroKeys, click: () => send({ cmd: 'setMacroKeys', on: !s.macroKeys }) },
     { type: 'separator' },
     { label: 'Compact view', type: 'radio', checked: s.hud.view === 'compact', click: () => { if (s.hud.view !== 'compact') send({ cmd: 'toggleHudView' }); } },
     { label: 'Large view', type: 'radio', checked: s.hud.view === 'large', click: () => { if (s.hud.view !== 'large') send({ cmd: 'toggleHudView' }); } },
@@ -50,8 +53,8 @@ export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppComm
     { label: 'Anchor bottom right', type: 'radio', checked: s.hud.corner === 'bottom-right', click: () => send({ cmd: 'setCorner', corner: 'bottom-right' }) },
     {
       label: 'Monitor',
-      submenu: displays.map((d, index) => ({
-        label: `Monitor ${index + 1} (${d.width}×${d.height})`, type: 'checkbox' as const, checked: s.hud.monitor === index,
+      submenu: monitorLabels(displays).map((label, index) => ({
+        label, type: 'checkbox' as const, checked: s.hud.monitor === index,
         click: () => send({ cmd: 'setMonitor', index }),
       })),
     },
@@ -75,6 +78,7 @@ export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppComm
     // Streaming (Go Live).
     { type: 'separator' },
     ...liveMenuItems(live).map((i): MenuItemConstructorOptions => ({ label: i.label, click: () => send(i.command) })),
+    record?.on ? { label: 'Stop recording', click: () => send({ cmd: 'stopRecording' }) } : { label: 'Start recording', click: () => send({ cmd: 'startRecording' }) },
     { type: 'separator' },
     { label: 'Show keybinds', type: 'checkbox', checked: s.hud.guide, click: () => send({ cmd: 'showGuide', show: !s.hud.guide }) },
     { label: 'Hide to tray', click: () => send({ cmd: 'toggleHud' }) },
@@ -247,7 +251,7 @@ export class HudWindow extends EventEmitter {
     const routing: RoutingMenu = { state: this.bus.appState.routing, windows: IS_WINDOWS };
     const send = (c: AppCommand) => this.bus.command(c);
     const menu = Menu.buildFromTemplate(hudMenuWithUpdate(
-      hudMenuTemplate(this.settings, displays, send, routing, this.bus.appState.live),
+      hudMenuTemplate(this.settings, displays, send, routing, this.bus.appState.live, this.bus.appState.record),
       this.updates ? updateMenuItem(this.updates.state) : null, send));
     // On Windows the menu needs a focusable window while it is open.
     if (IS_WINDOWS) this.win.setFocusable(true);
