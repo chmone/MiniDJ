@@ -53,8 +53,11 @@ export type AppCommand =
 /** Actions MiniDJ itself runs: their key presses become commands and never reach the engine. */
 export const APP_ACTIONS: Readonly<Partial<Record<MusicActionId, AppCommand>>> = { record_toggle: { cmd: 'toggleRecording' } };
 
-/** The part of the keypad's state that comes from the key source rather than the settings. */
-export type KeypadSource = Pick<AppState['keypad'], 'numLockOff' | 'available'>;
+/**
+ * The part of the keypad's state that comes from the key source rather than the settings; `lettersArmed`
+ * (whether the letter keys are armed) is false when left out.
+ */
+export type KeypadSource = Pick<AppState['keypad'], 'numLockOff' | 'available'> & { lettersArmed?: boolean };
 
 /** How much longer than its own length a probe may take before it is given up. */
 const PROBE_GRACE_SECONDS = 5;
@@ -81,8 +84,8 @@ export class Bus extends EventEmitter {
   private nextProbeId = 1;
   private readonly probes = new Map<number, PendingProbe>();
   private routing: RoutingState = initialRouting();
-  /** What the key service last heard from its source; until it speaks, keys are taken as available with Num Lock off. */
-  private keys: KeypadSource = { numLockOff: true, available: true };
+  /** What the key service last heard from its source; until it speaks, keys are taken as available with Num Lock off and the letter keys not armed. */
+  private keys: Required<KeypadSource> = { numLockOff: true, available: true, lettersArmed: false };
   /** The engine has stopped again and again (see `setEngineStopped`). */
   private engineStopped = false;
   private deviceLists: EngineDevices | null = null;
@@ -190,12 +193,12 @@ export class Bus extends EventEmitter {
 
   get appState(): AppState {
     const s = this.settings.get();
-    const { numLockOff, available } = this.keys;
+    const { numLockOff, available, lettersArmed } = this.keys;
     return {
       engine: this.engineState,
       ...(this.engineStopped ? { engineStopped: true as const } : {}),
       mode: 'music',
-      keypad: { switchOn: s.keypadSwitchOn, numLockOff, armed: s.keypadSwitchOn && numLockOff, available },
+      keypad: { switchOn: s.keypadSwitchOn, numLockOff, armed: s.keypadSwitchOn && numLockOff, available, ...(lettersArmed ? { lettersArmed: true as const } : {}) },
       hud: { view: s.hud.view, opacity: s.hud.opacity },
       source: { label: sourceLabel(this.routing.apps) },
       routing: structuredClone(this.routing),
@@ -226,10 +229,14 @@ export class Bus extends EventEmitter {
     this.emit('app', this.appState);
   }
 
-  /** What the key service's source says about Num Lock and whether keys are available; emits 'app' when it changed. */
+  /**
+   * What the key service's source says about Num Lock, whether keys are available and whether the letter keys
+   * are armed; emits 'app' when it changed.
+   */
   setKeypad(k: KeypadSource): void {
-    if (k.numLockOff === this.keys.numLockOff && k.available === this.keys.available) return;
-    this.keys = { numLockOff: k.numLockOff, available: k.available };
+    const lettersArmed = k.lettersArmed === true;
+    if (k.numLockOff === this.keys.numLockOff && k.available === this.keys.available && lettersArmed === this.keys.lettersArmed) return;
+    this.keys = { numLockOff: k.numLockOff, available: k.available, lettersArmed };
     this.emit('app', this.appState);
   }
 

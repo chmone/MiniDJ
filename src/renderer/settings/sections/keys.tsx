@@ -3,7 +3,7 @@ import { actionLabel, type MusicActionId } from '../../../shared/actions';
 import { MACRO_KEYS, type KeypadKey, type Settings } from '../../../shared/settings';
 import type { SettingsPatch } from '../../../shared/settingsPatch';
 import { Choice, Toggle } from '../controls';
-import { actionChoices, assignmentAt, duplicatesOf, editorLayers, keyHasDuplicate, keyName, restoreKeysPatch, slotName, slotPatch, slotsOf, type Slot } from '../keyEditor';
+import { actionChoices, assignmentAt, duplicatesOf, editorLayers, keyHasDuplicate, keyName, LETTER_OF, restoreKeysPatch, slotName, slotPatch, slotsOf, type Slot } from '../keyEditor';
 import type { SectionProps, SettingsSection } from '../sections';
 
 /** A key's place in one layer: its slot there, or null on the layer's own key (holding it gives the other keys that layer). */
@@ -38,11 +38,15 @@ const PAD: readonly [key: KeypadKey, col: number, row: number, cols: number, row
 
 const place = (col: number, row: number, cols: number, rows: number): CSSProperties => ({ gridColumn: `${col} / span ${cols}`, gridRow: `${row} / span ${rows}` });
 
+/** A key's letter for keyboards without a numpad sits after its name, a second legend in the legend's grey. */
+const LETTER: CSSProperties = { color: 'var(--legend)' };
+
 /**
- * The keypad as the guide draws it. Each key shows its name, what it does, and a smaller line for each
- * layer it belongs to, led by the layer's key (`* Highs +6 dB`); a layer key's own cap says that holding
- * it gives the others their line. Nothing assigned reads `—`, on the key as on its lines. The chosen key
- * has a vermilion edge, a key whose action is also somewhere else an amber dot.
+ * The keypad as the guide draws it. Each key shows its name (and after it, while the letter preset is on,
+ * the letter that acts as it), what it does, and a smaller line for each layer it belongs to, led by the
+ * layer's key (`* Highs +6 dB`); a layer key's own cap says that holding it gives the others their line.
+ * Nothing assigned reads `—`, on the key as on its lines. The chosen key has a vermilion edge, a key whose
+ * action is also somewhere else an amber dot.
  */
 export function KeyPicture({ settings, selected, onSelect }: { settings: Settings; selected: KeypadKey; onSelect(k: KeypadKey): void }) {
   const label = (slot: Slot) => {
@@ -61,7 +65,10 @@ export function KeyPicture({ settings, selected, onSelect }: { settings: Setting
         return (
           <button key={key} type="button" className={`cap${on ? ' selected' : ''}${keyHasDuplicate(settings, key) ? ' dup' : ''}`} aria-pressed={on} style={place(col, row, cols, rows)}
             data-testid={`cap-${key}`} onClick={() => onSelect(key)}>
-            <span className="cap-name">{keyName(key)}</span>
+            <span className="cap-name">
+              {keyName(key)}
+              {settings.letterKeys && <>{' '}<span className="cap-letter" data-testid={`capletter-${key}`} style={LETTER}>{LETTER_OF[key]}</span></>}
+            </span>
             <span className={assignmentAt(settings, plain) === 'none' ? 'cap-action none' : 'cap-action'}>{label(plain)}</span>
             {layerRows(settings, key).map(({ layerKey, slot }) => slot === null
               ? <span key={layerKey} className="cap-line" data-testid={`caphold-${key}`}>Hold: <kbd>{keyName(layerKey)}</kbd> line</span>
@@ -119,7 +126,24 @@ export function MacroKeys({ settings, patch }: { settings: Settings; patch(p: Se
   );
 }
 
-/** The keypad picture beside the chosen key's dropdowns (9 at first), the macro keys under them, and Restore the default keys, which asks first. */
+/** The letter preset for keyboards without a numpad: its switch, and what Ctrl+Alt+F12 does once it is on. */
+export function LetterKeys({ settings, patch }: { settings: Settings; patch(p: SettingsPatch): void }) {
+  return (
+    <>
+      <h2>Letter keys</h2>
+      <div className="group">
+        <Toggle label="Keyboard without a numpad"
+          note="Ctrl+Alt+F12 switches the letter keys on and off. While they are on, Ctrl+Alt with the letter on a key acts as that key. They start switched off each time MiniDJ starts."
+          on={settings.letterKeys} testId="letter-switch" onChange={(on) => patch({ letterKeys: on })} />
+      </div>
+    </>
+  );
+}
+
+/**
+ * The keypad picture beside the chosen key's dropdowns (9 at first), the macro keys and the letter preset
+ * under them, and Restore the default keys, which asks first.
+ */
 export function KeysSection({ settings, patch }: SectionProps) {
   // Kept while the settings change; the section opens on 9 each time it is shown.
   const [chosen, choose] = useState<KeypadKey>('9');
@@ -138,6 +162,7 @@ export function KeysSection({ settings, patch }: SectionProps) {
         <KeyInspector settings={settings} keyId={chosen} patch={patch} />
       </div>
       <MacroKeys settings={settings} patch={patch} />
+      <LetterKeys settings={settings} patch={patch} />
       <div className="actions">
         {restore.asking ? (
           <>

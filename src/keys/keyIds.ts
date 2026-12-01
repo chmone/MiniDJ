@@ -3,6 +3,12 @@ import type { KeypadKey, MacroKey } from '../shared/settings';
 /** A key MiniDJ can take: a keypad key, or a macro key (Ctrl+Home, F13 to F24), as the hook names them. */
 export type KeyId = `kp:${KeypadKey}` | MacroKey;
 export const MOD_CTRL = 1, MOD_ALT = 2, MOD_SHIFT = 4, MOD_WIN = 8, MOD_ENTER = 16, MOD_STAR = 32;
+/**
+ * The hook's mark on a letter chord of a keyboard without a numpad (Ctrl+Alt with a letter, once
+ * Ctrl+Alt+F12 has armed the letters): the keypad key it acts as, whatever Num Lock says. Like the
+ * layer bits, it is not a modifier.
+ */
+export const MOD_LETTER = 64;
 export const ENTER_TAP_MAX_MS = 500;
 export interface KeyEvent { key: KeyId; down: boolean; mods: number; timeMs: number }
 

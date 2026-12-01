@@ -59,8 +59,8 @@ export class FocusedKeySource implements KeySource {
     this.down.clear();
   }
 
-  /** The window system delivers whichever keys arrive, so there is nothing to register. */
-  setTable(_entries: KeyTableEntry[], _switchOn: boolean): void {}
+  /** The window system delivers whichever keys arrive, so there is nothing to register; the letter preset is the hook's alone. */
+  setTable(_entries: KeyTableEntry[], _switchOn: boolean, _letters: boolean): void {}
 
   onKey(cb: (e: KeyEvent) => void): void {
     this.keyCbs.push(cb);
@@ -72,6 +72,9 @@ export class FocusedKeySource implements KeySource {
 
   /** Always available, so there is never a change to report. */
   onAvailable(_cb: (available: boolean) => void): void {}
+
+  /** The windows' own keys have no letter preset (Ctrl+Alt+F12 arms the hook's), so they never say it is armed. */
+  onLettersArmed(_cb: (armed: boolean) => void): void {}
 
   private emit(e: KeyEvent): void {
     for (const cb of this.keyCbs) cb(e);
