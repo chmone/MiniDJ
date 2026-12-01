@@ -193,6 +193,34 @@ for (const lateMs of [3500, 8000]) {
   });
 }
 
+// hls.js is fetched when the first player needs it, and a slow first load may outlast the start allowance (a new try
+// then waits for the same fetch), or a listener may stop and play again meanwhile: only the newest try makes a player,
+// so two never run at once.
+for (const meanwhile of ['the start allowance runs out', 'the listener stops and plays again'] as const) {
+  test(`hls.js arriving after ${meanwhile} makes one player, not two`, async ({ page }) => {
+    const feed = await startLiveFeed({ kbps: 128 });
+    try {
+      await countPlayers(page);
+      const allowance = meanwhile === 'the start allowance runs out';
+      await page.route('**/assets/hls.light-*.js', async (route) => {
+        await new Promise((r) => setTimeout(r, allowance ? 12500 : 3000));
+        await route.continue().catch(() => {});
+      });
+      await page.goto(`${feed.url}?player=hlsjs`); await page.getByTestId('listen-play').click();
+      if (allowance) {
+        await expect(status(page)).toHaveText('Reconnecting…', { timeout: 12000 }); // 10 s, and hls.js still on its way
+      } else {
+        await page.waitForTimeout(500);
+        await page.getByTestId('listen-play').click(); await page.getByTestId('listen-play').click(); // stop, play
+      }
+      await playing(page, 20000);
+      await page.waitForTimeout(3000);
+      expect(await players(page)).toBe(1);
+      await expect(status(page)).toHaveText('Playing');
+    } finally { await feed.close(); }
+  });
+}
+
 test('a discontinuity plays through', async ({ page }) => {
   const feed = await startLiveFeed({ kbps: 128 });
   try {
@@ -204,9 +232,21 @@ test('a discontinuity plays through', async ({ page }) => {
   } finally { await feed.close(); }
 });
 
+/** How far the element is behind the end of what it may seek to: the live edge of the playlist it last read. */
+const lag = (page: Page) => page.evaluate(() => { const a = document.querySelector('audio')!; const s = a.seekable; return s.length > 0 ? s.end(s.length - 1) - a.currentTime : null; });
+/** Pauses the element, counting the seeks made while it is paused (only hls.js's own pull to the live edge seeks then). */
+const pauseCountingPulls = (page: Page) => page.evaluate(() => {
+  const a = document.querySelector('audio')!; const w = window as unknown as { __pulls: number };
+  w.__pulls = 0; a.addEventListener('seeked', () => { if (a.paused) w.__pulls++; }); a.pause();
+});
+const pulls = (page: Page) => page.evaluate(() => (window as unknown as { __pulls: number }).__pulls);
+
+// The same player plays on from about 3 s behind, whether hls.js last pulled the paused player forward just now
+// (about 3 s behind) or nearly 7 s ago (about 10 s behind: hls.js itself pulls only beyond 10 s).
 test('after a long pause it comes back about 3 s behind the live edge', async ({ page }) => {
   const feed = await startLiveFeed({ kbps: 128 });
   try {
+    await countPlayers(page);
     await page.goto(feed.url); await page.getByTestId('listen-play').click(); await playing(page, 5000);
     await page.evaluate(() => document.querySelector('audio')!.pause());
     await page.waitForTimeout(15000);
@@ -214,6 +254,53 @@ test('after a long pause it comes back about 3 s behind the live edge', async ({
     await playing(page, 5000);
     await expect.poll(async () => (await L(page)).latency ?? 99, { timeout: 5000 }).toBeLessThanOrEqual(6);
     await expect(status(page)).toHaveText('Playing');
+    expect(await players(page)).toBe(1);
+  } finally { await feed.close(); }
+});
+
+// After hls.js has pulled the paused player forward once (to about 3 s behind), the pause goes on until it is 5 to
+// 10 s behind again, where hls.js does nothing: the page moves it to about 3 s behind, in the same player. About 9 s
+// is where the long-pause test used to stay when its play came just before hls.js's next pull.
+for (const [about, atLeast] of [[7, 6.5], [9, 8.5]] as const) {
+  test(`after hls.js has pulled the paused player forward once, play from about ${about} s behind comes back about 3 s behind`, async ({ page }) => {
+    const feed = await startLiveFeed({ kbps: 128 });
+    try {
+      await countPlayers(page);
+      await page.goto(feed.url); await page.getByTestId('listen-play').click(); await playing(page, 5000);
+      await pauseCountingPulls(page);
+      await expect.poll(() => pulls(page), { timeout: 15000 }).toBe(1);
+      // The edge moves on about a second at a time: the player is now at least `atLeast` and less than 10 s behind.
+      await expect.poll(async () => (await lag(page)) ?? 0, { timeout: 10000, intervals: [100] }).toBeGreaterThanOrEqual(atLeast);
+      await page.evaluate(() => document.querySelector('audio')!.play());
+      await playing(page, 5000);
+      await expect.poll(async () => (await L(page)).latency ?? 99, { timeout: 5000 }).toBeLessThanOrEqual(5);
+      const t = (await L(page)).currentTime; await page.waitForTimeout(3000);
+      expect((await L(page)).currentTime - t).toBeGreaterThanOrEqual(2.5); // and plays on from there at once
+      await expect(status(page)).toHaveText('Playing');
+      expect(await players(page)).toBe(1);
+    } finally { await feed.close(); }
+  });
+}
+
+// A listener at most about 5 s behind is left alone: after a short pause the player plays on from where it paused.
+test('after a short pause it plays on from where it paused', async ({ page }) => {
+  const feed = await startLiveFeed({ kbps: 128 });
+  try {
+    await page.goto(feed.url); await page.getByTestId('listen-play').click(); await playing(page, 5000);
+    await page.waitForTimeout(2000);
+    const pausedAt = await page.evaluate(() => {
+      const a = document.querySelector('audio')!; const w = window as unknown as { __seeks: number };
+      w.__seeks = 0; a.addEventListener('seeking', () => { w.__seeks++; }); a.pause();
+      return a.currentTime;
+    });
+    await page.waitForTimeout(500);
+    expect((await lag(page))!).toBeLessThanOrEqual(4.5);
+    await page.evaluate(() => document.querySelector('audio')!.play());
+    await playing(page, 5000);
+    await page.waitForTimeout(2000);
+    expect(await page.evaluate(() => (window as unknown as { __seeks: number }).__seeks)).toBe(0);
+    const played = (await L(page)).currentTime - pausedAt;
+    expect(played).toBeGreaterThan(1); expect(played).toBeLessThan(3);
   } finally { await feed.close(); }
 });
 

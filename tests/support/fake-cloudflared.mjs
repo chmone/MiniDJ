@@ -11,11 +11,16 @@
 //                          die-later: as unset, then (only if the log has no earlier death) dies after
 //                          FAKE_CLOUDFLARED_DIE_MS (1500) with an error line and exit 1;
 //                          busy: Cloudflare refusing new quick tunnels for now (HTTP 429): cloudflared's bare last
-//                          line "quick tunnel provisioning failed with status 429", then exit 1.
+//                          line "quick tunnel provisioning failed with status 429", then exit 1;
+//                          ended-before-lines: ends at once (exit 1), and its banner and a registered connection
+//                          are read only after its end has been seen: a process it leaves behind holds its output
+//                          open and writes them 500 ms later;
+//                          registered-at-kill: the banner, then a registered connection only as it is ended.
 //   FAKE_CLOUDFLARED_CONNECTION  a file: once connected, while it reads "down" the connection is lost (and stays
 //                          lost, as when the internet drops), and when it no longer does the connection comes back.
 //   FAKE_CLOUDFLARED_LOG   a file: one JSON line per event ({ pid, event: 'start' | 'ready' | 'died', ... }).
 //   FAKE_CLOUDFLARED_LINES first prints that many lines `INF line <i>`.
+import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -107,6 +112,25 @@ if (mode === 'die') {
   // As cloudflared 2026.11.2 does: its error handler prints the request's error as a bare line, with no level.
   say('INF', 'Requesting new quick Tunnel on trycloudflare.com...');
   process.stderr.write('quick tunnel provisioning failed with status 429\n', () => process.exit(1));
+} else if (mode === 'ended-before-lines') {
+  // Its end is seen first; its last lines come after it, as Node allows. A process left behind (detached, so that no
+  // job ends it with this one) holds its standard error open and writes them once this one has gone.
+  const late = [
+    'INF Requesting new quick Tunnel on trycloudflare.com...',
+    `INF |  ${url.padEnd(90)}|`,
+    'INF Registered tunnel connection connIndex=0 connection=0f6e1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b event=0 ip=198.41.200.13 location=ams08 protocol=quic',
+  ].map((line) => `${now()} ${line}\n`).join('');
+  spawn(process.execPath, ['-e', 'setTimeout(() => process.stderr.write(process.env.FAKE_LATE_LINES), 500)'], { env: { ...process.env, FAKE_LATE_LINES: late }, stdio: ['ignore', 'ignore', 'inherit'], detached: true }).unref();
+  process.exit(1);
+} else if (mode === 'registered-at-kill') {
+  // A connection registered just as it is ended: the line is printed as the program goes.
+  setTimeout(() => {
+    banner();
+    process.on('SIGTERM', () => {
+      registered();
+      process.stderr.write('', () => process.exit(0));
+    });
+  }, 300);
 } else if (mode !== 'silent') {
   setTimeout(() => {
     banner();

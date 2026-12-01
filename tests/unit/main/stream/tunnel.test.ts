@@ -93,6 +93,23 @@ test("Cloudflare refusing new quick tunnels for now (429) is recognised in cloud
     'INF Requesting new quick Tunnel on trycloudflare.com...']) expect(isBusyLine(line), line).toBe(false);
 });
 
+// Node may report a program's end before the last lines it printed have been read. A ready answer then would be for
+// a program that has gone, with no 'exit' to follow: the HUD would say LIVE for good.
+test('a program whose end is seen before its last lines is a failure, even when those lines hold its link and a registered connection', async () => {
+  const { t, pidFile } = setUp('ended-before-lines');
+  const exits: unknown[] = []; t.on('exit', (c: unknown) => exits.push(c));
+  expect(await t.start('http://127.0.0.1:1234')).toEqual({ ok: false, problem: 'tunnel-failed', detail: 'exit code 1' });
+  expect(t.lastLines.some((l) => parseTunnelUrl(l) !== null)).toBe(true); expect(t.lastLines.some(isRegisteredLine)).toBe(true); // read, after its end
+  expect(t.running).toBe(false); expect(existsSync(pidFile)).toBe(false); expect(exits).toEqual([]);
+});
+
+// On Windows, ending the program gives it no moment to print anything.
+test.skipIf(process.platform === 'win32')('a registered connection read after the time limit has ended the program is a timeout, not ready', async () => {
+  const { t } = setUp('registered-at-kill', {}, { readyMs: 1000 });
+  expect(await t.start('http://127.0.0.1:1234')).toMatchObject({ ok: false, problem: 'tunnel-timeout' });
+  expect(t.lastLines.some(isRegisteredLine)).toBe(true); expect(t.running).toBe(false);
+});
+
 test('busy: told apart from other failures, saying it is Cloudflare refusing new links for now', async () => {
   const { t, pidFile } = setUp('busy');
   expect(await t.start('http://127.0.0.1:1234')).toEqual({ ok: false, problem: 'tunnel-busy', detail: 'quick tunnel provisioning failed with status 429' });
