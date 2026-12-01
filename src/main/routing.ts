@@ -133,6 +133,10 @@ export class RoutingManager extends EventEmitter {
   private lastDefaults = -Infinity;
   /** Routed apps' processes not yet on the cable, with when they were first routed. */
   private readonly routedAt = new Map<number, number>();
+  /** The apps (file names in lower case) chosen while MiniDJ held the cable, and so sent into it. */
+  private readonly sentThrough = new Set<string>();
+  /** Processes of apps not chosen whose route MiniDJ cleared while holding: each is cleared once. */
+  private readonly sentBack = new Set<number>();
   private lastSessions: SessionInfo[] = [];
 
   private busy: Promise<void> | null = null;
@@ -509,6 +513,8 @@ export class RoutingManager extends EventEmitter {
     this.lastPoll = -Infinity;
     this.lastDefaults = now;
     this.routedAt.clear();
+    this.sentThrough.clear();
+    this.sentBack.clear();
     this.problem = null;
   }
 
@@ -556,7 +562,11 @@ export class RoutingManager extends EventEmitter {
     } catch (e) {
       this.report(e);
     }
-    for (const pid of new Set(sessions.filter((s) => this.isRouted(s)).map((s) => s.pid))) {
+    // Also an app chosen earlier in this hold and no longer chosen, and any app playing into the cable.
+    const gone = (s: SessionInfo) => this.isRouted(s) || this.sentThrough.has(s.exe.toLowerCase()) || this.onCable(s);
+    this.sentThrough.clear();
+    this.sentBack.clear();
+    for (const pid of new Set(sessions.filter(gone).map((s) => s.pid))) {
       try {
         await this.ctl.routeClear(pid);
       } catch (e) {
@@ -641,7 +651,11 @@ export class RoutingManager extends EventEmitter {
     const sessions = await this.ctl.sessions();
     this.lastSessions = sessions;
     const wanted = sessions.filter((s) => this.isRouted(s));
-    const onCableSession = (s: SessionInfo): boolean => this.renderId !== null && s.deviceId === this.renderId;
+    const onCableSession = (s: SessionInfo): boolean => this.onCable(s);
+    for (const s of wanted) {
+      this.sentThrough.add(s.exe.toLowerCase());
+      this.sentBack.delete(s.pid);
+    }
     const elsewhere = new Set<number>();
     for (const pid of new Set(wanted.map((s) => s.pid))) {
       const own = wanted.filter((s) => s.pid === pid);
@@ -658,9 +672,39 @@ export class RoutingManager extends EventEmitter {
         this.report(e);
       }
     }
+    // An app no longer chosen goes back to its own device: one sent into the cable earlier in this hold, or
+    // any app found playing into it (a route Windows remembered from before it was unticked).
+    await this.sendBack(sessions.filter((s) => !this.isRouted(s) && !this.sentBack.has(s.pid)
+      && (this.sentThrough.has(s.exe.toLowerCase()) || this.onCable(s))));
     this.apps = [...new Set(wanted.map((s) => s.exe))];
     const stuck = [...this.routedAt.values()].some((t) => now - t >= NOT_FOLLOWING_AFTER_MS);
     this.problem = stuck ? 'not-following' : null;
+  }
+
+  /** Clears the routes of these sessions' processes, so that each plays on its own device again. Best effort. */
+  private async sendBack(sessions: SessionInfo[]): Promise<void> {
+    const exes: string[] = [];
+    for (const pid of new Set(sessions.map((s) => s.pid))) {
+      try {
+        await this.ctl.routeClear(pid);
+      } catch (e) {
+        this.report(e);
+        continue;
+      }
+      this.sentBack.add(pid);
+      const exe = sessions.find((s) => s.pid === pid)!.exe;
+      if (!exes.includes(exe)) exes.push(exe);
+    }
+    if (exes.length > 0) {
+      // Like the remembered routes' line, it must not stand in for the last refusal, which is told once.
+      const last = this.lastEvent;
+      this.event(`sent ${exes.join(', ')} back to its own output: not among the apps sent through MiniDJ`);
+      this.lastEvent = last;
+    }
+  }
+
+  private onCable(s: SessionInfo): boolean {
+    return this.renderId !== null && s.deviceId === this.renderId;
   }
 
   private isRouted(s: SessionInfo): boolean {

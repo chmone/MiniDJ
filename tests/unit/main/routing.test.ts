@@ -845,3 +845,42 @@ test('another input chosen while the engine has stopped takes nothing when the e
   for (clock.t = 1000; clock.t <= 10000; clock.t += 500) { m.onEngine(eng(true)); await m.tick(); }
   expect(f.calls).toEqual([]); expect(m.state.holding).toBe(false);
 });
+
+// Review of pull request #1: an app unticked while MiniDJ held the cable kept its route into the cable, so
+// its sound went on through MiniDJ (its effects, a recording and Go Live), also after a quit.
+/** As Windows does for an app that follows: a cleared route puts the app's sessions back on its own device. */
+class Moves extends Fake { override async routeClear(pid: number) { const r = await super.routeClear(pid); for (const s of this.sessionsNow) if (s.pid === pid && s.deviceId === 'cable') { s.deviceId = 'spk'; s.device = 'Speakers'; } return r; } }
+test('an app unticked while MiniDJ holds the cable goes back to its own device on the next poll, and is cleared once', async () => {
+  const f = new Moves(); f.sessionsNow = [spotify()]; const apps = ['spotify.exe'];
+  const { m, at } = make(f, apps); await m.start(); await at(0, eng(true)); await at(2000, eng(true));
+  expect(f.sessionsNow[0]!.deviceId).toBe('cable');
+  apps.length = 0; f.calls.length = 0;
+  await at(4000, eng(true));
+  expect(f.calls).toEqual(['clear 10']); expect(f.sessionsNow[0]!.deviceId).toBe('spk');
+  expect(m.state).toMatchObject({ holding: true, apps: [], problem: null });
+  await at(6000, eng(true)); await at(8000, eng(true));
+  expect(f.calls).toEqual(['clear 10']);
+});
+test('an app ticked again after being unticked is routed again, and cleared again when unticked', async () => {
+  const f = new Moves(); f.sessionsNow = [spotify()]; const apps = ['spotify.exe'];
+  const { m, at } = make(f, apps); await m.start(); await at(0, eng(true)); await at(2000, eng(true));
+  apps.length = 0; await at(4000, eng(true));
+  apps.push('spotify.exe'); f.calls.length = 0; await at(6000, eng(true));
+  expect(f.calls).toEqual(['set 10']);
+  apps.length = 0; await at(8000, eng(true));
+  expect(f.calls).toEqual(['set 10', 'clear 10']);
+});
+test('an app that is not ticked but plays into the cable, by a route Windows remembered, goes back to its own device', async () => {
+  const f = new Moves(); f.sessionsNow = [spotify(), { pid: 12, exe: 'Discord.exe', device: 'CABLE Input', deviceId: 'cable', active: true }];
+  const { m, at } = make(f); await m.start(); await at(0, eng(true)); await at(2000, eng(true));
+  expect(f.calls).toContain('clear 12'); expect(f.calls).not.toContain('set 12');
+  expect(f.sessionsNow[1]!.deviceId).toBe('spk');
+  expect(m.state).toMatchObject({ holding: true, apps: ['Spotify.exe'] });
+});
+test('quitting right after an app is unticked still clears the route MiniDJ gave it', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; const apps = ['spotify.exe'];
+  const { m, at } = make(f, apps); await m.start(); await at(0, eng(true)); await at(2000, eng(true));
+  apps.length = 0; f.calls.length = 0;
+  await m.stop();
+  expect(f.calls).toEqual(['clear 10', 'off']);
+});
