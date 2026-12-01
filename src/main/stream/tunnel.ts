@@ -3,10 +3,12 @@
 // the job Node puts its children in (R-s7); its process id waits in a file while it runs, so the next start can
 // end one left over, and the app's last moment ends any still running. Its output stays in memory (the last 50
 // lines) and is written nowhere; its home folder is its own, so a user's own .cloudflared set-up is never read,
-// and no TUNNEL_* variable reaches it (R-p12). No Electron import.
+// and no TUNNEL_* variable reaches it (R-p12). While its link is up, cloudflared's own readiness answer (on a
+// loopback port of its own) is asked every second whether it still has a connection to Cloudflare. No Electron import.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { get as httpGet, type ClientRequest } from 'node:http';
 import { createInterface } from 'node:readline';
 import type { LiveProblem } from '../../shared/stream';
 import { scrubTunnelLine } from './scrub';
@@ -31,6 +33,14 @@ export interface TunnelOptions {
 export const TUNNEL_LINES_KEPT = 50;
 const READY_MS = 30000;
 const STOP_WAIT_MS = 2000;
+/** How often a ready tunnel's connection to Cloudflare is asked about, and how long one question may take. */
+export const CONNECTION_ASK_EVERY_MS = 1000;
+const CONNECTION_ASK_MS = 2000;
+/**
+ * Where cloudflared's metrics server listens: 127.0.0.1 and a free port, so only this PC can ask it, and it never
+ * takes the fixed ports (20241 to 20245) of a cloudflared the owner runs themselves.
+ */
+const METRICS_AT = '127.0.0.1:0';
 
 /** Every tunnel program running, for the app's last moment. */
 const runningChildren = new Set<ChildProcess>();
@@ -57,6 +67,16 @@ export function parseTunnelUrl(line: string): string | null {
 
 export function isRegisteredLine(line: string): boolean {
   return /Registered tunnel connection/.test(line);
+}
+
+/**
+ * The port of cloudflared's metrics server, from its line "Starting metrics server on 127.0.0.1:<port>/metrics";
+ * null for any other line, and for any address but 127.0.0.1 (only this PC's own loopback is ever asked).
+ */
+export function parseMetricsPort(line: string): number | null {
+  const m = /Starting metrics server on 127\.0\.0\.1:(\d{1,5})\/metrics/.exec(line);
+  const port = m ? Number(m[1]) : 0;
+  return port >= 1 && port <= 65535 ? port : null;
 }
 
 /** Whether `pid` is still running as the tunnel program: on Windows by its image name, elsewhere by its command line. */
@@ -109,7 +129,11 @@ export function cleanUpLeftoverTunnel(pidFile: string, programName: string, deps
   }
 }
 
-/** Emits 'exit' (code: number | null) when a ready tunnel's program ends by itself (never after stop()). */
+/**
+ * Emits 'exit' (code: number | null) when a ready tunnel's program ends by itself (never after stop()), and, while
+ * a ready tunnel's program runs, 'connection' (connected: boolean) whenever its connection to Cloudflare goes or
+ * comes back (it starts connected).
+ */
 export class Tunnel extends EventEmitter {
   private child: ChildProcess | null = null;
   /** The end of a program being stopped, while it is under way. */
@@ -117,6 +141,8 @@ export class Tunnel extends EventEmitter {
   private lines: string[] = [];
   /** Children being ended on purpose: their end is not news. */
   private readonly stopping = new WeakSet<ChildProcess>();
+  /** The watch on the ready program's connection to Cloudflare (see watchConnection). */
+  private watch: { child: ChildProcess; timer: ReturnType<typeof setInterval>; asking: ClientRequest | null; connected: boolean } | null = null;
 
   constructor(private readonly o: TunnelOptions) {
     super();
@@ -145,7 +171,7 @@ export class Tunnel extends EventEmitter {
     for (const [k, v] of Object.entries(this.o.env ?? process.env)) if (!/^TUNNEL_/i.test(k)) env[k] = v;
     env.HOME = this.o.homeDir;
     env.USERPROFILE = this.o.homeDir;
-    const args = ['tunnel', '--no-autoupdate', '--url', localUrl];
+    const args = ['tunnel', '--no-autoupdate', '--metrics', METRICS_AT, '--url', localUrl];
     const script = program.toLowerCase().endsWith('.mjs');
     if (script) env.ELECTRON_RUN_AS_NODE = '1';
     this.lines = [];
@@ -156,6 +182,8 @@ export class Tunnel extends EventEmitter {
       let timedOut = false;
       let url: string | null = null;
       let registered = false;
+      let ready = false;
+      let metricsPort: number | null = null;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const finish = (r: TunnelStart) => {
         if (settled) return;
@@ -186,13 +214,20 @@ export class Tunnel extends EventEmitter {
         this.lines.push(line);
         if (this.lines.length > TUNNEL_LINES_KEPT) this.lines.splice(0, this.lines.length - TUNNEL_LINES_KEPT);
         url ??= parseTunnelUrl(line);
+        metricsPort ??= parseMetricsPort(line);
         if (isRegisteredLine(line)) registered = true;
-        if (url !== null && registered) finish({ ok: true, url, ms: Math.round(performance.now() - t0) });
+        if (!settled && url !== null && registered) {
+          ready = true;
+          finish({ ok: true, url, ms: Math.round(performance.now() - t0) });
+        }
+        // Once its link is up (and its metrics port known), its connection to Cloudflare is watched.
+        if (ready && metricsPort !== null) this.watchConnection(child, metricsPort);
       };
       createInterface({ input: child.stdout! }).on('line', onLine);
       createInterface({ input: child.stderr! }).on('line', onLine);
       child.once('exit', (code) => {
         runningChildren.delete(child);
+        this.unwatch(child);
         if (this.child === child) {
           this.child = null;
           this.removePidFile();
@@ -230,6 +265,7 @@ export class Tunnel extends EventEmitter {
     if (child === null) return this.ending ?? Promise.resolve();
     this.child = null;
     this.stopping.add(child);
+    this.unwatch(child);
     const ending = (async () => {
       if (child.exitCode === null && child.signalCode === null) {
         await new Promise<void>((resolve) => {
@@ -260,6 +296,50 @@ export class Tunnel extends EventEmitter {
       if (this.ending === ending) this.ending = null;
     });
     return ending;
+  }
+
+  /**
+   * While `child`'s link is up: asks its readiness answer (GET /ready on its metrics port: 200 while it has a
+   * connection to Cloudflare, 503 while it has none) every second, and emits 'connection' whenever that changes. A
+   * question not answered within 2 s counts as no connection. Nothing of it is kept or written anywhere.
+   */
+  private watchConnection(child: ChildProcess, port: number): void {
+    if (this.watch?.child === child || this.child !== child) return;
+    this.unwatch();
+    const w = { child, timer: setInterval(() => ask(), CONNECTION_ASK_EVERY_MS), asking: null as ClientRequest | null, connected: true };
+    w.timer.unref?.();
+    this.watch = w;
+    const ask = () => {
+      if (w.asking !== null || this.watch !== w) return;
+      let answered = false;
+      const answer = (connected: boolean) => {
+        if (answered) return;
+        answered = true;
+        w.asking = null;
+        if (this.watch !== w || connected === w.connected) return;
+        w.connected = connected;
+        this.emit('connection', connected);
+      };
+      const req = httpGet({ host: '127.0.0.1', port, path: '/ready', agent: false, timeout: CONNECTION_ASK_MS }, (res) => {
+        res.resume();
+        answer(res.statusCode === 200);
+      });
+      req.on('timeout', () => {
+        req.destroy();
+        answer(false);
+      });
+      req.on('error', () => answer(false));
+      w.asking = req;
+    };
+  }
+
+  /** Ends the connection watch (only `child`'s, when given). */
+  private unwatch(child?: ChildProcess): void {
+    const w = this.watch;
+    if (w === null || (child !== undefined && w.child !== child)) return;
+    this.watch = null;
+    clearInterval(w.timer);
+    w.asking?.destroy();
   }
 
   /** The program's last error line, scrubbed of links and addresses, or null. */

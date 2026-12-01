@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { cleanUpLeftoverTunnel, endTunnelsForExit, isRegisteredLine, parseTunnelUrl, Tunnel, type TunnelOptions } from '../../../../src/main/stream/tunnel';
+import { cleanUpLeftoverTunnel, endTunnelsForExit, isRegisteredLine, parseMetricsPort, parseTunnelUrl, Tunnel, type TunnelOptions } from '../../../../src/main/stream/tunnel';
 
 const FAKE = resolve(import.meta.dirname, '../../../support/fake-cloudflared.mjs');
 const LINK = /^https:\/\/test-[a-z0-9]{8}\.trycloudflare\.com$/;
@@ -47,6 +47,12 @@ test('the link is the first trycloudflare.com address, never the API’s; a regi
   expect(isRegisteredLine('INF Requesting new quick Tunnel on trycloudflare.com...')).toBe(false);
 });
 
+test("cloudflared's metrics port is read from its own line, and only ever on 127.0.0.1", () => {
+  expect(parseMetricsPort('2026-12-01T10:00:01Z INF Starting metrics server on 127.0.0.1:53817/metrics')).toBe(53817);
+  for (const line of ['INF Starting metrics server on [::1]:20241/metrics', 'INF Starting metrics server on 0.0.0.0:20241/metrics', 'INF Starting metrics server on 192.168.1.5:20241/metrics',
+    'INF Starting metrics server on 127.0.0.1:0/metrics', 'INF Starting metrics server on 127.0.0.1:99999/metrics', 'INF Registered tunnel connection connIndex=0']) expect(parseMetricsPort(line), line).toBeNull();
+});
+
 test('a tunnel is ready with its link once a connection is registered, and runs with a home of its own and no TUNNEL_ variables', async () => {
   const { t, log, homeDir, pidFile } = setUp('');
   mkdirSync(homeDir, { recursive: true }); writeFileSync(join(homeDir, 'config.yaml'), 'tunnel: someone-elses');
@@ -54,7 +60,7 @@ test('a tunnel is ready with its link once a connection is registered, and runs 
   expect(r.ok).toBe(true); if (!r.ok) return;
   expect(r.url).toMatch(LINK); expect(r.ms).toBeLessThan(3000);
   const start = events(log).find((e) => e.event === 'start')!;
-  expect(start.args).toEqual(['tunnel', '--no-autoupdate', '--url', 'http://127.0.0.1:1234']);
+  expect(start.args).toEqual(['tunnel', '--no-autoupdate', '--metrics', '127.0.0.1:0', '--url', 'http://127.0.0.1:1234']);
   expect(start.home).toEqual({ HOME: homeDir, USERPROFILE: homeDir }); expect(start.tunnelVars).toEqual([]);
   expect(existsSync(join(homeDir, 'config.yaml'))).toBe(false);
   expect(Number(readFileSync(pidFile, 'utf8'))).toBe(start.pid);
@@ -103,6 +109,21 @@ test('a ready tunnel whose program ends by itself says so once; the next one sta
   const again = new Tunnel({ program: FAKE, homeDir: join(dir, 'tunnel-home'), pidFile, env: { ...process.env, FAKE_CLOUDFLARED: 'die-later', FAKE_CLOUDFLARED_LOG: log, FAKE_CLOUDFLARED_DIE_MS: '500' } }); tunnels.push(again);
   expect((await again.start('http://127.0.0.1:1234')).ok).toBe(true);
   await sleep(1500); expect(again.running).toBe(true); expect(exits).toEqual([1]);
+});
+
+test("a ready tunnel's connection to Cloudflare is watched through its readiness answer: lost and staying lost, then back; nothing after stop", async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'minidj-tunnel-')); const connection = join(dir, 'connection');
+  const { t } = setUp('', { FAKE_CLOUDFLARED_CONNECTION: connection });
+  const seen: boolean[] = []; t.on('connection', (c: boolean) => seen.push(c));
+  const until = async (n: number, ms: number) => { const end = Date.now() + ms; while (seen.length < n && Date.now() < end) await sleep(50); };
+  expect((await t.start('http://127.0.0.1:1234')).ok).toBe(true);
+  expect(t.lastLines.some((l) => parseMetricsPort(l) !== null)).toBe(true);
+  await sleep(1500); expect(seen).toEqual([]); // connected, as at the start: nothing to say
+  writeFileSync(connection, 'down'); await until(1, 4000); expect(seen).toEqual([false]);
+  await sleep(2500); expect(seen).toEqual([false]); // still lost: said once
+  writeFileSync(connection, 'up'); await until(2, 4000); expect(seen).toEqual([false, true]);
+  await t.stop();
+  writeFileSync(connection, 'down'); await sleep(2500); expect(seen).toEqual([false, true]);
 });
 
 test('stop ends it, says nothing, and removes the pid file', async () => {

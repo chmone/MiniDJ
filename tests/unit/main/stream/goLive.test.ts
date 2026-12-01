@@ -120,6 +120,43 @@ test('the program ending while live drops the link and tries again at once, afte
   expect(h.logs()).toContain('Go Live: the public link dropped; making a new one');
 });
 
+// The public link's program loses its connection to Cloudflare (an internet drop) but keeps running and its link.
+test('a few seconds without a connection says link-dropped and keeps the link; plain LIVE comes back with the connection; a blip says nothing; nothing is logged', async () => {
+  const h = harness(); h.tunnel.answers.push({ ok: true, url: U1, ms: 300 }); h.g.start(); await vi.advanceTimersByTimeAsync(0);
+  let n = 0; const wait = async (ms: number) => { for (let t = 0; t < ms; t += 500) { h.g.onSegment(seg(7, n++)); await vi.advanceTimersByTimeAsync(500); } };
+  await wait(2000); const logged = h.logs().length; const published = h.states.length;
+  h.tunnel.emit('connection', false); await wait(3000); h.tunnel.emit('connection', true); await wait(3000);
+  expect(h.states.slice(published).map((s) => s.problem)).not.toContain('link-dropped');
+  h.tunnel.emit('connection', false); await wait(4500); expect(h.g.state.problem).toBeNull();
+  await wait(1500); expect(h.g.state).toEqual({ status: 'live', url: U1, lanUrl: null, listeners: 0, problem: 'link-dropped' });
+  await wait(30000); expect(h.g.state.problem).toBe('link-dropped');
+  // Nothing is restarted: the program reconnects by itself, with the same link.
+  expect(h.tunnel.start).toHaveBeenCalledTimes(1); expect(h.tunnel.stop).not.toHaveBeenCalled();
+  h.tunnel.emit('connection', true); expect(h.g.state).toEqual({ status: 'live', url: U1, lanUrl: null, listeners: 0, problem: null });
+  expect(h.states.at(-1)).toEqual(h.g.state); expect(h.deps.copy.mock.calls).toEqual([[U1]]);
+  expect(h.logs().length).toBe(logged);
+});
+
+test('link-dropped from a lost connection sits above no-sound (R-p11), and counts only while the public link is up', async () => {
+  const h = harness(); h.tunnel.answers.push({ ok: true, url: U1, ms: 300 }); h.g.start(); await vi.advanceTimersByTimeAsync(0);
+  h.tunnel.emit('connection', false); await vi.advanceTimersByTimeAsync(6000);
+  expect(h.g.state.problem).toBe('link-dropped');
+  h.tunnel.emit('connection', true); expect(h.g.state.problem).toBe('no-sound');
+  // On the Wi-Fi alone, or with a failed tunnel, there is no public link to lose.
+  const w = harness({ lan: true }); w.g.start({ wifiOnly: true }); await vi.advanceTimersByTimeAsync(0);
+  w.tunnel.emit('connection', false); for (let i = 0; i < 12; i++) { w.g.onSegment(seg(7, i)); await vi.advanceTimersByTimeAsync(500); }
+  expect(w.g.state).toMatchObject({ status: 'live', problem: null });
+  // While a new link is being made after the program ended, and once it is up, an old 'no connection' does not count.
+  const r = harness(); r.tunnel.answers.push({ ok: true, url: U1, ms: 300 }); r.g.start(); await vi.advanceTimersByTimeAsync(0);
+  const held2 = held(); r.tunnel.answers.push(held2.promise);
+  r.tunnel.emit('exit', 1); await vi.advanceTimersByTimeAsync(0); r.tunnel.emit('connection', false);
+  held2.resolve({ ok: true, url: U2, ms: 300 });
+  for (let i = 0; i < 14; i++) { r.g.onSegment(seg(7, i)); await vi.advanceTimersByTimeAsync(500); }
+  expect(r.g.state).toMatchObject({ status: 'live', url: U2, problem: 'link-changed' });
+  // After Stop, nothing.
+  r.g.stop(); r.tunnel.emit('connection', false); await vi.advanceTimersByTimeAsync(7000); expect(r.g.state).toEqual({ status: 'off', url: null, lanUrl: null, listeners: 0, problem: null });
+});
+
 test('after the third failed try, the stream goes on on the Wi-Fi if it is on, else it fails', async () => {
   for (const lan of [true, false]) {
     const h = harness({ lan }); h.tunnel.answers.push({ ok: true, url: U1, ms: 300 }); h.g.start(); await vi.advanceTimersByTimeAsync(0);

@@ -16,13 +16,13 @@ test('the count and the upload lines', () => {
   expect(uploadLine(256, 25)).toBe('A full room uses about 7.0 Mbit/s of upload.');
   expect(uploadLine(320, 100)).toBe('A full room uses about 35.2 Mbit/s of upload.');
 });
-test('every problem has its words from the design', () => {
+test('every problem has its words from the design (link-dropped true for a lost connection as for a new link)', () => {
   expect(PROBLEM_WORDS).toEqual({
     'tunnel-missing': 'The program that makes the link is missing. Reinstalling MiniDJ puts it back (some antivirus programs remove it).',
     'tunnel-blocked': 'Windows would not start the program that makes the link. An antivirus program may be blocking it.',
     'tunnel-failed': 'Cloudflare could not make a link. Check the internet connection, then try again.',
     'tunnel-timeout': 'Cloudflare did not answer within 30 seconds. Check the internet connection, then try again.',
-    'link-dropped': 'The link stopped working. Making a new one…',
+    'link-dropped': 'The link stopped working. Trying to get it back…',
     'link-changed': 'The link has changed. Send your friends the new one.',
     'no-sound': 'No sound is reaching the stream.',
     'no-network': 'No home network found for a Wi-Fi link.',

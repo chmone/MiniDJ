@@ -1,6 +1,8 @@
 // A stand-in for cloudflared's quick tunnel, for tests on any platform. MiniDJ runs it (in a test run, as
-// MINIDJ_TUNNEL_PROGRAM) the way it runs cloudflared: `fake-cloudflared.mjs tunnel --no-autoupdate --url <u>`,
-// with Electron's own Node. Like cloudflared it writes its lines to standard error.
+// MINIDJ_TUNNEL_PROGRAM) the way it runs cloudflared: `fake-cloudflared.mjs tunnel --no-autoupdate --metrics
+// 127.0.0.1:0 --url <u>`, with Electron's own Node. Like cloudflared it writes its lines to standard error, and
+// with --metrics it serves cloudflared's readiness answer (GET /ready: 200 with a connection, 503 without) and
+// says where ("Starting metrics server on 127.0.0.1:<port>/metrics").
 //
 //   FAKE_CLOUDFLARED       unset: after 300 ms the quick-tunnel banner with https://test-<8>.trycloudflare.com,
 //                          then a registered connection, then it waits to be killed;
@@ -8,10 +10,13 @@
 //                          die: an error line holding a URL, an address and a location=, then exit 1;
 //                          die-later: as unset, then (only if the log has no earlier death) dies after
 //                          FAKE_CLOUDFLARED_DIE_MS (1500) with an error line and exit 1.
+//   FAKE_CLOUDFLARED_CONNECTION  a file: once connected, while it reads "down" the connection is lost (and stays
+//                          lost, as when the internet drops), and when it no longer does the connection comes back.
 //   FAKE_CLOUDFLARED_LOG   a file: one JSON line per event ({ pid, event: 'start' | 'ready' | 'died', ... }).
 //   FAKE_CLOUDFLARED_LINES first prints that many lines `INF line <i>`.
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 
 const mode = process.env.FAKE_CLOUDFLARED ?? '';
 const logFile = process.env.FAKE_CLOUDFLARED_LOG;
@@ -55,19 +60,62 @@ function exitWith(code, level, text) {
   process.stderr.write('', () => process.exit(code));
 }
 
+// cloudflared's metrics server, at --metrics (only its readiness answer is served here).
+let connected = false;
+const connectorId = randomUUID();
+const metricsAt = process.argv.indexOf('--metrics') >= 0 ? process.argv[process.argv.indexOf('--metrics') + 1] : null;
+function startMetrics(then) {
+  if (!metricsAt) { then(); return; }
+  const at = metricsAt.lastIndexOf(':');
+  const server = createServer((req, res) => {
+    if (req.url !== '/ready') { res.writeHead(404); res.end(); return; }
+    const status = connected ? 200 : 503;
+    res.writeHead(status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ status, readyConnections: connected ? 1 : 0, connectorId }));
+  });
+  server.listen(Number(metricsAt.slice(at + 1)), metricsAt.slice(0, at), () => {
+    say('INF', `Starting metrics server on ${metricsAt.slice(0, at)}:${server.address().port}/metrics`);
+    then();
+  });
+}
+const registered = () => say('INF', 'Registered tunnel connection connIndex=0 connection=0f6e1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b event=0 ip=198.41.200.13 location=ams08 protocol=quic');
+/** Follows FAKE_CLOUDFLARED_CONNECTION: the connection lost while it reads "down", back when it does not. */
+function followConnectionFile() {
+  const file = process.env.FAKE_CLOUDFLARED_CONNECTION;
+  if (!file) return;
+  setInterval(() => {
+    let down = false;
+    try { down = readFileSync(file, 'utf8').trim() === 'down'; } catch { /* no file: connected */ }
+    if (down === !connected) return;
+    connected = !down;
+    if (down) {
+      say('ERR', 'Serve tunnel error error="timeout: no recent network activity" connIndex=0 event=0 ip=198.41.200.13');
+      say('INF', 'Retrying connection in up to 2s connIndex=0 event=0 ip=198.41.200.13');
+      log('disconnected');
+    } else {
+      registered();
+      log('reconnected');
+    }
+  }, 200);
+}
+
 if (mode === 'die') {
   exitWith(1, 'ERR', 'failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": dial tcp 198.41.192.7:443: i/o timeout location=fra12');
 } else if (mode !== 'silent') {
   setTimeout(() => {
     banner();
-    if (mode === 'no-connection') return;
-    say('INF', 'Registered tunnel connection connIndex=0 connection=0f6e1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b event=0 ip=198.41.200.13 location=ams08 protocol=quic');
-    log('ready', { url });
-    if (mode === 'die-later' && !diedBefore()) {
-      setTimeout(() => {
-        log('died');
-        exitWith(1, 'ERR', 'Connection terminated error="EOF" connIndex=0');
-      }, Number(process.env.FAKE_CLOUDFLARED_DIE_MS ?? 1500));
-    }
+    startMetrics(() => {
+      if (mode === 'no-connection') return;
+      connected = true;
+      registered();
+      log('ready', { url });
+      followConnectionFile();
+      if (mode === 'die-later' && !diedBefore()) {
+        setTimeout(() => {
+          log('died');
+          exitWith(1, 'ERR', 'Connection terminated error="EOF" connIndex=0');
+        }, Number(process.env.FAKE_CLOUDFLARED_DIE_MS ?? 1500));
+      }
+    });
   }, 300);
 }

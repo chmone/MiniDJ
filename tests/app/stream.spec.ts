@@ -2,7 +2,7 @@
 // (tests/support/fake-cloudflared.mjs); the listener page opens in Playwright's Chromium at the stream's loopback
 // address and plays the app's real stream of the test signal (440 Hz on the left, 620 Hz on the right).
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
-import { lstatSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -192,6 +192,38 @@ test('a tunnel that dies later gives a new link, shown but not copied, and the m
     expect(await clipboardText(h)).toBe(b);
     expect((await live(h)).problem).toBeNull();
     await expect.poll(() => colourOf(hud, 'live-mark-text'), { timeout: 4000 }).toBe(HOT);
+  } finally {
+    await h.close();
+  }
+});
+
+test("while the link's program has no connection to Cloudflare, the HUD and the panel say the link stopped working, and plain LIVE comes back with it", async () => {
+  const connection = join(dir, 'connection');
+  const t = tunnelEnv('', { FAKE_CLOUDFLARED_CONNECTION: connection });
+  const h = await launchApp({ fakeCapture: wav, env: t.env });
+  try {
+    const hud = await h.windowByPath('/hud/');
+    await command(h, { cmd: 'goLive' });
+    const panel = await h.windowByPath('/live/');
+    const url = (await goneLive(h)).url!;
+    await expect.poll(() => colourOf(hud, 'live-mark-text'), { timeout: 5000 }).toBe(HOT);
+    // The internet drops: the program keeps running, and its link, but has no connection.
+    writeFileSync(connection, 'down');
+    await new Promise((r) => setTimeout(r, 2000));
+    expect((await live(h)).problem).toBeNull(); // a few seconds first: a blip says nothing
+    await expect.poll(async () => (await live(h)).problem, { timeout: 10000 }).toBe('link-dropped');
+    expect((await live(h)).url).toBe(url);
+    await expect.poll(() => colourOf(hud, 'live-mark-text'), { timeout: 4000 }).toBe(AMBER);
+    await expect(panel.getByTestId('live-status')).toHaveText(PROBLEM_WORDS['link-dropped']);
+    await expect(panel.getByTestId('live-link')).toHaveValue(url);
+    // The internet comes back: plain LIVE, the same link, from the same program.
+    writeFileSync(connection, 'up');
+    await expect.poll(async () => (await live(h)).problem, { timeout: 5000 }).toBeNull();
+    await expect.poll(() => colourOf(hud, 'live-mark-text'), { timeout: 4000 }).toBe(HOT);
+    await expect(panel.getByTestId('live-status')).toHaveText('Live. Send your friends the link.');
+    expect((await live(h)).url).toBe(url);
+    expect(fakePids(t.log).length).toBe(1);
+    expect(await clipboardText(h)).toBe(url);
   } finally {
     await h.close();
   }

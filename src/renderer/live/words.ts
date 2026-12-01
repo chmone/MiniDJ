@@ -7,7 +7,9 @@ export const PROBLEM_WORDS: Record<LiveProblem, string> = {
   'tunnel-blocked': 'Windows would not start the program that makes the link. An antivirus program may be blocking it.',
   'tunnel-failed': 'Cloudflare could not make a link. Check the internet connection, then try again.',
   'tunnel-timeout': 'Cloudflare did not answer within 30 seconds. Check the internet connection, then try again.',
-  'link-dropped': 'The link stopped working. Making a new one…',
+  // True both when the link's program has lost its connection (the same link comes back) and when it ended (a new
+  // link is made, and link-changed then says so).
+  'link-dropped': 'The link stopped working. Trying to get it back…',
   'link-changed': 'The link has changed. Send your friends the new one.',
   'no-sound': 'No sound is reaching the stream.',
   'no-network': 'No home network found for a Wi-Fi link.',
