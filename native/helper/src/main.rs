@@ -30,7 +30,22 @@ fn main() {
             exit(1);
         }
         Ok(cli::Command::Version) => println!("{}", version_json()),
-        Ok(cmd) => exit(run_platform(&cmd)),
+        Ok(cmd) => {
+            if let Some(message) = refusal(&cmd, std::env::var("MINIDJ_TEST").ok().as_deref()) {
+                print_error(message);
+                exit(1);
+            }
+            exit(run_platform(&cmd))
+        }
+    }
+}
+
+/// Why `cmd` must not run, if it must not, on every platform and before anything is touched:
+/// `test freeze` runs only in a test run (`test` is MINIDJ_TEST).
+fn refusal(cmd: &cli::Command, test: Option<&str>) -> Option<&'static str> {
+    match cmd {
+        cli::Command::Freeze { .. } => testhooks::freeze_refusal(test),
+        _ => None,
     }
 }
 
@@ -67,4 +82,13 @@ fn run_platform(cmd: &cli::Command) -> i32 {
             1
         }
     }
+}
+
+#[cfg(test)] mod tests { use super::*;
+  #[test] fn only_test_freeze_is_refused_and_only_outside_a_test_run() {
+    let freeze = cli::Command::Freeze { exe: "MiniDJ.exe".into(), ms: 100 };
+    for v in [None, Some("0"), Some("")] { assert_eq!(refusal(&freeze, v), Some(testhooks::FREEZE_REFUSED), "{v:?}"); }
+    assert_eq!(refusal(&freeze, Some("1")), None);
+    for other in [cli::Command::Devices, cli::Command::Sessions, cli::Command::Tone { hz: 440.0, seconds: 1.0 }] { assert_eq!(refusal(&other, None), None, "{other:?}"); }
+  }
 }
