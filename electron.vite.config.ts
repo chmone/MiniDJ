@@ -9,7 +9,7 @@ export default defineConfig({
   renderer: {
     root: 'src/renderer',
     plugins: [react()],
-    build: { rollupOptions: { input: { engine: resolve('src/renderer/engine/index.html'), hud: resolve('src/renderer/hud/index.html'), guide: resolve('src/renderer/guide/index.html') } } },
+    build: { rollupOptions: { input: { engine: resolve('src/renderer/engine/index.html'), hud: resolve('src/renderer/hud/index.html'), guide: resolve('src/renderer/guide/index.html'), settings: resolve('src/renderer/settings/index.html') } } },
     worker: { format: 'es' },
   },
 });
