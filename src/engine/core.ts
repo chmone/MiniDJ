@@ -3,7 +3,7 @@ import { MusicChannel } from '../dsp/musicChannel';
 import { ProgramBus } from '../dsp/mixer';
 import { Probe } from '../dsp/probe';
 import type { Feel } from '../shared/actions';
-import type { RingHandles } from '../shared/ring';
+import { RingWriter, type RingHandles } from '../shared/ring';
 import { STATE_INTERVAL_FRAMES, type FromCore, type MusicSettings, type ToCore } from './protocol';
 
 const LEVEL_FLOOR_DB = -200;
@@ -28,6 +28,11 @@ export class EngineCore {
   private pending: { ring: RingHandles; inputRate: number } | null = null;
   private fading = false;
   private fadePos = 0;
+
+  // Streaming: the stream's copy of what goes to the speakers, while a ring is attached. The writer is made
+  // when the ring is attached; frames that do not fit are counted, never waited for.
+  private tapWriter: RingWriter | null = null;
+  private tapDropped = 0;
 
   private totalFrames = 0;
   private sinceState = 0;
@@ -64,7 +69,20 @@ export class EngineCore {
         this.probe.start(id, freqs, Math.floor(frames), this.sampleRate);
         return;
       }
+      case 'tap': return this.setTap(msg.name, msg.ring);
     }
+  }
+
+  /** Streaming: attaches the stream's ring (a new count of dropped frames), or detaches it (null). Anything else is ignored. */
+  private setTap(name: unknown, ring: RingHandles | null): void {
+    if (name !== 'stream') return;
+    if (ring === null) {
+      this.tapWriter = null;
+      return;
+    }
+    if (!isRing(ring)) return;
+    this.tapWriter = new RingWriter(ring);
+    this.tapDropped = 0;
   }
 
   private setInput(ring: RingHandles | null, inputRate: number): void {
@@ -108,6 +126,13 @@ export class EngineCore {
 
     this.channel.process(outL, outR, frames);
     this.bus.process(outL, outR, frames);
+
+    // Streaming: what goes to the speakers, after the limiter, copied for the stream; never waits.
+    const tap = this.tapWriter;
+    if (tap !== null) {
+      const n = tap.write(outL, outR, frames);
+      if (n < frames) this.tapDropped += frames - n;
+    }
 
     const result = this.probe.feed(outL, outR, frames);
     if (result) this.outbox.push({ t: 'probe', result });
@@ -161,6 +186,7 @@ export class EngineCore {
         underruns: stats?.underruns ?? 0,
         levelDb,
       },
+      tapDropped: this.tapDropped,
     };
   }
 

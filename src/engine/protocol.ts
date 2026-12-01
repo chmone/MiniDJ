@@ -89,5 +89,6 @@ export type ToCore =
 export interface CoreInputState { attached: boolean; running: boolean; fillMs: number; underruns: number; levelDb: number }
 
 export type FromCore =
-  | { t: 'state'; frames: number; music: MusicState; input: CoreInputState }
+  // `tapDropped`: frames the stream's tap dropped since its ring was attached (0 without one).
+  | { t: 'state'; frames: number; music: MusicState; input: CoreInputState; tapDropped: number }
   | { t: 'probe'; result: ProbeResult };
