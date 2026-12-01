@@ -763,6 +763,8 @@ const FREEZE_MS = 20000;
 const P_STOPS_AFTER_MS = { quit: 6000, kill: 6000, freeze: 8000 } as const;
 /** From P's process ending to L's start: Scream must be silent over the second half of it. */
 const P_TO_L_MS = 1000;
+/** How early `test gaps` can place the first sound after a silence (the helper's READ_SLACK_SECONDS). */
+const RECORDING_SLACK_MS = 50;
 /**
  * The recording of Scream starts this long before MiniDJ goes. Scream must be shown silent over at least 25 windows
  * (0.5 s) before then, which leaves 2.5 s for the helper to open Scream and start counting.
@@ -873,9 +875,10 @@ async function musicBackWhenGone(how: 'quit' | 'kill' | 'freeze'): Promise<void>
     }
     const offMs = Date.now() - wentAt;
     // P stops; a second later L starts again (for the freeze, while MiniDJ is still frozen), and Scream must be silent
-    // over the gap's last half, so that L's first sound comes out of silence. Only windows that end before L starts
-    // count: a window that runs past L's start holds L's first sound when L is heard within 20 ms (runs 46579372820,
-    // 46581232377 and 46593726141 failed that way; P's sound ends with its process, the logged levels show).
+    // over the gap's last half, so that L's first sound comes out of silence. Only windows that end 50 ms before L
+    // starts count: while nothing plays, loopback delivers nothing, and the helper places the first sound after such a
+    // silence up to 50 ms early (its read slack), so a window just before L's start can hold L's first sound (runs
+    // 46579372820 to 46597875052 failed that way; P's sound ends with its process, the logged levels show).
     await sleep(Math.max(0, wentAt + P_STOPS_AFTER_MS[how] - Date.now()));
     // P stops when its process has ended, not when it is asked to: the gap before L must be silent from then on.
     const askedAt = Date.now(); p.kill(); const pExited = await exitedWithin(p, 5000); const pStoppedAt = Date.now();
@@ -884,9 +887,9 @@ async function musicBackWhenGone(how: 'quit' | 'kill' | 'freeze'): Promise<void>
     const lStartedAt = Date.now(); const again = play(late); say(`L started again: ${await toneStarted(again)}`);
     const r = await recording; expect(r.status).toBe(0);
     const rec = r.json as GapRecording;
-    const before = loudestBetween(rec, rec.startedAtMs, wentAt - rec.windowMs);
+    const before = loudestBetween(rec, rec.startedAtMs, wentAt - rec.windowMs - RECORDING_SLACK_MS);
     const pBack = firstHeard(rec, { fromMs: wentAt });
-    const between = loudestBetween(rec, lStartedAt - P_TO_L_MS / 2, lStartedAt - rec.windowMs);
+    const between = loudestBetween(rec, lStartedAt - P_TO_L_MS / 2, lStartedAt - rec.windowMs - RECORDING_SLACK_MS);
     say(`Scream around P's stop and L's start (20 ms windows, dB, from 300 ms before P stopped): ${levelsBetween(rec, pStoppedAt - 300, lStartedAt + 300)}`);
     const lBack = firstHeard(rec, { fromMs: lStartedAt });
     say(`MiniDJ ${how}: the cable read off ${offMs} ms after; P was first heard on Scream ${pBack === null ? 'never' : `${pBack - wentAt} ms after`}; L, started ${lStartedAt - wentAt} ms after, was first heard ${lBack === null ? 'never' : `${lBack - lStartedAt} ms after its start`}; before: ${before.windows} windows, loudest ${before.db.toFixed(1)} dB; between P and L: loudest ${between.db.toFixed(1)} dB`);
@@ -898,6 +901,13 @@ async function musicBackWhenGone(how: 'quit' | 'kill' | 'freeze'): Promise<void>
       // That L's figure could have failed: Windows still remembered L's route. Switched on, the cable takes L by itself,
       // onto the cable itself, while Scream stays the default (so it is L's own route, not a default that moved).
       runJob('audio', 'cable', 'on'); await expect.poll(cableStateJob, { timeout: 15000 }).toBe('active');
+      // Windows may make the cable the default again as it comes back (run 46597875052): Scream is made the default
+      // again first, so that an app that only follows the default goes back to Scream and L's own route shows.
+      if (!(defaultsNow().renderName ?? '').includes('Scream')) {
+        say(`the cable came back as the default (${defaultsNow().renderName}): Scream is made the default again`);
+        expect(runHelper(['audio', 'default-set', '--match', 'Scream'], jobHelper).status).toBe(0);
+        await expect.poll(() => defaultsNow().renderName ?? '', { timeout: 10000 }).toContain('Scream');
+      }
       await expect.poll(() => onScreamJob(440), { timeout: 10000 }).toBeLessThan(-70);
       printSessions('with the cable switched on by the test', names.late);
       expect(defaultsNow().renderName).toContain('Scream');
@@ -1738,9 +1748,12 @@ test('Go Live: a listener hears MiniDJ through a real quick tunnel, and Stop and
     expect(tunnelPids.length).toBe(1);
     // Who started cloudflared and who watches it, before and after the kill (diagnostics for R-s7's job).
     const tree = (what: string) => powershell(what, "Get-CimInstance Win32_Process -Filter \"Name='cloudflared.exe' OR Name='minidj-helper.exe' OR Name='MiniDJ.exe'\" | ForEach-Object { '{0} <- {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, (($_.CommandLine -replace '\\s+', ' ') -replace '^(.{0,160}).*$', '$1') }");
-    tree(`processes before the kill (MiniDJ's main process is ${app.app.process().pid})`);
+    // MiniDJ's own main process, asked from inside it: the process the test tool started is the launch's wrapper, whose
+    // child MiniDJ is (run 46597875052's tree: the helper's `tunnel run --parent` named the child, not the wrapper).
+    const mainPid = await app.main<number>('process.pid');
+    tree(`processes before the kill (MiniDJ's main process is ${mainPid}; the test tool started ${app.app.process().pid})`);
     const killedAt = Date.now();
-    const kill = spawnSync('taskkill', ['/F', '/PID', String(app.app.process().pid)], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+    const kill = spawnSync('taskkill', ['/F', '/PID', String(mainPid)], { encoding: 'utf8', timeout: 15000, windowsHide: true });
     say(`taskkill /F /PID: exit ${kill.status}: ${clip(`${kill.stdout ?? ''}${kill.stderr ?? ''}`.trim())}`);
     const gone = await expect.poll(() => cloudflaredPids().length, { timeout: 5000 }).toBe(0).then(() => true, () => false);
     if (!gone) tree('processes 5 s after the kill');
