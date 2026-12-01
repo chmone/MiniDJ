@@ -1,0 +1,138 @@
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import type { RecordState } from '../../shared/state';
+import { recordTime } from '../../shared/status';
+import { WavWriter } from './wavWriter';
+
+export const NO_FOLDER = 'The recordings folder could not be made.';
+export const DISK_FULL = 'The disk is full.';
+export const NOT_WRITTEN = 'The recording could not be written.';
+
+const pad = (n: number): string => String(n).padStart(2, '0');
+
+/** `MiniDJ yyyy-mm-dd hh-mm-ss` in local time. */
+export function recordingName(d: Date): string {
+  return `MiniDJ ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
+}
+
+export type RecordWriter = Pick<WavWriter, 'append' | 'close' | 'frames'>;
+export interface RecordFailure { reason: string; file: string }
+
+export interface RecorderDeps {
+  musicDir: string;
+  engine(id: number | null): void;
+  log(line: string): void;
+  now?: () => Date;
+  open?: (path: string) => RecordWriter;
+  mkdir?: (dir: string) => void;
+  exists?: (path: string) => boolean;
+}
+
+const codeOf = (e: unknown): string => {
+  const c = (e as { code?: unknown } | null)?.code;
+  return typeof c === 'string' && c !== '' ? c : 'error';
+};
+
+/** Owns the recording: the file, the session the engine records into, and the state shown on the bus. */
+export class Recorder extends EventEmitter {
+  readonly folder: string;
+  private current: RecordState = { on: false, seconds: 0, file: null, reason: null };
+  private writer: RecordWriter | null = null;
+  private id: number | null = null;
+  private last = 0;
+  private readonly now: () => Date;
+  private readonly open: (path: string) => RecordWriter;
+  private readonly mkdir: (dir: string) => void;
+  private readonly exists: (path: string) => boolean;
+
+  constructor(private readonly deps: RecorderDeps) {
+    super();
+    this.folder = join(deps.musicDir, 'MiniDJ', 'Recordings');
+    this.now = deps.now ?? (() => new Date());
+    this.open = deps.open ?? ((p) => WavWriter.open(p));
+    this.mkdir = deps.mkdir ?? ((d) => { mkdirSync(d, { recursive: true }); });
+    this.exists = deps.exists ?? existsSync;
+  }
+
+  get state(): RecordState { return { ...this.current }; }
+
+  /** The session the engine records into now (for a new engine window's configuration). */
+  get session(): number | null { return this.id; }
+
+  private publish(s: RecordState): void {
+    this.current = s;
+    this.emit('state', { ...s });
+  }
+
+  start(): boolean {
+    if (this.current.on) return true;
+    try {
+      this.mkdir(this.folder);
+    } catch (e) {
+      this.deps.log(`Recording: the recordings folder could not be made (${codeOf(e)})`);
+      this.publish({ on: false, seconds: 0, file: null, reason: NO_FOLDER });
+      return false;
+    }
+    const base = recordingName(this.now());
+    let file = `${base}.wav`;
+    for (let n = 2; this.exists(join(this.folder, file)); n++) file = `${base} (${n}).wav`;
+    let writer: RecordWriter;
+    try {
+      writer = this.open(join(this.folder, file));
+    } catch (e) {
+      const code = codeOf(e);
+      this.deps.log(`Recording: the file could not be made (${code})`);
+      this.publish({ on: false, seconds: 0, file: null, reason: code === 'ENOSPC' ? DISK_FULL : NOT_WRITTEN });
+      return false;
+    }
+    this.writer = writer;
+    this.id = ++this.last;
+    this.deps.engine(this.id);
+    this.publish({ on: true, seconds: 0, file, reason: null });
+    this.deps.log(`Recording started: ${file}`);
+    return true;
+  }
+
+  chunk(id: number, bytes: Uint8Array): void {
+    const w = this.writer;
+    if (!w || id !== this.id) return;
+    try {
+      w.append(bytes);
+    } catch (e) {
+      const code = codeOf(e);
+      const reason = code === 'ENOSPC' ? DISK_FULL : NOT_WRITTEN;
+      const file = this.current.file ?? '';
+      this.deps.engine(null);
+      this.writer = null;
+      this.id = null;
+      try { w.close(); } catch { /* the failure is already being reported */ }
+      this.publish({ on: false, seconds: this.current.seconds, file: this.current.file, reason });
+      this.emit('failed', { reason, file } satisfies RecordFailure);
+      this.deps.log(`Recording stopped: ${file}: ${code}`);
+      return;
+    }
+    const seconds = Math.floor(w.frames / 48000);
+    if (seconds !== this.current.seconds) this.publish({ ...this.current, seconds });
+  }
+
+  stop(): void {
+    if (!this.current.on) return;
+    this.deps.engine(null);
+    const w = this.writer;
+    this.writer = null;
+    this.id = null;
+    try {
+      w?.close();
+    } catch (e) {
+      this.deps.log(`Recording: the file could not be closed (${codeOf(e)})`);
+    }
+    this.publish({ on: false, seconds: this.current.seconds, file: this.current.file, reason: null });
+    this.deps.log(`Recording stopped: ${this.current.file} (${recordTime(this.current.seconds)})`);
+  }
+
+  toggle(): void {
+    if (this.current.on) this.stop();
+    else this.start();
+  }
+}
