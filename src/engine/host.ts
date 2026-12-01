@@ -1,9 +1,10 @@
 import workletUrl from './worklet.ts?worker&url';
 import InputWorker from './input.worker.ts?worker';
 import BeatWorker from './beat.worker.ts?worker';
+import RecorderWorker from './recorder.worker.ts?worker';
 import StreamWorker from './stream.worker.ts?worker';
 import type { EngineBridge, EngineCommand } from '../preload/engine';
-import type { Feel } from '../shared/actions';
+import { DEFAULT_STEPS, type Feel, type Steps } from '../shared/actions';
 import type { FxState } from '../dsp/fx/musicFx';
 import type { LoopDeckState } from '../dsp/loopDeck';
 import { createRing, type RingHandles } from '../shared/ring';
@@ -11,6 +12,9 @@ import type { EngineState, MusicState } from '../shared/state';
 import type { StreamKbps } from '../shared/stream';
 import { InputCapture } from './input';
 import type { BeatReport, BeatStart } from './beat.worker';
+import type { RecorderChunk, RecorderCommand } from './recorder.worker';
+import { engineDevices, sinkFor, type DeviceInfo } from './devices';
+import { RECORD_RING_SECONDS } from './recordDrain';
 import { DEFAULT_TAPE, ENGINE_SAMPLE_RATE, type CoreInputState, musicSettingsOf, type FromCore, type MusicSettings, type TapeSettings, type ToCore } from './protocol';
 import type { StreamWorkerMessage, StreamWorkerStart } from './stream.worker';
 
@@ -24,23 +28,46 @@ const FLOWING_WINDOW_MS = 500;
 const REBUILD_DELAY_MS = 250;
 /** Each worklet node's onset ring: about 22 s of hops, far more than the beat worker leaves unread. */
 const ONSET_RING_HOPS = 4096;
+/** The warning about recorded frames lost comes at most this often, so a busy computer cannot fill the log. */
+const RECORD_WARN_MS = 10000;
 /** Streaming: the tap ring holds 2 s of the program bus. */
 const STREAM_RING_FRAMES = 2 * ENGINE_SAMPLE_RATE;
 /** Streaming: a failed encoder is replaced (a new epoch) this long after it went. */
 const ENCODER_RESTART_MS = 1000;
 
+// The DOM library has no types yet for choosing an audio context's output device.
+interface OutputChoice {
+  /** The output device in use: '' for the Windows default. */
+  readonly sinkId?: unknown;
+  setSinkId?(sinkId: string): Promise<void>;
+}
+
+/** An error's name only: a message could carry the device it was about. */
+const errorName = (e: unknown): string => {
+  const name = (e as { name?: unknown } | null)?.name;
+  return typeof name === 'string' && name !== '' ? name : 'error';
+};
+
 /**
  * Runs the engine in this window: an audio context at 48 kHz whose worklet hosts the engine core,
  * fed by the input capture. Forwards actions and commands from the bridge and reports state to it.
+ * Also records into the session it is told (`record`), and plays on the output device chosen by name
+ * (`output`), on the Windows default while that device is missing; it reports the devices it sees.
+ * Streaming: while Go Live asks for it (`stream`), it encodes the program bus in a worker of its own.
  */
 export async function startEngine(
   bridge: EngineBridge,
-  opts: { inputMatch: string; feel: Feel; music?: MusicSettings | null; tape?: TapeSettings | null; testMode?: boolean; stream?: { kbps: StreamKbps } | null },
+  opts: {
+    inputMatch: string; feel: Feel; music?: MusicSettings | null; tape?: TapeSettings | null; steps?: Steps; output?: string | null; record?: number | null; testMode?: boolean;
+    stream?: { kbps: StreamKbps } | null;
+  },
 ): Promise<void> {
-  const ctx = new AudioContext({ sampleRate: ENGINE_SAMPLE_RATE, latencyHint: 'playback' });
+  const ctx: AudioContext & OutputChoice = new AudioContext({ sampleRate: ENGINE_SAMPLE_RATE, latencyHint: 'playback' });
   await ctx.audioWorklet.addModule(workletUrl);
 
   let feel = opts.feel;
+  // How far a tap and a big move go: each new node starts with the latest.
+  let steps: Steps = opts.steps ?? DEFAULT_STEPS;
   // Where the music channel is now (or, before the core's first report, where it was told to start).
   let music: MusicSettings | null = opts.music ?? null;
   // What a loop's end does and whether hold effects latch: each new node starts with the latest.
@@ -48,6 +75,12 @@ export async function startEngine(
   // The beat worker follows the onsets of the current node only: each node has its own ring and number.
   const beats = new BeatWorker();
   let epoch = 0;
+  // The recording under way: its session, the ring the core writes into and the worker that drains it.
+  // A rebuilt node is given the same ring (its counters are shared, so the worker reads on where the
+  // failed core stopped). The core's count of lost frames last warned about, and when.
+  let recording: { id: number; ring: RingHandles; worker: Worker } | null = null;
+  let warnedDropped = 0;
+  let warnedAt = -Infinity;
   let node: AudioWorkletNode | null = null;
   let seq = 0;
   let core: { music: MusicState; input: CoreInputState; tempo: number | null; tape: LoopDeckState; fx: FxState } | null = null;
@@ -81,8 +114,17 @@ export async function startEngine(
 
   const capture = new InputCapture({ match: opts.inputMatch, createWorker: () => new InputWorker(), toCore, onChange: requestSend });
 
+  /** Warns when the core has lost more recorded frames than last warned about, at most every RECORD_WARN_MS. */
+  const noteDropped = (dropped: number, now: number) => {
+    if (dropped < warnedDropped) warnedDropped = 0; // a new ring, or a new core, counts from 0
+    if (!(dropped > warnedDropped) || now - warnedAt < RECORD_WARN_MS) return;
+    warnedDropped = dropped;
+    warnedAt = now;
+    console.warn(`recording: ${dropped} frames were lost: the computer was too busy`);
+  };
+
   const build = () => {
-    const n = new AudioWorkletNode(ctx, 'minidj-engine', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { feel, music, tape } });
+    const n = new AudioWorkletNode(ctx, 'minidj-engine', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { feel, music, tape, steps } });
     n.port.onmessage = (e: MessageEvent<FromCore>) => {
       if (n !== node) return;
       const msg = e.data;
@@ -95,6 +137,7 @@ export async function startEngine(
         music = musicSettingsOf(msg.music);
         coreAt = now;
         capture.update(msg.input, now);
+        noteDropped(msg.recordDropped, now);
         requestSend();
       }
     };
@@ -115,6 +158,8 @@ export async function startEngine(
     const onsets = createRing(ONSET_RING_HOPS);
     toCore({ t: 'onsets', ring: onsets });
     beats.postMessage({ ring: onsets, epoch } satisfies BeatStart);
+    // A recording goes on in its ring, which the recorder worker keeps draining.
+    if (recording) toCore({ t: 'record', ring: recording.ring });
     const input = capture.attachment();
     if (input) {
       toCore({ t: 'input', ...input });
@@ -226,6 +271,116 @@ export async function startEngine(
     if (e.data && e.data.epoch === epoch) toCore({ t: 'grid', grid: e.data.grid });
   };
 
+  /** A fresh 4 s ring for the core, and a recorder worker of its own on it whose chunks go out tagged with `id`. */
+  const startRecording = (id: number) => {
+    let ring: RingHandles, worker: Worker;
+    try {
+      ring = createRing(RECORD_RING_SECONDS * ENGINE_SAMPLE_RATE);
+      worker = new RecorderWorker();
+    } catch (e) {
+      console.warn(`recording: could not start (${errorName(e)})`);
+      return;
+    }
+    let failed = false;
+    worker.onmessage = (e: MessageEvent<RecorderChunk>) => {
+      if (e.data?.t === 'chunk' && e.data.bytes.length > 0) bridge.sendRecord(id, e.data.bytes);
+    };
+    worker.onerror = (e) => {
+      // Said once: a worker that keeps failing cannot fill the log. The music is not touched.
+      e.preventDefault();
+      if (!failed) console.warn('recording: the recorder failed:', e.message ?? '');
+      failed = true;
+    };
+    recording = { id, ring, worker };
+    toCore({ t: 'record', ring });
+    worker.postMessage({ t: 'start', ring } satisfies RecorderCommand);
+  };
+
+  /** The core lets go of the ring first; then the worker sends what is left in it and ends. */
+  const stopRecording = () => {
+    const r = recording;
+    if (!r) return;
+    recording = null;
+    toCore({ t: 'record', ring: null });
+    r.worker.postMessage({ t: 'stop' } satisfies RecorderCommand);
+  };
+
+  /** Records into session `id` (a whole number from 1), stopping a recording under another session first; null stops recording. */
+  const record = (id: number | null) => {
+    if (id === null) return stopRecording();
+    if (!Number.isInteger(id) || id < 1 || recording?.id === id) return;
+    stopRecording();
+    startRecording(id);
+  };
+
+  // The output device chosen by its name (null: the Windows default), and the device lists last reported.
+  let output: string | null = opts.output ?? null;
+  let reported = '';
+  let listing = false;
+  let listAgain = false;
+  let listError = '';
+
+  /** The output device the context plays on now: '' is the Windows default. */
+  const sinkInUse = (): string => (typeof ctx.sinkId === 'string' ? ctx.sinkId : '');
+
+  /** Plays on `sink` ('' is the Windows default) unless it is the one in use; a device that fails leaves the Windows default playing. */
+  const playOn = async (sink: string): Promise<void> => {
+    if (sink === sinkInUse() || typeof ctx.setSinkId !== 'function') return;
+    try {
+      await ctx.setSinkId(sink);
+    } catch (e) {
+      // Never the device's name in the log.
+      if (sink === '') {
+        console.warn(`engine: could not play on the Windows default (${errorName(e)})`);
+        return;
+      }
+      console.warn(`engine: could not play on the chosen output device (${errorName(e)}); the Windows default plays instead`);
+      await playOn('');
+    }
+  };
+
+  /** Lists the devices, plays on the chosen output (the Windows default while it is not listed), and reports the lists when they changed. */
+  const lookAtDevices = async (): Promise<void> => {
+    let devices: DeviceInfo[] = [];
+    try {
+      devices = await navigator.mediaDevices.enumerateDevices();
+      listError = '';
+    } catch (e) {
+      // Taken as no devices at all: the Windows default plays.
+      const text = `engine: could not list the devices (${errorName(e)})`;
+      if (text !== listError) console.warn(text);
+      listError = text;
+    }
+    const chosen = output;
+    await playOn(sinkFor(devices, chosen));
+    const lists = engineDevices(devices, chosen);
+    const text = JSON.stringify(lists);
+    if (text === reported) return;
+    reported = text;
+    bridge.sendDevices(lists);
+  };
+
+  /** One listing at a time; one asked for meanwhile runs once more after it. */
+  const listDevices = () => {
+    if (listing) {
+      listAgain = true;
+      return;
+    }
+    listing = true;
+    void (async () => {
+      try {
+        do {
+          listAgain = false;
+          await lookAtDevices();
+        } while (listAgain);
+      } catch (e) {
+        console.warn(`engine: checking the devices failed (${errorName(e)})`);
+      } finally {
+        listing = false;
+      }
+    })();
+  };
+
   bridge.onAction((ev) => toCore({ t: 'action', ev }));
   bridge.onCommand((c: EngineCommand) => {
     switch (c.cmd) {
@@ -238,12 +393,19 @@ export async function startEngine(
       case 'test:restoreInput': if (opts.testMode) capture.restore(); return;
       case 'tape': tape = { loopEnd: c.loopEnd, holdLatch: c.holdLatch }; toCore({ t: 'tape', ...tape }); return;
       case 'stream': streamCommand(c.kbps); return;
+      case 'steps': steps = c.steps; toCore({ t: 'steps', steps }); return;
+      case 'output': output = typeof c.label === 'string' && c.label !== '' ? c.label : null; listDevices(); return;
+      case 'record': record(c.id); return;
     }
   });
 
   build();
+  // A new engine window goes on recording into the session it was started with.
+  record(opts.record ?? null);
   resume();
   capture.start();
+  navigator.mediaDevices.addEventListener('devicechange', listDevices);
+  listDevices();
   setInterval(requestSend, HEARTBEAT_MS);
   // Streaming: an engine window made again while Go Live is on goes on streaming (R-s5).
   if (opts.stream) streamCommand(opts.stream.kbps);
