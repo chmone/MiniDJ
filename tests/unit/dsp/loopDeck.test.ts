@@ -264,6 +264,23 @@ test('a roll released inside its own start crossfade, across its cycle\'s end, l
   expect(maxDelta(out.l)).toBeLessThan(maxDelta(l) * 1.3);
   expect(d.state()).toMatchObject({ mode: 'live', rollBeats: null, exiting: false });
 });
+test('a second press of loop or brake while it waits for a crossfade to end takes it back: nothing starts', () => { // m-3
+  for (const press of [(d: LoopDeck) => d.loopToggle(), (d: LoopDeck) => d.brakeToggle()]) {
+    const d = deck('continue'); const m = music(at(40));
+    feed(d, m.l, m.r, 0, at(20.1)); d.loopToggle(); feed(d, m.l, m.r, at(20.1), at(25)); d.loopToggle(); feed(d, m.l, m.r, at(25), at(30)); // delayed 8 beats
+    d.catchUp(); feed(d, m.l, m.r, at(30), at(30) + 1280); // 10 of the catch-up's 30 blocks of crossfade
+    press(d); press(d);
+    const out = feed(d, m.l, m.r, at(30) + 1280, at(34));
+    expect(d.state()).toMatchObject({ mode: 'live', exiting: false, behindMs: 0 });
+    expect(out.l.subarray(3840 - 1280)).toEqual(m.l.subarray(at(30) + 3840, at(34))); // live from the end of the catch-up, and nothing else
+  }
+});
+test('a single press of loop or brake during a crossfade still happens once it has ended', () => { // m-3
+  const d = deck('continue'); const m = music(at(40));
+  feed(d, m.l, m.r, 0, at(20.1)); d.loopToggle(); feed(d, m.l, m.r, at(20.1), at(25)); d.loopToggle(); feed(d, m.l, m.r, at(25), at(30));
+  d.catchUp(); feed(d, m.l, m.r, at(30), at(30) + 1280); d.loopToggle(); feed(d, m.l, m.r, at(30) + 1280, at(31));
+  expect(d.state()).toMatchObject({ mode: 'loop', loopBeats: 4 });
+});
 for (const how of ['releaseAll', 'releaseBrake'] as const) {
   test(`${how} brings a stopped brake back on the next beat, faded in, as a second press would`, () => { // m-1
     const d = deck(); const l = sine(1000, 0.5, at(26)), r = l.slice();

@@ -172,6 +172,11 @@ export class LoopDeck {
   }
 
   loopToggle(): void {
+    // A second press takes back a loop still waiting to start.
+    if (this.pending === LOOP_ACTION) {
+      this.pending = NO_ACTION;
+      return;
+    }
     if (this.mode === 'loop') {
       if (!this.exiting) {
         this.markExit();
@@ -253,6 +258,11 @@ export class LoopDeck {
 
   /** Slows the tape to a stop over a beat; pressed again, live comes back on the next beat. */
   brakeToggle(): void {
+    // A second press takes back a brake still waiting to start.
+    if (this.pending === BRAKE_ACTION) {
+      this.pending = NO_ACTION;
+      return;
+    }
     if (this.mode === 'brake' || this.mode === 'stopped') {
       this.comeBack();
       return;
