@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
+import * as fs from 'node:fs'; import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { DISK_FULL, NO_FOLDER, NOT_WRITTEN, Recorder, recordingName, type RecordWriter } from '../../../src/main/record/recorder';
-import { WavWriter } from '../../../src/main/record/wavWriter';
+import { DISK_FULL, inWords, NO_FOLDER, NOT_WRITTEN, Recorder, recordingName, type RecordWriter } from '../../../src/main/record/recorder';
+import { WavWriter, type WavFs } from '../../../src/main/record/wavWriter';
 import type { RecordState } from '../../../src/shared/state';
 import { readWav } from '../../support/wav';
 
@@ -67,6 +67,22 @@ test('Windows ending the session ends a recording at once, with everything recor
   expect(t.log.at(-1)).toBe(`Recording stopped as Windows ended the session: ${NAME} (0:02)`);
   t.r.chunk(1, chunk()); t.r.endNow(); t.r.stop(); expect(readWav(path).dataSize).toBe(25 * 19200); expect(t.engine).toEqual([1, null]);
   const idle = rig(); idle.r.endNow(); expect(idle.engine).toEqual([]); expect(idle.log).toEqual([]);
+});
+test('a full disk when a recording starts leaves no file and no open handle, however often it is tried', () => { // the whole-step review, M-2
+  const opened: number[] = []; const closed: number[] = [];
+  const full = { ...fs, openSync: (p: string, f: 'wx') => { const fd = fs.openSync(p, f); opened.push(fd); return fd; }, closeSync: (fd: number) => { closed.push(fd); fs.closeSync(fd); },
+    writeSync: () => { throw Object.assign(new Error('no space left'), { code: 'ENOSPC' }); } } as unknown as WavFs;
+  const t = rig({ open: (p) => WavWriter.open(p, { fs: full }) });
+  expect(t.r.start()).toBe(false); expect(t.r.start()).toBe(false);
+  expect(readdirSync(t.folder)).toEqual([]); expect(opened).toHaveLength(2); expect(closed).toEqual(opened);
+  expect(t.r.state).toEqual({ on: false, seconds: 0, file: null, reason: DISK_FULL }); expect(t.engine).toEqual([]);
+});
+test('a recording that fails in a later part names every file of it in the message', () => { // the whole-step review, M-2
+  let n = 0; let w: WavWriter | null = null;
+  const t = rig({ open: (p) => { w = WavWriter.open(p, { partLimitBytes: 192000 }); return { get frames() { return w!.frames; }, get files() { return w!.files; }, append: (b: Uint8Array) => { if (++n === 13) throw Object.assign(new Error('x'), { code: 'EIO' }); w!.append(b); }, close: () => w!.close(), endNow: () => w!.endNow() }; } });
+  t.r.start(); for (let i = 0; i < 14; i++) t.r.chunk(1, chunk());
+  expect(t.failed).toEqual([{ reason: NOT_WRITTEN, file: `${NAME} and MiniDJ 2026-12-01 21-05-09 part 2.wav` }]);
+  expect(inWords(['A.wav'])).toBe('A.wav'); expect(inWords(['A.wav', 'B.wav', 'C.wav'])).toBe('A.wav, B.wav and C.wav');
 });
 test('a restarted engine goes on in the same session and file, and the state never names a folder', () => {
   const t = rig(); t.r.start(); t.r.chunk(1, chunk());

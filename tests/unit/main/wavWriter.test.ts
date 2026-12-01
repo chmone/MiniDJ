@@ -1,6 +1,6 @@
-import * as fs from 'node:fs'; import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
+import * as fs from 'node:fs'; import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { HEADER_EVERY_MS, PART_LIMIT_BYTES, WavWriter, type WavFs } from '../../../src/main/record/wavWriter';
+import { freeName, HEADER_EVERY_MS, openFree, PART_LIMIT_BYTES, WavWriter, type WavFs } from '../../../src/main/record/wavWriter';
 import { readWav } from '../../support/wav';
 
 const dir = () => mkdtempSync(join(tmpdir(), 'minidj-wav-'));
@@ -47,6 +47,46 @@ test('at the end of the Windows session the sizes count everything written and t
   w.endNow(); expect(syncs).toBe(0);
   expect(header(p)).toMatchObject({ dataSize: 12 * 19200, riffSize: 36 + 12 * 19200, fileSize: 44 + 12 * 19200 });
   w.append(pcm(4800)); w.close(); w.endNow(); expect(readWav(p).fileSize).toBe(44 + 12 * 19200); expect(syncs).toBe(0);
+});
+
+// The whole-step review, M-2: the WAV writer's edge cases.
+test('a header that cannot be written (a full disk at the start) closes the file and leaves nothing behind', () => {
+  for (const mode of ['throw', 'short'] as const) {
+    const opened: number[] = []; const closed: number[] = [];
+    const full = { ...fs,
+      openSync: (p: string, f: 'wx') => { const fd = fs.openSync(p, f); opened.push(fd); return fd; },
+      closeSync: (fd: number) => { closed.push(fd); fs.closeSync(fd); },
+      writeSync: (fd: number, b: Uint8Array, off: number, len: number, pos: number) => {
+        if (mode === 'throw') throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+        return fs.writeSync(fd, b, off, 10, pos);
+      } } as unknown as WavFs;
+    const d = dir(); expect(() => WavWriter.open(join(d, 'x.wav'), { fs: full }), mode).toThrow(expect.objectContaining({ code: 'ENOSPC' }));
+    expect(readdirSync(d), mode).toEqual([]); expect(closed, mode).toEqual(opened); expect(opened, mode).toHaveLength(1);
+  }
+});
+
+test('a short write leaves the header and the file in whole frames', () => {
+  let writes = 0;
+  const short = { ...fs, writeSync: (fd: number, b: Uint8Array, off: number, len: number, pos: number) => fs.writeSync(fd, b, off, ++writes === 3 ? 1001 : len, pos) } as unknown as WavFs;
+  const p = join(dir(), 'x.wav'); const w = WavWriter.open(p, { fs: short }); // write 1: the header
+  w.append(pcm(4800)); expect(() => w.append(pcm(4800))).toThrow(expect.objectContaining({ code: 'ENOSPC' })); // writes 2 and 3
+  expect(w.frames).toBe(4800 + 250); w.close();
+  expect(header(p)).toMatchObject({ dataSize: 19200 + 1000, riffSize: 36 + 19200 + 1000, fileSize: 44 + 19200 + 1000 });
+});
+
+test('a part whose name is taken gets (2), by the first file\'s rule: nothing is written over', () => {
+  const d = dir(); const p = join(d, 'MiniDJ 2026-12-01 21-05-09.wav'); writeFileSync(join(d, 'MiniDJ 2026-12-01 21-05-09 part 2.wav'), 'mine');
+  const w = WavWriter.open(p, { partLimitBytes: 192000 });
+  for (let i = 0; i < 25; i++) w.append(pcm(4800, i * 4800));
+  w.close();
+  expect(w.files).toEqual([p, join(d, 'MiniDJ 2026-12-01 21-05-09 part 2 (2).wav'), join(d, 'MiniDJ 2026-12-01 21-05-09 part 3.wav')]);
+  expect(readFileSync(join(d, 'MiniDJ 2026-12-01 21-05-09 part 2.wav'), 'utf8')).toBe('mine'); expect(w.files.map((f) => readWav(f).dataSize)).toEqual([192000, 192000, 96000]);
+});
+
+test('free names: the name, then (2), (3)…; a folder that holds them all is given up on', () => {
+  expect([1, 2, 3].map((n) => freeName('MiniDJ x', n))).toEqual(['MiniDJ x.wav', 'MiniDJ x (2).wav', 'MiniDJ x (3).wav']);
+  const taken = { openSync: () => { throw Object.assign(new Error('taken'), { code: 'EEXIST' }); } };
+  expect(() => openFree(taken, 'x')).toThrow(expect.objectContaining({ code: 'EEXIST' }));
 });
 
 test('an existing file is never written over', () => {

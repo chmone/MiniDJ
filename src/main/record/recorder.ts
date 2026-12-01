@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { RecordState } from '../../shared/state';
 import { recordTime } from '../../shared/status';
 import { WavWriter } from './wavWriter';
@@ -16,8 +16,14 @@ export function recordingName(d: Date): string {
   return `MiniDJ ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
 }
 
-export type RecordWriter = Pick<WavWriter, 'append' | 'close' | 'endNow' | 'frames'>;
+export type RecordWriter = Pick<WavWriter, 'append' | 'close' | 'endNow' | 'frames'> & { readonly files?: readonly string[] };
+/** Why a recording stopped, and where it is: its file, or its files in words when it ran into parts. */
 export interface RecordFailure { reason: string; file: string }
+
+/** Names in words: `A`, `A and B`, `A, B and C`. */
+export function inWords(names: readonly string[]): string {
+  return names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)!}`;
+}
 
 export interface RecorderDeps {
   musicDir: string;
@@ -116,8 +122,10 @@ export class Recorder extends EventEmitter {
       this.writer = null;
       this.id = null;
       try { w.close(); } catch { /* the failure is already being reported */ }
+      // Every file of the recording: one past about five hours runs into parts.
+      const files = w.files && w.files.length > 0 ? w.files.map((p) => basename(p)) : [file];
       this.publish({ on: false, seconds: this.current.seconds, file: this.current.file, reason });
-      this.emit('failed', { reason, file } satisfies RecordFailure);
+      this.emit('failed', { reason, file: inWords(files) } satisfies RecordFailure);
       this.deps.log(`Recording stopped: ${file}: ${code}`);
       return;
     }
