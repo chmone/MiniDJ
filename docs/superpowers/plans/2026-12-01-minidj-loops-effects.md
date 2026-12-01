@@ -424,7 +424,7 @@ export class MusicFx {
   - `setGrid` passes the grid to the echo, the reverb and all four extra effects.
   - `releaseAll()` (the keypad stopped being armed, R-l8): every latch `reset()`, and every effect off (the extra effect `setOn(false, 0)`: the frame is read only when switching on). Tails ring out.
   - `unlatch()` (Reset all, R-l9 and R-l19): every effect whose latch is `latched` and not `pressed` is let go as `releaseAll` lets go of it; an effect whose key is down stays as it is.
-  - `process`, in place: every extra effect that is `active`, in the order flanger, phaser, gate, crush; then the bass kill, the low-pass sweep, the high-pass sweep, the echo and the reverb (R-l5). Nothing is allocated.
+  - `process`, in place: every extra effect's `process`, in the order flanger, phaser, gate, crush (each leaves the sound alone while off, and the flanger keeps its delay line running then, so all four are called); then the bass kill, the low-pass sweep, the high-pass sweep, the echo and the reverb (R-l5). Nothing is allocated.
   - `state()`: each hold effect's latch `on`, the chosen extra effect's name and its latch's `on`.
 
 - [ ] **Step 1: Write the failing tests** — `tests/unit/dsp/musicFx.test.ts`: imports `expect, test` from vitest, `Svf`, `MusicFx`, `EXTRA_FX`, `FX_ACTIONS`, `isFxAction`, `type FxActionId` from `src/dsp/fx/musicFx`, and `rmsDb`, `sine`, `toneDb` from `tests/support/measure`; the helpers of TLE 865–885 (`SR`, `g120`, `run`, `win`, `clickDb`, `seededNoise`; `measuredRt60` is not needed) and `const g100 = { periodFrames: 28800, anchorFrame: 1000, confident: true };`. Copy TLE 478–481 and TLE 482–488, the latter with its id list made `['echo', 'reverb', 'sweep_lp', 'sweep_hp', 'bass_kill', 'fx_hold'] as const`. Then:
