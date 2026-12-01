@@ -19,6 +19,7 @@ function page(): string {
   const d = mkdtempSync(join(tmpdir(), 'minidj-page-')); mkdirSync(join(d, 'assets'));
   writeFileSync(join(d, 'index.html'), '<!doctype html><html><head><title>t</title></head><body></body></html>');
   writeFileSync(join(d, 'assets', 'app-1.js'), 'console.log(1)'); writeFileSync(join(d, 'assets', 'app-1.js.map'), '{}'); writeFileSync(join(d, 'assets', 'listen-2.css'), 'a{}');
+  writeFileSync(join(d, 'assets', 'index-D4Mv7wP3.js'), 'console.log(2)');
   return d;
 }
 type Res = { status: number; headers: IncomingHttpHeaders; body: Buffer };
@@ -74,6 +75,15 @@ test('the page, its files and nothing else', async () => {
   expect([head.status, head.body.length, head.headers['content-type']]).toEqual([200, 0, 'text/html; charset=utf-8']);
   const { port: testPort } = await serve({ testMode: true });
   expect((await call(testPort, '/')).body.toString()).toContain('<head><meta name="minidj-test" content="1">');
+});
+
+test('the page is never kept, its files named by their content are kept for good, and any other file is not', async () => {
+  const { port } = await serve();
+  expect((await call(port, '/')).headers['cache-control']).toBe('no-store');
+  const hashed = await call(port, '/assets/index-D4Mv7wP3.js');
+  expect([hashed.status, hashed.headers['cache-control'], hashed.headers['x-content-type-options'], hashed.body.toString()]).toEqual([200, 'public, max-age=31536000, immutable', 'nosniff', 'console.log(2)']);
+  expect((await call(port, '/assets/app-1.js')).headers['cache-control']).toBe('no-store');
+  expect((await call(port, '/info')).headers['cache-control']).toBe('no-store');
 });
 
 test('join: an id, full, wait and ended', async () => {

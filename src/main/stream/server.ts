@@ -48,6 +48,12 @@ export interface StreamServerOptions {
 }
 
 const BASE_HEADERS: OutgoingHttpHeaders = { 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex', 'Cache-Control': 'no-store' };
+/**
+ * A page file named by its content (the build's 8-character hash before the extension): its name changes whenever
+ * it does, so browsers and Cloudflare may keep it, and the DJ's upload does not carry it again for every listener.
+ */
+const CONTENT_NAMED = /-[A-Za-z0-9_-]{8}\.[a-z0-9]+$/;
+const KEEP_FOR_GOOD = 'public, max-age=31536000, immutable';
 const SESSION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const SEGMENT_PATH = /^\/s\/([0-9a-f]{1,64})\/(\d{1,15})\.([a-z0-9]{1,8})$/;
 const ASSET_TYPES: Record<string, string> = { '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
@@ -303,7 +309,8 @@ export class StreamServer extends EventEmitter {
 
   private serveAsset(res: ServerResponse, name: string): void {
     const asset = this.assets.get(name)!;
-    res.writeHead(200, { ...BASE_HEADERS, 'Content-Type': asset.type, 'Content-Length': asset.body.length });
+    const cache = CONTENT_NAMED.test(name) ? { 'Cache-Control': KEEP_FOR_GOOD } : {};
+    res.writeHead(200, { ...BASE_HEADERS, ...cache, 'Content-Type': asset.type, 'Content-Length': asset.body.length });
     res.end(asset.body);
   }
 
