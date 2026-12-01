@@ -7,6 +7,7 @@ import type { EngineCommand } from '../preload/engine';
 import type { ActionEvent } from '../shared/actions';
 import type { Settings } from '../shared/settings';
 import { initialRouting, type AppState, type EngineState, type RoutingState } from '../shared/state';
+import { cleanDjName, LIVE_OFF, STREAM_CAP_MAX, STREAM_CAP_MIN, STREAM_KBPS, type LiveState, type StreamKbps, type StreamSettings } from '../shared/stream';
 import type { SettingsStore } from './settingsStore';
 
 export type AppCommand =
@@ -24,7 +25,13 @@ export type AppCommand =
   | { cmd: 'openVolumeMixer' }
   | { cmd: 'cableSetupHelp' }
   | { cmd: 'openMicPrivacy' }
-  | { cmd: 'quit' };
+  | { cmd: 'quit' }
+  // Streaming (Go Live). `wifiOnly`: go live on the Wi-Fi link alone ("Share on this Wi-Fi instead").
+  | { cmd: 'goLive'; wifiOnly?: boolean }
+  | { cmd: 'stopLive' }
+  | { cmd: 'copyLiveLink'; which?: 'public' | 'lan' }
+  | { cmd: 'showLivePanel' }
+  | { cmd: 'setStream'; stream: Partial<StreamSettings> };
 
 /** The part of the keypad's state that comes from the key source rather than the settings. */
 export type KeypadSource = Pick<AppState['keypad'], 'numLockOff' | 'available'>;
@@ -43,7 +50,8 @@ interface PendingProbe { resolve(r: ProbeResult): void; reject(e: Error): void; 
  * engine goes away; its second argument is true only for the state forced by going stale. Also holds the app-level state: emits 'command' with each AppCommand, and for
  * the settings commands 'settings' with the new settings; 'app' with each new AppState (after a
  * settings change, after every 'engine' event, and after each change of the routing state or of
- * what the key source says).
+ * what the key source says). Streaming: emits 'segment' with each MP3 segment the attached engine
+ * sends, unchecked, and 'app' after each change of Go Live's state (`setLive`).
  */
 export class Bus extends EventEmitter {
   private engine: WebContents | null = null;
@@ -57,6 +65,8 @@ export class Bus extends EventEmitter {
   private keys: KeypadSource = { numLockOff: true, available: true };
   /** The engine has stopped again and again (see `setEngineStopped`). */
   private engineStopped = false;
+  /** Go Live's latest state (see `setLive`). */
+  private live: LiveState = { ...LIVE_OFF };
 
   constructor(private readonly settings: SettingsStore) {
     super();
@@ -71,6 +81,10 @@ export class Bus extends EventEmitter {
       this.stale = false;
       this.watch();
       this.emitEngine(s);
+    });
+    // Streaming: the engine's MP3 segments, passed on as they came (Go Live checks each one before keeping it).
+    wc.ipc.on('engine:segment', (_e, seg: unknown) => {
+      if (this.engine === wc) this.emit('segment', seg);
     });
     wc.ipc.on('engine:probe', (_e, r: ProbeResult) => {
       const p = this.engine === wc && r ? this.probes.get(r.id) : undefined;
@@ -131,7 +145,16 @@ export class Bus extends EventEmitter {
       hud: { view: s.hud.view, opacity: s.hud.opacity },
       source: { label: sourceLabel(this.routing.apps) },
       routing: structuredClone(this.routing),
+      live: { ...this.live },
+      stream: { ...s.stream },
     };
+  }
+
+  /** Go Live's latest state; emits 'app' when it changed. */
+  setLive(l: LiveState): void {
+    if (isDeepStrictEqual(l, this.live)) return;
+    this.live = { ...l };
+    this.emit('app', this.appState);
   }
 
   /** The routing manager's latest state; emits 'app' when it changed. */
@@ -226,6 +249,23 @@ const isFiniteNumber = (v: unknown): v is number => typeof v === 'number' && Num
 const isIndex = (v: unknown): v is number => Number.isInteger(v) && (v as number) >= 0;
 
 /**
+ * Streaming: the stream settings a `setStream` command asks for, cleaned, or null when anything in it is
+ * malformed (an unknown key, or a value that is not acceptable as it is).
+ */
+function streamChange(v: unknown): Partial<StreamSettings> | null {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return null;
+  const out: Partial<StreamSettings> = {};
+  for (const [key, value] of Object.entries(v)) {
+    if (key === 'kbps' && STREAM_KBPS.includes(value as StreamKbps)) out.kbps = value as StreamKbps;
+    else if (key === 'cap' && Number.isInteger(value) && (value as number) >= STREAM_CAP_MIN && (value as number) <= STREAM_CAP_MAX) out.cap = value as number;
+    else if (key === 'lan' && isBool(value)) out.lan = value;
+    else if (key === 'dj' && cleanDjName(value) !== null) out.dj = cleanDjName(value)!;
+    else return null;
+  }
+  return out;
+}
+
+/**
  * What a settings command does to the settings; null for a command that is only announced, and
  * 'ignore' for one that is unknown or carries a wrongly typed or unacceptable value.
  */
@@ -248,6 +288,15 @@ function settingsPatch(c: AppCommand): ((s: Settings) => void) | null | 'ignore'
     case 'setMonitor': return isIndex(c.index) ? (s) => { s.hud.monitor = c.index; s.hud.x = null; s.hud.y = null; } : 'ignore';
     case 'setHudPosition': return isFiniteNumber(c.x) && isFiniteNumber(c.y) && isIndex(c.monitor) ? (s) => { s.hud.x = c.x; s.hud.y = c.y; s.hud.monitor = c.monitor; } : 'ignore';
     case 'showGuide': return isBool(c.show) ? (s) => { s.hud.guide = c.show; } : 'ignore';
+    // Streaming (Go Live).
+    case 'goLive': return c.wifiOnly === undefined || isBool(c.wifiOnly) ? null : 'ignore';
+    case 'stopLive':
+    case 'showLivePanel': return null;
+    case 'copyLiveLink': return c.which === undefined || c.which === 'public' || c.which === 'lan' ? null : 'ignore';
+    case 'setStream': {
+      const change = streamChange(c.stream);
+      return change ? (s) => { Object.assign(s.stream, change); } : 'ignore';
+    }
     default: return 'ignore';
   }
 }

@@ -6,15 +6,17 @@ import {
 } from '../shared/music';
 import { clamp } from '../shared/math';
 import type { MusicState } from '../shared/state';
+import { STREAM_KBPS, type StreamKbps } from '../shared/stream';
 
 /** The engine's audio context runs at this rate; probe lengths are counted in its frames. */
 export const ENGINE_SAMPLE_RATE = 48000;
 
 /**
  * What the engine window starts with; the main process passes it as a command-line argument of the
- * window. `testMode` enables the test-only commands.
+ * window. `testMode` enables the test-only commands. `stream`: the quality to stream at from the start
+ * (an engine window made again while Go Live is on goes on streaming), or null.
  */
-export interface EngineConfig { inputMatch: string; feel: Feel; music: MusicSettings | null; testMode: boolean }
+export interface EngineConfig { inputMatch: string; feel: Feel; music: MusicSettings | null; testMode: boolean; stream: { kbps: StreamKbps } | null }
 
 /** What the user has set on the music channel, which a restarted engine starts from. */
 export type MusicSettings = Pick<MusicState, 'gainDb' | 'eqLowDb' | 'eqMidDb' | 'eqHighDb' | 'filterPos' | 'filterOn' | 'muted' | 'clutched' | 'fadedOut'>;
@@ -47,6 +49,7 @@ export function parseEngineConfig(text: string | undefined): EngineConfig {
     },
     music: isRecord(o.music) ? parseMusicSettings(o.music) : null,
     testMode: o.testMode === true,
+    stream: isRecord(o.stream) && STREAM_KBPS.includes(o.stream.kbps as StreamKbps) ? { kbps: o.stream.kbps as StreamKbps } : null,
   };
 }
 
@@ -78,7 +81,10 @@ export type ToCore =
   | { t: 'feel'; feel: Feel }
   | { t: 'releaseAll' }
   | { t: 'input'; ring: RingHandles | null; inputRate: number }
-  | { t: 'probe'; id: number; freqs: number[]; frames: number };
+  | { t: 'probe'; id: number; freqs: number[]; frames: number }
+  // Streaming: a copy of what goes to the speakers, after the limiter, into `ring` (null detaches it).
+  // Recording (a later step) adds its own name.
+  | { t: 'tap'; name: 'stream'; ring: RingHandles | null };
 
 export interface CoreInputState { attached: boolean; running: boolean; fillMs: number; underruns: number; levelDb: number }
 

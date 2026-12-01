@@ -1,5 +1,6 @@
 import { DEFAULT_FEEL, MUSIC_ACTIONS, type Feel, type MusicActionId } from './actions';
 import { clamp } from './math';
+import { DEFAULT_STREAM, sanitizeStream, type StreamSettings } from './stream';
 
 export type KeypadKey = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '.' | '/' | '*' | '-' | '+' | 'enter';
 export const KEYPAD_KEYS: readonly KeypadKey[] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '/', '*', '-', '+', 'enter'];
@@ -22,6 +23,8 @@ export interface Settings {
   routingOn: boolean;
   musicInputMatch: string;
   startWithWindows: boolean;
+  /** Go Live's settings: quality, room size, the Wi-Fi link and the DJ name (each sanitised on its own; still version 2). */
+  stream: StreamSettings;
 }
 
 function deepFreeze<T>(o: T): T {
@@ -52,6 +55,7 @@ export const DEFAULT_SETTINGS: Settings = deepFreeze<Settings>({
   routingOn: true,
   musicInputMatch: 'CABLE Output',
   startWithWindows: false,
+  stream: { ...DEFAULT_STREAM },
 });
 
 const MAX_ROUTED_APPS = 16;
@@ -123,5 +127,6 @@ export function sanitizeSettings(raw: unknown): Settings {
     routingOn: bool(r.routingOn, d.routingOn),
     musicInputMatch: match !== '' && match.length <= MAX_INPUT_MATCH ? match : d.musicInputMatch,
     startWithWindows: bool(r.startWithWindows, d.startWithWindows),
+    stream: sanitizeStream(r.stream),
   };
 }

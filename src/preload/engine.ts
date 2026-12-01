@@ -3,6 +3,8 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { ProbeResult } from '../dsp/probe';
 import type { ActionEvent, Feel } from '../shared/actions';
 import type { EngineState } from '../shared/state';
+import type { StreamKbps } from '../shared/stream';
+import type { StreamSegment } from '../stream/segment';
 import { ENGINE_CONFIG_ARG, parseEngineConfig, type EngineConfig } from '../engine/protocol';
 
 export type EngineCommand =
@@ -12,13 +14,17 @@ export type EngineCommand =
   | { cmd: 'probe'; id: number; freqs: number[]; frames: number }
   | { cmd: 'resume' }
   | { cmd: 'test:dropInput' }
-  | { cmd: 'test:restoreInput' };
+  | { cmd: 'test:restoreInput' }
+  // Streaming: encode the program bus at this quality, or stop (null).
+  | { cmd: 'stream'; kbps: StreamKbps | null };
 
 export interface EngineBridge {
   onAction(cb: (ev: ActionEvent) => void): void;
   onCommand(cb: (c: EngineCommand) => void): void;
   sendState(s: EngineState): void;
   sendProbe(r: ProbeResult): void;
+  /** Streaming: one finished MP3 segment for the main process. */
+  sendSegment(s: StreamSegment): void;
 }
 
 export type ExposedEngineBridge = EngineBridge & { config: EngineConfig };
@@ -34,6 +40,7 @@ const bridge: ExposedEngineBridge = {
   onCommand: (cb) => void ipcRenderer.on('engine:command', (_e, c: EngineCommand) => cb(c)),
   sendState: (s) => ipcRenderer.send('engine:state', s),
   sendProbe: (r) => ipcRenderer.send('engine:probe', r),
+  sendSegment: (s) => ipcRenderer.send('engine:segment', s),
 };
 
 contextBridge.exposeInMainWorld('minidjEngine', bridge);

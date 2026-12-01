@@ -211,7 +211,7 @@ function start(): void {
     // moment. Routing takes the apps back by its own rules once audio flows again.
     let keptMusic: MusicSettings | null = null;
     const keeper = new EngineKeeper({
-      make: () => keptEngineWindow({ inputMatch: inputMatch(), feel: current.feel, music: keptMusic, testMode }, (wc) => bus.attachEngine(wc)),
+      make: () => keptEngineWindow({ inputMatch: inputMatch(), feel: current.feel, music: keptMusic, testMode, stream: null }, (wc) => bus.attachEngine(wc)),
       quitting: () => quitting || quit.ending,
       setStopped: (stopped) => bus.setEngineStopped(stopped),
     });

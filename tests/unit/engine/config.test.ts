@@ -2,10 +2,10 @@ import { expect, test } from 'vitest';
 import { parseEngineConfig } from '../../../src/engine/protocol';
 import { DEFAULT_FEEL } from '../../../src/shared/actions';
 
-const defaults = { inputMatch: '', feel: DEFAULT_FEEL, music: null, testMode: false };
+const defaults = { inputMatch: '', feel: DEFAULT_FEEL, music: null, testMode: false, stream: null };
 
 test('a well-formed configuration is kept', () => {
-  const c = { inputMatch: 'Fake', feel: { tapSeconds: 0.1, holdDelaySeconds: 0.5, holdSecondsCentreToEnd: 8 }, music: null, testMode: true };
+  const c = { inputMatch: 'Fake', feel: { tapSeconds: 0.1, holdDelaySeconds: 0.5, holdSecondsCentreToEnd: 8 }, music: null, testMode: true, stream: { kbps: 192 } };
   expect(parseEngineConfig(JSON.stringify(c))).toEqual(c);
 });
 
@@ -22,6 +22,7 @@ test('each wrong field falls back on its own', () => {
     feel: { ...DEFAULT_FEEL, tapSeconds: 0.2 },
     music: null,
     testMode: false,
+    stream: null,
   });
   expect(parseEngineConfig(JSON.stringify({ inputMatch: 'Cable', feel: 3 }))).toEqual({ ...defaults, inputMatch: 'Cable' });
   expect(parseEngineConfig(JSON.stringify({ feel: { tapSeconds: -1, holdDelaySeconds: null, holdSecondsCentreToEnd: 1e400 } })).feel).toEqual(DEFAULT_FEEL);
@@ -35,4 +36,10 @@ test('the music settings a new engine starts with are read field by field', () =
   expect(parseEngineConfig(JSON.stringify({ music: 'loud' })).music).toBeNull();
   expect(parseEngineConfig(JSON.stringify({})).music).toBeNull();
   expect(parseEngineConfig(undefined).music).toBeNull();
+});
+
+test('the stream a new engine starts with is a known quality or none', () => {
+  expect(parseEngineConfig(JSON.stringify({ stream: { kbps: 320 } })).stream).toEqual({ kbps: 320 });
+  for (const stream of [{ kbps: 510 }, { kbps: '256' }, 'x', null, []]) expect(parseEngineConfig(JSON.stringify({ stream })).stream).toBeNull();
+  expect(parseEngineConfig(undefined).stream).toBeNull();
 });
