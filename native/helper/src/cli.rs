@@ -34,6 +34,7 @@ pub enum Command {
     GuardWatch { parent: u32, beat_file: String, timeout_ms: u64, matcher: String, foreground: bool },
     GuardCheck { app_exe: String, matcher: String },
     Keys,
+    CornerHud,
     Tone { hz: f32, seconds: f32 },
     Listen { source: Source, hz: f32, seconds: f32 },
     Gaps { source: Source, hz: f32, seconds: f32, window_ms: u32 },
@@ -209,6 +210,7 @@ pub fn parse(args: &[&str]) -> Result<Command, String> {
     match group {
         "version" => no_more(rest).map(|_| Command::Version),
         "keys" => no_more(rest).map(|_| Command::Keys),
+        "corner-hud" => no_more(rest).map(|_| Command::CornerHud),
         "audio" => parse_audio(rest),
         "guard" => parse_guard(rest),
         "test" => parse_test(rest),
@@ -361,6 +363,7 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
     assert!(parse(&["guard", "watch", "--parent", "7"]).is_err());
     assert_eq!(parse(&["guard", "check", "--app-exe", "MiniDJ.exe"]), Ok(Command::GuardCheck { app_exe: "MiniDJ.exe".into(), matcher: DEFAULT_MATCH.into() }));
     assert_eq!(parse(&["test", "listen", "--loopback", "Scream", "--hz", "440", "--seconds", "2"]), Ok(Command::Listen { source: Source::Loopback("Scream".into()), hz: 440.0, seconds: 2.0 }));
+    assert_eq!(parse(&["corner-hud"]), Ok(Command::CornerHud)); assert!(parse(&["corner-hud", "--x"]).is_err());
     assert!(parse(&["audio", "route", "set"]).is_err()); assert!(parse(&["audio", "route", "set", "--pid", "x"]).is_err()); assert!(parse(&["nope"]).is_err()); assert!(parse(&[]).is_err());
   }
   #[test] fn parses_sendkeys_tokens() {

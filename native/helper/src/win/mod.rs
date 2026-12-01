@@ -1,6 +1,7 @@
 //! Windows implementations of the helper's commands.
 
 mod cable;
+mod cornerhud;
 mod defaults;
 mod endpoints;
 mod freeze;
@@ -82,6 +83,7 @@ pub fn run(cmd: &Command) -> Result<Value> {
         }
         Command::GuardCheck { app_exe, matcher } => guard::check(app_exe, matcher),
         Command::Keys => hook::run().map(|never| match never {}),
+        Command::CornerHud => cornerhud::run(),
         Command::Tone { hz, seconds } => tone::run(*hz, *seconds),
         Command::Listen { source, hz, seconds } => listen::run(source, *hz, *seconds),
         Command::Gaps { source, hz, seconds, window_ms } => listen::gaps(source, *hz, *seconds, *window_ms),
