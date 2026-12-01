@@ -2,18 +2,21 @@ import workletUrl from './worklet.ts?worker&url';
 import InputWorker from './input.worker.ts?worker';
 import BeatWorker from './beat.worker.ts?worker';
 import RecorderWorker from './recorder.worker.ts?worker';
+import StreamWorker from './stream.worker.ts?worker';
 import type { EngineBridge, EngineCommand } from '../preload/engine';
 import { DEFAULT_STEPS, type Feel, type Steps } from '../shared/actions';
 import type { FxState } from '../dsp/fx/musicFx';
 import type { LoopDeckState } from '../dsp/loopDeck';
+import { createRing, type RingHandles } from '../shared/ring';
 import type { EngineState, MusicState } from '../shared/state';
+import type { StreamKbps } from '../shared/stream';
 import { InputCapture } from './input';
 import type { BeatReport, BeatStart } from './beat.worker';
 import type { RecorderChunk, RecorderCommand } from './recorder.worker';
-import { createRing, type RingHandles } from '../shared/ring';
 import { engineDevices, sinkFor, type DeviceInfo } from './devices';
 import { RECORD_RING_SECONDS } from './recordDrain';
 import { DEFAULT_TAPE, ENGINE_SAMPLE_RATE, type CoreInputState, musicSettingsOf, type FromCore, type MusicSettings, type TapeSettings, type ToCore } from './protocol';
+import type { StreamWorkerMessage, StreamWorkerStart } from './stream.worker';
 
 /** States go to the main process at most this often… */
 const STATE_MIN_INTERVAL_MS = 33;
@@ -27,6 +30,10 @@ const REBUILD_DELAY_MS = 250;
 const ONSET_RING_HOPS = 4096;
 /** The warning about recorded frames lost comes at most this often, so a busy computer cannot fill the log. */
 const RECORD_WARN_MS = 10000;
+/** Streaming: the tap ring holds 2 s of the program bus. */
+const STREAM_RING_FRAMES = 2 * ENGINE_SAMPLE_RATE;
+/** Streaming: a failed encoder is replaced (a new epoch) this long after it went. */
+const ENCODER_RESTART_MS = 1000;
 
 // The DOM library has no types yet for choosing an audio context's output device.
 interface OutputChoice {
@@ -46,8 +53,15 @@ const errorName = (e: unknown): string => {
  * fed by the input capture. Forwards actions and commands from the bridge and reports state to it.
  * Also records into the session it is told (`record`), and plays on the output device chosen by name
  * (`output`), on the Windows default while that device is missing; it reports the devices it sees.
+ * Streaming: while Go Live asks for it (`stream`), it encodes the program bus in a worker of its own.
  */
-export async function startEngine(bridge: EngineBridge, opts: { inputMatch: string; feel: Feel; music?: MusicSettings | null; tape?: TapeSettings | null; steps?: Steps; output?: string | null; record?: number | null; testMode?: boolean }): Promise<void> {
+export async function startEngine(
+  bridge: EngineBridge,
+  opts: {
+    inputMatch: string; feel: Feel; music?: MusicSettings | null; tape?: TapeSettings | null; steps?: Steps; output?: string | null; record?: number | null; testMode?: boolean;
+    stream?: { kbps: StreamKbps } | null;
+  },
+): Promise<void> {
   const ctx: AudioContext & OutputChoice = new AudioContext({ sampleRate: ENGINE_SAMPLE_RATE, latencyHint: 'playback' });
   await ctx.audioWorklet.addModule(workletUrl);
 
@@ -118,6 +132,7 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
         bridge.sendProbe(msg.result);
       } else if (msg.t === 'state') {
         const now = performance.now();
+        tapDropped = msg.tapDropped ?? 0;
         core = { music: msg.music, input: msg.input, tempo: msg.tempo, tape: msg.tape, fx: msg.fx };
         music = musicSettingsOf(msg.music);
         coreAt = now;
@@ -149,6 +164,98 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
     if (input) {
       toCore({ t: 'input', ...input });
       capture.reattached();
+    }
+    // Streaming: a new core gets the stream's ring again.
+    if (stream) toCore({ t: 'tap', name: 'stream', ring: stream.ring });
+  };
+
+  // ---- Streaming: the tap ring and its encoder worker, while Go Live asks for them (one worker at a time). ----
+  // Every step is guarded: a stream fault never stops the engine's other commands, and never reaches the audio.
+  let stream: { kbps: StreamKbps; ring: RingHandles; worker: Worker | null; epoch: number; restart: ReturnType<typeof setTimeout> | null; told: boolean } | null = null;
+  let tapDropped = 0;
+  /** A random epoch from 1 to 2^31 − 1, other than the last one (R-p9). */
+  const newEpoch = (last: number): number => {
+    const b = new Uint32Array(1);
+    let e = last;
+    while (e === last || e < 1) {
+      crypto.getRandomValues(b);
+      e = b[0]! & 0x7fffffff;
+    }
+    return e;
+  };
+  const endWorker = () => {
+    const s = stream;
+    if (!s) return;
+    if (s.restart !== null) clearTimeout(s.restart);
+    s.restart = null;
+    if (s.worker) {
+      s.worker.onmessage = null;
+      s.worker.onerror = null;
+      s.worker.terminate();
+      s.worker = null;
+    }
+  };
+  const startWorker = () => {
+    const s = stream;
+    if (!s) return;
+    s.epoch = newEpoch(s.epoch);
+    const w = new StreamWorker();
+    s.worker = w;
+    const failed = (why: string) => {
+      if (stream !== s || s.worker !== w) return;
+      w.onmessage = null;
+      w.onerror = null;
+      w.terminate();
+      s.worker = null;
+      // Said once per stream command (R-p23); the main process tells the log once per Go Live.
+      if (!s.told) {
+        s.told = true;
+        console.error(`engine: the stream encoder failed (${why}); starting a new one in ${ENCODER_RESTART_MS / 1000} s`);
+      }
+      s.restart = setTimeout(() => {
+        s.restart = null;
+        if (stream === s) startWorker();
+      }, ENCODER_RESTART_MS);
+    };
+    w.onmessage = (e: MessageEvent<StreamWorkerMessage>) => {
+      const m = e.data;
+      if (m.t === 'segment') bridge.sendSegment({ epoch: m.epoch, index: m.index, kbps: m.kbps, gap: m.gap, bytes: m.bytes, tapDropped });
+      else failed(m.message);
+    };
+    w.onerror = (e) => {
+      e.preventDefault();
+      failed(e.message || 'an error');
+    };
+    const start: StreamWorkerStart = { ring: s.ring, kbps: s.kbps, epoch: s.epoch };
+    w.postMessage(start);
+  };
+  /** Streams at `kbps` (a new encoder, and a new epoch, when it changes), or stops (null). */
+  const setStream = (kbps: StreamKbps | null) => {
+    if (kbps === null) {
+      if (!stream) return;
+      endWorker();
+      stream = null;
+      toCore({ t: 'tap', name: 'stream', ring: null });
+      return;
+    }
+    if (stream?.kbps === kbps) return;
+    if (stream) {
+      endWorker();
+      stream.kbps = kbps;
+      stream.told = false;
+      startWorker();
+      return;
+    }
+    const ring = createRing(STREAM_RING_FRAMES);
+    stream = { kbps, ring, worker: null, epoch: 0, restart: null, told: false };
+    toCore({ t: 'tap', name: 'stream', ring });
+    startWorker();
+  };
+  const streamCommand = (kbps: StreamKbps | null) => {
+    try {
+      setStream(kbps);
+    } catch (e) {
+      console.error('engine: the stream could not be changed', e);
     }
   };
 
@@ -285,6 +392,7 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
       case 'test:dropInput': if (opts.testMode) capture.drop(); return;
       case 'test:restoreInput': if (opts.testMode) capture.restore(); return;
       case 'tape': tape = { loopEnd: c.loopEnd, holdLatch: c.holdLatch }; toCore({ t: 'tape', ...tape }); return;
+      case 'stream': streamCommand(c.kbps); return;
       case 'steps': steps = c.steps; toCore({ t: 'steps', steps }); return;
       case 'output': output = typeof c.label === 'string' && c.label !== '' ? c.label : null; listDevices(); return;
       case 'record': record(c.id); return;
@@ -299,4 +407,6 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
   navigator.mediaDevices.addEventListener('devicechange', listDevices);
   listDevices();
   setInterval(requestSend, HEARTBEAT_MS);
+  // Streaming: an engine window made again while Go Live is on goes on streaming (R-s5).
+  if (opts.stream) streamCommand(opts.stream.kbps);
 }

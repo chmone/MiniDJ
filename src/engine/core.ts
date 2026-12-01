@@ -32,7 +32,7 @@ function toDb(peak: number): number {
 
 /**
  * Everything the audio thread does: input, the onset detector, the tape (loops, rolls, brake), the music
- * channel, the effects, the output limiter, the record tap and the level probe.
+ * channel, the effects, the output limiter, the record tap, the stream tap and the level probe.
  */
 export class EngineCore {
   private readonly sampleRate: number;
@@ -62,6 +62,11 @@ export class EngineCore {
   private recordWriter: RingWriter | null = null;
   /** The frames the record ring had no room for since it was attached. */
   private recordDropped = 0;
+
+  // Streaming: the stream's copy of what goes to the speakers, while a ring is attached. The writer is made
+  // when the ring is attached; frames that do not fit are counted, never waited for.
+  private tapWriter: RingWriter | null = null;
+  private tapDropped = 0;
 
   private totalFrames = 0;
   private sinceState = 0;
@@ -128,6 +133,7 @@ export class EngineCore {
         return;
       case 'steps': if (msg.steps) this.channel.setSteps(msg.steps); return;
       case 'record': return this.setRecord(msg.ring);
+      case 'tap': return this.setTap(msg.name, msg.ring);
     }
   }
 
@@ -141,6 +147,18 @@ export class EngineCore {
     if (!isRing(ring)) return;
     this.recordWriter = new RingWriter(ring);
     this.recordDropped = 0;
+  }
+
+  /** Streaming: attaches the stream's ring (a new count of dropped frames), or detaches it (null). Anything else is ignored. */
+  private setTap(name: unknown, ring: RingHandles | null): void {
+    if (name !== 'stream') return;
+    if (ring === null) {
+      this.tapWriter = null;
+      return;
+    }
+    if (!isRing(ring)) return;
+    this.tapWriter = new RingWriter(ring);
+    this.tapDropped = 0;
   }
 
   /** Loops, rolls, the brake and catch-up go to the deck; the effects to the effects module; the rest to the music channel. */
@@ -248,6 +266,13 @@ export class EngineCore {
     const rec = this.recordWriter;
     if (rec !== null) this.recordDropped += frames - rec.write(outL, outR, frames);
 
+    // Streaming: what goes to the speakers, after the limiter, copied for the stream; never waits.
+    const tap = this.tapWriter;
+    if (tap !== null) {
+      const n = tap.write(outL, outR, frames);
+      if (n < frames) this.tapDropped += frames - n;
+    }
+
     const result = this.probe.feed(outL, outR, frames);
     if (result) this.outbox.push({ t: 'probe', result });
 
@@ -308,6 +333,7 @@ export class EngineCore {
       tape: this.deck.state(),
       fx: this.fx.state(),
       recordDropped: this.recordDropped,
+      tapDropped: this.tapDropped,
     };
   }
 

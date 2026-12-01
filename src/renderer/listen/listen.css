@@ -1,0 +1,176 @@
+/*
+ * The listener page: the HUD's look (the same tokens as src/renderer/hud/hud.css), for a phone at 320 px wide
+ * and a computer alike. No web fonts: the HUD's stack, then the phones' system fonts.
+ */
+:root {
+  --body: #141311;
+  --panel: #1d1b18;
+  --edge: #3a3631;
+  --rule: #2c2925;
+  --ivory: #f2ecdf;
+  --legend: #a39a8b;
+  --dim: #5f5850;
+  --led-off: #2b2824;
+  --hot: #ff5a1f;
+  --amber: #ffb020;
+  --red: #ff4d5e;
+  --font: Bahnschrift, 'Segoe UI Variable Text', 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, Arial, system-ui, sans-serif;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--body);
+}
+
+body {
+  display: flex;
+  justify-content: center;
+  padding: 24px 16px;
+  font-family: var(--font);
+  color: var(--ivory);
+  font-variant-numeric: tabular-nums;
+  -webkit-text-size-adjust: 100%;
+}
+
+.listen {
+  width: 100%;
+  max-width: 420px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--body);
+}
+
+.band {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 46px;
+  padding: 0 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--rule);
+}
+
+/* Lit while playing. */
+.light {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--led-off);
+}
+
+.light[data-on='true'] {
+  background: var(--hot);
+  box-shadow: 0 0 8px var(--hot);
+}
+
+.title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px 16px 22px;
+}
+
+.dj {
+  min-height: 27px;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 27px;
+  overflow-wrap: anywhere;
+}
+
+.count {
+  min-height: 15px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--legend);
+}
+
+.play {
+  height: 54px;
+  border: 1px solid var(--hot);
+  border-radius: 6px;
+  background: var(--hot);
+  color: var(--body);
+  font: 600 16px var(--font);
+  letter-spacing: 0.1em;
+  cursor: pointer;
+}
+
+.play.stop {
+  border-color: var(--edge);
+  background: transparent;
+  color: var(--ivory);
+}
+
+.volume {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--legend);
+}
+
+.volume input {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--hot);
+}
+
+.status {
+  min-height: 18px;
+  font-size: 14px;
+  color: var(--ivory);
+}
+
+.status.amber {
+  color: var(--amber);
+}
+
+.status.red {
+  color: var(--red);
+}
+
+.retry {
+  align-self: flex-start;
+  height: 36px;
+  padding: 0 16px;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--ivory);
+  font: 600 12px var(--font);
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+
+.hint {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--amber);
+}

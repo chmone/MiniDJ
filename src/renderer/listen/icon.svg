@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- MiniDJ Live: the HUD's graphite body, a lit vermilion light and an ivory LED ladder. -->
+  <rect x="2" y="2" width="60" height="60" rx="10" fill="#141311" stroke="#3a3631" stroke-width="2"/>
+  <rect x="12" y="12" width="8" height="8" rx="2" fill="#ff5a1f"/>
+  <rect x="12" y="38" width="6" height="14" rx="1" fill="#f2ecdf"/>
+  <rect x="22" y="32" width="6" height="20" rx="1" fill="#f2ecdf"/>
+  <rect x="32" y="26" width="6" height="26" rx="1" fill="#f2ecdf"/>
+  <rect x="42" y="20" width="6" height="32" rx="1" fill="#ff5a1f"/>
+</svg>

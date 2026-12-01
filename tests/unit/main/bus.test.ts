@@ -9,6 +9,7 @@ import { SettingsStore } from '../../../src/main/settingsStore';
 import type { AppState } from '../../../src/shared/state';
 import type { Settings } from '../../../src/shared/settings';
 import type { EngineState } from '../../../src/shared/state';
+import { DEFAULT_STREAM, LIVE_OFF } from '../../../src/shared/stream';
 
 /** Just enough of a WebContents for the bus: its ipc emitter, its own events and send. */
 function fakeEngine() {
@@ -21,6 +22,7 @@ function fakeEngine() {
   return {
     wc: api as unknown as WebContents,
     state: (s: EngineState) => ipc.emit('engine:state', {}, s),
+    segment: (s: unknown) => ipc.emit('engine:segment', {}, s),
     emit: (event: string) => wc.emit(event),
     ipc: (channel: string, ...args: unknown[]) => ipc.emit(channel, {}, ...args),
     destroy: () => { wc.destroyed = true; wc.emit('destroyed'); },
@@ -118,6 +120,8 @@ test('the app state is built from the settings and the engine state', () => {
     keypad: { switchOn: true, numLockOff: true, armed: true, available: true },
     hud: { view: 'large', opacity: 0.94 }, source: { label: 'MUSIC' },
     routing: { cable: 'off', holding: false, apps: [], problem: null },
+    live: { status: 'off', url: null, lanUrl: null, listeners: 0, problem: null },
+    stream: { kbps: 256, cap: 25, lan: false, dj: 'MiniDJ' },
   });
   const e = fakeEngine(); bus.attachEngine(e.wc); e.state(state(4));
   expect(bus.appState.engine!.seq).toBe(4);
@@ -315,4 +319,42 @@ test('the new commands are announced', () => {
   const bus = new Bus(testStore()); const commands: string[] = []; bus.on('command', (c: AppCommand) => commands.push(c.cmd));
   const cmds = ['startRecording', 'stopRecording', 'toggleRecording', 'showRecordings', 'showSettings', 'openVbCable', 'importCornerHud'] as const;
   for (const cmd of cmds) bus.command({ cmd }); expect(commands).toEqual([...cmds]);
+});
+
+// Streaming (Go Live): the stream settings, the live state, the commands and the engine's segments.
+test('setStream changes the stream settings, and anything malformed in it ignores the whole command', () => {
+  const store = testStore(); const bus = new Bus(store);
+  const commands: AppCommand[] = []; const settings: Settings[] = [];
+  bus.on('command', (c: AppCommand) => commands.push(c)); bus.on('settings', (s: Settings) => settings.push(s));
+  bus.command({ cmd: 'setStream', stream: { kbps: 320, cap: 7, lan: true, dj: ' DJ\u0007 Kat ' } });
+  expect(store.get().stream).toEqual({ kbps: 320, cap: 7, lan: true, dj: 'DJ Kat' });
+  expect(bus.appState.stream).toEqual({ kbps: 320, cap: 7, lan: true, dj: 'DJ Kat' });
+  expect([settings.length, commands.length]).toEqual([1, 1]);
+  for (const stream of [{ kbps: 510 }, { cap: 0 }, { cap: 101 }, { cap: 1.5 }, { lan: 'yes' }, { dj: '   ' }, { dj: 'x'.repeat(41) }, { dj: 5 }, { nope: 1 }, { kbps: 128, cap: 'x' }, null, [], 'x']) {
+    bus.command({ cmd: 'setStream', stream } as never);
+  }
+  expect(store.get().stream).toEqual({ kbps: 320, cap: 7, lan: true, dj: 'DJ Kat' });
+  expect([settings.length, commands.length]).toEqual([1, 1]);
+});
+test('the Go Live commands are announced and change no setting; a malformed one is ignored', () => {
+  const store = testStore(); const bus = new Bus(store); const before = store.get();
+  const commands: AppCommand[] = []; bus.on('command', (c: AppCommand) => commands.push(c));
+  const good: AppCommand[] = [{ cmd: 'goLive' }, { cmd: 'goLive', wifiOnly: true }, { cmd: 'stopLive' }, { cmd: 'showLivePanel' }, { cmd: 'copyLiveLink' }, { cmd: 'copyLiveLink', which: 'public' }, { cmd: 'copyLiveLink', which: 'lan' }];
+  for (const c of good) bus.command(c);
+  for (const c of [{ cmd: 'goLive', wifiOnly: 'yes' }, { cmd: 'copyLiveLink', which: 'both' }]) bus.command(c as never);
+  expect(commands).toEqual(good); expect(store.get()).toEqual(before);
+});
+test('the live state is part of the app state, and a change of it is announced once', () => {
+  const bus = new Bus(testStore()); const apps: AppState[] = []; bus.on('app', (a: AppState) => apps.push(a));
+  expect(bus.appState.live).toEqual(LIVE_OFF); expect(bus.appState.stream).toEqual(DEFAULT_STREAM);
+  const live = { status: 'live' as const, url: 'https://a-b.trycloudflare.com', lanUrl: null, listeners: 2, problem: null };
+  bus.setLive(live); bus.setLive({ ...live });
+  expect(apps).toHaveLength(1); expect(apps[0]!.live).toEqual(live);
+  live.listeners = 9; expect(bus.appState.live!.listeners).toBe(2);
+});
+test("the engine's segments are passed on as 'segment', only from the engine attached now", () => {
+  const bus = new Bus(testStore()); const a = fakeEngine(); const b = fakeEngine(); const got: unknown[] = [];
+  bus.on('segment', (s: unknown) => got.push(s));
+  bus.attachEngine(a.wc); a.segment({ epoch: 1 }); bus.attachEngine(b.wc); a.segment({ epoch: 2 }); b.segment({ epoch: 3 });
+  expect(got).toEqual([{ epoch: 1 }, { epoch: 3 }]);
 });

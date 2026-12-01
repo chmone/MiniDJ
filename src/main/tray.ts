@@ -4,6 +4,7 @@ import type { EventEmitter } from 'node:events';
 import type { AppState } from '../shared/state';
 import { statusText } from '../shared/status';
 import type { AppCommand, Bus } from './bus';
+import { liveMenuItems } from './stream/liveMenu';
 
 export interface TrayMenuItem {
   label: string;
@@ -17,15 +18,23 @@ export function buildTrayMenu(s: AppState, hudVisible: boolean): TrayMenuItem[] 
   return [
     { label: hudVisible ? 'Hide HUD' : 'Show HUD', command: { cmd: 'toggleHud' } },
     { label: 'Keypad keys', type: 'checkbox', checked: s.keypad.switchOn, command: { cmd: 'toggleKeypadSwitch' } },
+    // Streaming (Go Live).
+    { label: '', type: 'separator' },
+    ...liveMenuItems(s.live),
+    { label: '', type: 'separator' },
     { label: 'Show keybinds', command: { cmd: 'showGuide', show: true } },
     { label: '', type: 'separator' },
     { label: 'Quit MiniDJ', command: { cmd: 'quit' } },
   ];
 }
 
-/** The tray icon's tooltip: the app's name and what the music is doing (short enough for the 127 characters Windows shows). */
+/**
+ * The tray icon's tooltip: the app's name, what the music is doing and, while live, the listener count (short
+ * enough for the 127 characters Windows shows).
+ */
 export function trayToolTip(s: AppState): string {
-  return `MiniDJ · ${statusText(s)}`;
+  const live = s.live?.status === 'live' ? ` · LIVE ${s.live.listeners}` : '';
+  return `MiniDJ · ${statusText(s)}${live}`;
 }
 
 /** What the tray needs to know of the HUD: whether it shows, and when that changes. */
