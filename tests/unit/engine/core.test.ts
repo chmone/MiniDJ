@@ -119,6 +119,22 @@ test('Reset all lets go of latched effects and leaves the loop and a held effect
   tap('reset_all'); s = states(run(core, 0.5, f.feed).msgs).at(-1)!;
   expect(s.fx).toMatchObject({ echo: false, reverb: true }); expect(s.tape).toMatchObject({ mode: 'loop', loopBeats: 4 });
 });
+test('Reset all, and the keypad going unarmed, bring a braked or stopped deck back to live on the beat, and leave a loop', () => { // m-1
+  for (const trigger of ['reset_all', 'releaseAll'] as const) {
+    const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const f = feeder(1000); const tap = tapIn(core);
+    core.handle({ t: 'input', ring: f.ring, inputRate: SR }); core.handle({ t: 'grid', grid: g120 });
+    const release = () => (trigger === 'reset_all' ? tap('reset_all') : core.handle({ t: 'releaseAll' }));
+    run(core, 2, f.feed); tap('brake');
+    const stopped = run(core, 1.5, f.feed); expect(states(stopped.msgs).at(-1)!.tape.mode, trigger).toBe('stopped');
+    expect(toneDb(stopped.out.subarray(SR), 1000, SR), trigger).toBeLessThan(-90);
+    release(); const back = run(core, 1, f.feed); // back on the next beat, at most half a second away
+    expect(states(back.msgs).at(-1)!.tape, trigger).toMatchObject({ mode: 'live', behindMs: 0 });
+    expect(toneDb(back.out.subarray(SR / 2), 1000, SR), trigger).toBeCloseTo(-12.04, 0);
+    tap('brake'); run(core, 0.2, f.feed); release(); run(core, 1, f.feed); // a brake still slowing comes back too
+    expect(states(run(core, 0.1, f.feed).msgs).at(-1)!.tape.mode, trigger).toBe('live');
+    tap('loop_toggle'); run(core, 0.5, f.feed); release(); expect(states(run(core, 0.5, f.feed).msgs).at(-1)!.tape.mode, trigger).toBe('loop');
+  }
+});
 test("the extra effect is chosen and held through the core, on the beat of the core's frames", () => {
   const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const f = feeder(1000); const tap = tapIn(core); // 0.25
   core.handle({ t: 'input', ring: f.ring, inputRate: SR }); core.handle({ t: 'grid', grid: g120 });
@@ -179,4 +195,19 @@ test('step sizes reach the music channel, at start and by message', () => {
   const tapHigh = () => { core.handle({ t: 'action', ev: { id: 'high_up', phase: 'down' } }); core.handle({ t: 'action', ev: { id: 'high_up', phase: 'up' } }); };
   tapHigh(); expect(states(run(core, 0.3).msgs).at(-1)!.music.eqHighDb).toBeCloseTo(3, 6);
   core.handle({ t: 'steps', steps: { ...DEFAULT_STEPS, eqDb: 1 } }); tapHigh(); expect(states(run(core, 0.3).msgs).at(-1)!.music.eqHighDb).toBeCloseTo(4, 6);
+});
+test('a loop on a grid the way the beat tracker reports one, a beat between whole frames, sounds and rejoins through the core', () => { // C-1
+  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const tap = tapIn(core);
+  const f = signalFeeder((i) => 0.25 * Math.sin((2 * Math.PI * 437.3 * i) / SR) + 0.1 * Math.sin((2 * Math.PI * 1234.5 * i) / SR));
+  const P = 23226.886125512272, len = Math.round(4 * P); // 124 BPM, as the tracker read it
+  core.handle({ t: 'input', ring: f.ring, inputRate: SR }); core.handle({ t: 'grid', grid: { periodFrames: P, anchorFrame: 557312.4, confident: true } });
+  const before = run(core, 10, f.feed); const liveDb = rmsDb(before.out, 5 * SR);
+  tap('loop_toggle'); const looping = run(core, 6, f.feed);
+  const s = states(looping.msgs).at(-1)!; expect(s.tempo).toBe(124); expect(s.tape).toMatchObject({ mode: 'loop', loopBeats: 4, exiting: false });
+  expect(Math.abs(rmsDb(looping.out, SR) - liveDb)).toBeLessThan(1); // the loop sounds as loud as live
+  let worst = 0; for (let i = SR; i < SR + len; i++) worst = Math.max(worst, Math.abs(looping.out[i]! - looping.out[i + len]!));
+  expect(worst).toBeLessThan(1e-5); // and repeats every 4 beats, rounded to a whole frame
+  tap('loop_toggle'); const after = run(core, 3, f.feed); // a cycle is 1.94 s
+  expect(states(after.msgs).at(-1)!.tape).toMatchObject({ mode: 'live', exiting: false, behindMs: 0 });
+  expect(Math.abs(rmsDb(after.out, 2.5 * SR) - liveDb)).toBeLessThan(1);
 });

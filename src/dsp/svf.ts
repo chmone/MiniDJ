@@ -46,6 +46,16 @@ export class Svf {
     this.setCoefficients(warp(hz, sampleRate) * Math.sqrt(a), k, a * a, k * (1 - a) * a, 1 - a * a);
   }
 
+  /** Takes `other`'s coefficients, keeping its own state: the second channel of a stereo filter. */
+  copyCoefficients(other: Svf): void {
+    this.a1 = other.a1;
+    this.a2 = other.a2;
+    this.a3 = other.a3;
+    this.m0 = other.m0;
+    this.m1 = other.m1;
+    this.m2 = other.m2;
+  }
+
   process(x: number): number {
     const v3 = x - this.ic2eq;
     const v1 = this.a1 * this.ic1eq + this.a2 * v3;

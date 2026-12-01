@@ -1,8 +1,9 @@
+import type { LoopEnd } from '../shared/settings';
 import { beatFrames, nearestPoint, nextPoint, type BeatGrid } from './beatGrid';
 import { raisedCosine } from './crossfade';
 import { Tape } from './tape';
 
-export type LoopEnd = 'rejoin' | 'continue';
+export type { LoopEnd };
 export const LOOP_BEATS = [0.125, 0.25, 0.5, 1, 2, 4, 8] as const;
 const SHORTEST_LOOP = LOOP_BEATS[0];
 const LONGEST_LOOP = LOOP_BEATS[LOOP_BEATS.length - 1]!;
@@ -45,9 +46,9 @@ function mod(a: number, n: number): number {
 }
 
 /**
- * A loop's own copy of its stretch of the tape, `[start - seam, end)`, kept by absolute position modulo its
- * capacity, so that a loop plays on after its stretch has left the tape. Filled from the tape as the
- * stretch is recorded.
+ * A loop's own copy of its stretch, `[start - seam, end)`, kept by absolute position modulo its capacity,
+ * so that a loop plays on after its stretch has left the tape. Filled from the tape as the stretch is
+ * recorded; or, for a stretch cut while another loop played, from what that loop plays.
  */
 class LoopCopy {
   readonly l: Float32Array;
@@ -55,9 +56,15 @@ class LoopCopy {
   start = 0;
   end = 0;
   len = 0;
-  /** The positions `[copiedFrom, copied)` are in the copy; any other is read from the tape. */
+  /** The positions `[copiedFrom, copied)` are in the copy; any other is read from the source. */
   copiedFrom = 0;
   copied = 0;
+  /**
+   * Where the stretch comes from: the tape (null), or the loop that was playing when it was cut, read
+   * through that loop's cycle (positions are then that loop's, and a loop plays the same stretch again and
+   * again). Such a source is the deck's other copy; it is never overwritten while this copy still needs it.
+   */
+  source: LoopCopy | null = null;
   /** Whether the last `seam` frames of a cycle blend into the material before the start; off for the last cycle of a loop that carries on. */
   seamOn = true;
 
@@ -125,6 +132,8 @@ export class LoopDeck {
   private mode: LoopDeckState['mode'] = 'live';
   private rollBeats: number | null = null;
   private exiting = false;
+  /** The exit point has gone by unused (asked for past it, or passed during a crossfade): leave as soon as possible. */
+  private lateExit = false;
   /** The loop's last cycle is under way and it will carry on from its end (no seam, no crossfade). */
   private carryOn = false;
   /** How far behind live the deck was when the loop began. */
@@ -164,12 +173,18 @@ export class LoopDeck {
   }
 
   loopToggle(): void {
+    // A second press takes back a loop still waiting to start.
+    if (this.pending === LOOP_ACTION) {
+      this.pending = NO_ACTION;
+      return;
+    }
     if (this.mode === 'loop') {
       if (!this.exiting) {
-        this.exiting = true;
+        this.markExit();
       } else if (!this.carryOn || this.cur.position < this.cur.copy!.end - this.seam) {
         // A second press before the loop's end is under way keeps the loop.
         this.exiting = false;
+        this.lateExit = false;
         if (this.carryOn) { this.carryOn = false; this.cur.copy!.seamOn = true; }
       }
       return;
@@ -204,13 +219,38 @@ export class LoopDeck {
       this.pending = NO_ACTION;
       return;
     }
-    if (this.mode === 'roll' && this.rollBeats === beats) this.exiting = true;
+    if (this.mode === 'roll' && this.rollBeats === beats && !this.exiting) this.markExit();
   }
 
-  /** Lets go of a held roll as its key's release would. */
+  /**
+   * The loop or roll ends with the cycle under way. Asked for past that cycle's exit point (in its last
+   * `switchFrames`), it leaves at the cycle's end all the same, crossfading over the frames that remain.
+   */
+  private markExit(): void {
+    this.exiting = true;
+    // A head at the end is about to start the next cycle: not late.
+    const cur = this.cur;
+    this.lateExit = cur.kind === LOOP_HEAD && cur.position > cur.copy!.end - this.switchFrames && cur.position < cur.copy!.end;
+  }
+
+  /**
+   * For when the keypad stops being armed: lets go of a held roll as its key's release would, and brings a
+   * braked or stopped deck back as `releaseBrake` does, since nothing could bring it back from the keys.
+   * A loop plays on.
+   */
   releaseAll(): void {
     if (this.pending === ROLL_ACTION) this.pending = NO_ACTION;
     if (this.mode === 'roll' && this.rollBeats !== null) this.rollUp(this.rollBeats);
+    this.releaseBrake();
+  }
+
+  /**
+   * Brings a braked or stopped deck back to live as a second press of the brake does (Reset all, and the
+   * keypad going unarmed); a brake still waiting to start does not start. Anything else is left alone.
+   */
+  releaseBrake(): void {
+    if (this.pending === BRAKE_ACTION) this.pending = NO_ACTION;
+    if (this.mode === 'brake' || this.mode === 'stopped') this.comeBack();
   }
 
   catchUp(): void {
@@ -219,14 +259,23 @@ export class LoopDeck {
 
   /** Slows the tape to a stop over a beat; pressed again, live comes back on the next beat. */
   brakeToggle(): void {
+    // A second press takes back a brake still waiting to start.
+    if (this.pending === BRAKE_ACTION) {
+      this.pending = NO_ACTION;
+      return;
+    }
     if (this.mode === 'brake' || this.mode === 'stopped') {
-      if (this.returnAt < 0) {
-        const confident = this.grid !== null && this.grid.confident;
-        this.returnAt = confident ? nextPoint(this.grid!, this.now, beatFrames(this.grid, 1, this.sampleRate)) : this.now;
-      }
+      this.comeBack();
       return;
     }
     this.request(BRAKE_ACTION, 0);
+  }
+
+  /** Live fades back in on the next beat with a confident tempo, else at once (once asked, the time stands). */
+  private comeBack(): void {
+    if (this.returnAt >= 0) return;
+    const confident = this.grid !== null && this.grid.confident;
+    this.returnAt = confident ? nextPoint(this.grid!, this.now, beatFrames(this.grid, 1, this.sampleRate)) : this.now;
   }
 
   state(): LoopDeckState {
@@ -239,8 +288,11 @@ export class LoopDeck {
     for (let i = 0; i < frames; i++) squares += l[i]! * l[i]! + r[i]! * r[i]!;
     this.tape.write(l, r, frames);
     if (!this.fading && this.pending !== NO_ACTION) this.runPending();
-    this.fill(this.cur.copy);
-    if (this.fading) this.fill(this.old.copy);
+    // What the playing loop is cut from first, then the loop, then the one fading out.
+    const playing = this.cur.copy;
+    if (playing !== null && playing.source !== null) this.fill(playing.source);
+    this.fill(playing);
+    if (this.fading && this.old.copy !== playing?.source) this.fill(this.old.copy);
     if (this.pendingResize !== 0) this.tryResize();
 
     const cur = this.cur, old = this.old;
@@ -248,7 +300,16 @@ export class LoopDeck {
       const t = this.now + i;
       if (cur.kind === LOOP_HEAD) this.atLoopEdges(t);
       else if (cur.kind === BRAKE_HEAD && this.returnAt >= 0 && t >= this.returnAt && !this.fading) this.backFromBrake();
-      if (this.fading && old.kind === LOOP_HEAD && old.position >= old.copy!.end) old.position = old.copy!.start;
+      if (this.fading && old.kind === LOOP_HEAD && old.position >= old.copy!.end) {
+        if (old.copy!.seamOn) {
+          old.position = old.copy!.start;
+        } else {
+          // A loop fading out in its last cycle carries on from its end, as it would have.
+          old.kind = TAPE_HEAD;
+          old.delay = t - old.copy!.end;
+          old.copy = null;
+        }
+      }
       this.read(cur, t);
       let yl = this.readL, yr = this.readR;
       if (this.fading) {
@@ -286,6 +347,8 @@ export class LoopDeck {
 
   private runPending(): void {
     const action = this.pending;
+    // A new stretch goes into the deck's other copy: not while the playing loop still reads part of its own through it.
+    if ((action === LOOP_ACTION || action === ROLL_ACTION) && this.cur.kind === LOOP_HEAD && this.cur.copy!.source !== null && !this.complete(this.cur.copy!)) return;
     this.pending = NO_ACTION;
     if (action === LOOP_ACTION) this.startLoop(this.pendingBeats, false);
     else if (action === ROLL_ACTION) this.startLoop(this.pendingBeats, true);
@@ -312,6 +375,7 @@ export class LoopDeck {
     this.mode = 'brake';
     this.rollBeats = null;
     this.exiting = false;
+    this.lateExit = false;
     this.carryOn = false;
     this.loopDelay = 0;
     this.pendingResize = 0;
@@ -339,13 +403,23 @@ export class LoopDeck {
    * A loop (or roll) of `beats` from where the head is: it ends at the nearest grid point (or where the
    * key was pressed, without a confident tempo), and the head moves to the place in it that matches
    * where it was, crossfading from what played.
+   *
+   * A tracked beat is seldom a whole number of frames, so a grid point usually falls between two frames:
+   * the loop ends on the frame nearest it. With the length rounded too, every bound of the stretch and
+   * every position of the head is a whole frame, as the tape, the loop's own copy and the exit test need.
    */
   private startLoop(beats: number, roll: boolean): void {
     const p = this.position();
     const length = Math.min(this.maxLoopFrames, Math.round(beatFrames(this.grid, beats, this.sampleRate)));
-    const spacing = Math.min(beatFrames(this.grid, 1, this.sampleRate), length);
-    const end = this.grid !== null && this.grid.confident ? nearestPoint(this.grid, p, spacing) : p;
+    // Points a beat apart, or a roll's fraction of a beat apart, on the grid itself.
+    const spacing = beatFrames(this.grid, Math.min(1, beats), this.sampleRate);
+    const end = this.grid !== null && this.grid.confident ? Math.round(nearestPoint(this.grid, p, spacing)) : p;
     const copy = this.cur.copy === this.copies[0] ? this.copies[1] : this.copies[0];
+    // Cut while a loop plays, the stretch is what that loop plays, through its cycle: its own copy has it
+    // even once the tape has dropped it. That loop no longer needs the copy now overwritten (runPending waited).
+    const from = this.cur.kind === LOOP_HEAD ? this.cur.copy! : null;
+    if (from !== null) from.source = null;
+    copy.source = from;
     copy.start = end - length;
     copy.end = end;
     copy.len = length;
@@ -353,21 +427,28 @@ export class LoopDeck {
     copy.copied = copy.copiedFrom;
     copy.seamOn = true;
     if (this.cur.kind === TAPE_HEAD) this.loopDelay = this.cur.delay;
-    // The copy is made block by block from the next block on; until then the stretch is read from the tape.
+    // The copy is made block by block from the next block on; until then the stretch is read from its source.
     this.fadeTo(LOOP_HEAD, 0, copy, copy.start + mod(p - end, length), this.switchFrames);
     this.mode = roll ? 'roll' : 'loop';
     this.rollBeats = roll ? beats : null;
     this.exiting = false;
+    this.lateExit = false;
     this.carryOn = false;
     this.pendingResize = 0;
   }
 
   /** Crossfades to live over `frames`. */
   private toLive(frames: number): void {
-    this.fadeTo(TAPE_HEAD, 0, null, 0, frames);
-    this.mode = 'live';
+    this.toTape(0, frames);
+  }
+
+  /** Crossfades over `frames` to the tape `delay` frames behind live: live at 0, else delayed. */
+  private toTape(delay: number, frames: number): void {
+    this.fadeTo(TAPE_HEAD, delay, null, 0, frames);
+    this.mode = delay === 0 ? 'live' : 'delayed';
     this.rollBeats = null;
     this.exiting = false;
+    this.lateExit = false;
     this.carryOn = false;
     this.loopDelay = 0;
     this.quietFrames = 0;
@@ -384,22 +465,10 @@ export class LoopDeck {
     this.fadeLen = frames;
   }
 
-  /** What happens as the loop head comes to its exit point and its end. */
+  /** What happens as the loop head comes to its end and its exit point. */
   private atLoopEdges(t: number): void {
     const cur = this.cur;
     const copy = cur.copy!;
-    if (this.exiting && !this.carryOn && !this.fading && cur.position === copy.end - this.switchFrames) {
-      const delay = t + this.switchFrames - copy.end;
-      const tapeFrom = this.tape.written - this.tape.capacity;
-      const canCarryOn = this.mode === 'loop' && this.loopEnd === 'continue' && delay <= MAX_BEHIND_SECONDS * this.sampleRate && copy.end - tapeFrom > 2 * this.switchFrames + 256;
-      if (canCarryOn) {
-        this.carryOn = true;
-        copy.seamOn = false;
-      } else {
-        this.toLive(this.switchFrames);
-        return;
-      }
-    }
     if (cur.position >= copy.end) {
       if (this.carryOn) {
         // Carry on from the loop's end: the tape, as far behind as the loop has made it.
@@ -408,10 +477,34 @@ export class LoopDeck {
         cur.copy = null;
         this.mode = 'delayed';
         this.exiting = false;
+        this.lateExit = false;
         this.carryOn = false;
         this.rollBeats = null;
-      } else {
-        cur.position = copy.start + (cur.position - copy.end);
+        return;
+      }
+      cur.position = copy.start + (cur.position - copy.end);
+    }
+    if (this.exiting && !this.carryOn) {
+      const atExit = cur.position === copy.end - this.switchFrames;
+      if (this.fading) {
+        // One crossfade at a time: an exit point passed during one is used as soon as it has ended.
+        if (atExit) this.lateExit = true;
+      } else if (atExit || this.lateExit) {
+        // The way out takes the cycle's last `switchFrames`, or what remains of them when late. A head that a
+        // crossfade carried past the cycle's end leaves at once, for the tape where that end carried on.
+        const left = copy.end - cur.position;
+        const inCycle = left <= this.switchFrames;
+        const delay = inCycle ? t + left - copy.end : t - cur.position - copy.len;
+        const tapeFrom = this.tape.written - this.tape.capacity;
+        // A loop cut from another loop's cycle has no place on the tape to carry on from: it rejoins.
+        const canCarryOn = this.mode === 'loop' && this.loopEnd === 'continue' && copy.source === null && delay <= MAX_BEHIND_SECONDS * this.sampleRate && copy.end - tapeFrom > 2 * this.switchFrames + 256;
+        if (canCarryOn && inCycle && left > this.seam) {
+          // Before the seam: the stretch's own end runs on into the tape, with no crossfade.
+          this.carryOn = true;
+          copy.seamOn = false;
+        } else {
+          this.toTape(canCarryOn ? delay : 0, inCycle ? left : this.switchFrames);
+        }
       }
     }
   }
@@ -428,15 +521,15 @@ export class LoopDeck {
       this.readR = this.oneR[0]!;
       return;
     }
-    this.readLoop(head.copy!, head.position);
+    this.readLoop(head.copy!, head.position, head.copy!.seamOn);
   }
 
-  /** The loop's sample at position `q` of its cycle, with the seam's blend, into readL and readR. */
-  private readLoop(copy: LoopCopy, q: number): void {
+  /** The loop's sample at position `q` of its cycle, with the seam's blend if `seam`, into readL and readR. */
+  private readLoop(copy: LoopCopy, q: number, seam: boolean): void {
     this.readCopy(copy, q);
     let yl = this.readL, yr = this.readR;
     const fromSeam = q - (copy.end - this.seam);
-    if (copy.seamOn && fromSeam >= 0) {
+    if (seam && fromSeam >= 0) {
       // The cycle's last frames blend into what came just before the loop's start, so its first frame follows on.
       this.readCopy(copy, q - copy.len);
       const w = raisedCosine(fromSeam, this.seam);
@@ -447,7 +540,12 @@ export class LoopDeck {
     this.readR = yr;
   }
 
-  /** The stretch's frame at `position`: from the loop's own copy once it is there, from the tape until then. */
+  /** What `copy`'s loop plays at any position, through its cycle, seams and all, into readL and readR. */
+  private readThrough(copy: LoopCopy, position: number): void {
+    this.readLoop(copy, copy.start + mod(position - copy.start, copy.len), true);
+  }
+
+  /** The stretch's frame at `position`: from the loop's own copy once it is there, from its source until then. */
   private readCopy(copy: LoopCopy, position: number): void {
     if (position >= copy.copiedFrom && position < copy.copied) {
       const i = copy.index(position);
@@ -455,9 +553,19 @@ export class LoopDeck {
       this.readR = copy.r[i]!;
       return;
     }
+    // A source never has a source of its own while it is one, so this goes one loop deep at most.
+    if (copy.source !== null) {
+      this.readThrough(copy.source, position);
+      return;
+    }
     this.tape.read(position, this.oneL, this.oneR, 1);
     this.readL = this.oneL[0]!;
     this.readR = this.oneR[0]!;
+  }
+
+  /** Whether all of `copy`'s stretch is in its own copy. */
+  private complete(copy: LoopCopy): boolean {
+    return copy.copiedFrom <= copy.start - this.seam && copy.copied >= copy.end;
   }
 
   /** The braking head's sample: cubic between four neighbours, from the tape or the loop's copy, faded out over the brake's last tenth. */
@@ -472,8 +580,7 @@ export class LoopDeck {
     const f = pos - i;
     if (copy) {
       for (let k = 0; k < 4; k++) {
-        const q = copy.start + mod(i - 1 + k - copy.start, copy.len);
-        this.readLoop(copy, q);
+        this.readThrough(copy, i - 1 + k);
         this.h0[k] = this.readL;
         this.h1[k] = this.readR;
       }
@@ -501,32 +608,98 @@ export class LoopDeck {
    */
   private fill(copy: LoopCopy | null): void {
     if (!copy) return;
+    if (copy.source !== null) {
+      this.fillThrough(copy, copy.source);
+      return;
+    }
     let budget = COPY_FRAMES_PER_BLOCK;
     const upTo = Math.min(copy.end, this.tape.written, copy.copied + budget);
     if (upTo > copy.copied) {
-      this.copyFromTape(copy, copy.copied, upTo);
+      this.copyFromTape(copy, copy.copied, copy.copied, upTo - copy.copied);
       budget -= upTo - copy.copied;
       copy.copied = upTo;
     }
     const lowest = copy.start - this.seam;
     if (budget > 0 && copy.copiedFrom > lowest) {
       const from = Math.max(lowest, copy.copiedFrom - budget);
-      this.copyFromTape(copy, from, copy.copiedFrom);
+      this.copyFromTape(copy, from, from, copy.copiedFrom - from);
       copy.copiedFrom = from;
     }
   }
 
-  private copyFromTape(copy: LoopCopy, from: number, to: number): void {
+  /** As `fill`, for a stretch cut from another loop: what that loop plays, up to a block's share. */
+  private fillThrough(copy: LoopCopy, from: LoopCopy): void {
+    let budget = COPY_FRAMES_PER_BLOCK;
+    const upTo = Math.min(copy.end, copy.copied + budget);
+    if (upTo > copy.copied) {
+      const reached = this.copyThrough(copy, from, copy.copied, upTo);
+      budget -= reached - copy.copied;
+      copy.copied = reached;
+    }
+    const lowest = copy.start - this.seam;
+    if (budget > 0 && copy.copiedFrom > lowest) {
+      const down = Math.max(lowest, copy.copiedFrom - budget);
+      if (this.copyThrough(copy, from, down, copy.copiedFrom) === copy.copiedFrom) copy.copiedFrom = down;
+    }
+  }
+
+  /**
+   * Puts what `from`'s loop plays at the positions `[x, to)` into `copy`, in runs from `from`'s own copy or
+   * from the tape (where `from`, cut from the tape, has not copied them yet), and frame by frame across its
+   * seam. Stops at the first frame that is in neither yet (only a loop still waiting for its end has such
+   * frames), and says where it stopped.
+   */
+  private copyThrough(copy: LoopCopy, from: LoopCopy, x: number, to: number): number {
+    const written = this.tape.written;
+    const plainEnd = from.end - this.seam;
+    while (x < to) {
+      const q = from.start + mod(x - from.start, from.len);
+      if (q >= written && !(q >= from.copiedFrom && q < from.copied)) return x;
+      if (q >= plainEnd) {
+        this.readThrough(from, x);
+        const i = copy.index(x);
+        copy.l[i] = this.readL;
+        copy.r[i] = this.readR;
+        x++;
+        continue;
+      }
+      let n = Math.min(to - x, plainEnd - q);
+      if (q >= from.copiedFrom && q < from.copied) {
+        n = Math.min(n, from.copied - q);
+        this.copyFromCopy(from, q, copy, x, n);
+      } else {
+        n = Math.min(n, (q < from.copiedFrom ? from.copiedFrom : written) - q);
+        this.copyFromTape(copy, x, q, n);
+      }
+      x += n;
+    }
+    return x;
+  }
+
+  /** Copies `n` frames of the tape from position `q` into `copy` at position `x`. */
+  private copyFromTape(copy: LoopCopy, x: number, q: number, n: number): void {
     const capacity = copy.capacity;
-    for (let f = from; f < to; f += COPY_CHUNK) {
-      const n = Math.min(COPY_CHUNK, to - f);
-      this.tape.read(f, this.scratchL, this.scratchR, n);
-      let k = copy.index(f);
-      for (let i = 0; i < n; i++) {
+    for (let done = 0; done < n; done += COPY_CHUNK) {
+      const m = Math.min(COPY_CHUNK, n - done);
+      this.tape.read(q + done, this.scratchL, this.scratchR, m);
+      let k = copy.index(x + done);
+      for (let i = 0; i < m; i++) {
         copy.l[k] = this.scratchL[i]!;
         copy.r[k] = this.scratchR[i]!;
         if (++k === capacity) k = 0;
       }
+    }
+  }
+
+  /** Copies `n` frames of `src`'s copy from position `q` into `dst` at position `x` (the two copies are the same size). */
+  private copyFromCopy(src: LoopCopy, q: number, dst: LoopCopy, x: number, n: number): void {
+    const capacity = src.capacity;
+    let i = src.index(q), k = dst.index(x);
+    for (let j = 0; j < n; j++) {
+      dst.l[k] = src.l[i]!;
+      dst.r[k] = src.r[i]!;
+      if (++i === capacity) i = 0;
+      if (++k === capacity) k = 0;
     }
   }
 
@@ -552,7 +725,9 @@ export class LoopDeck {
     } else {
       const longer = 2 * copy.len;
       const start = copy.end - longer;
-      if (longer > this.maxLoopFrames || !this.tape.has(Math.max(0, start - this.seam), copy.start - this.seam - Math.max(0, start - this.seam))) {
+      // A stretch cut from another loop reaches back through that loop's cycle, which goes back for ever.
+      const reachable = copy.source !== null || this.tape.has(Math.max(0, start - this.seam), copy.start - this.seam - Math.max(0, start - this.seam));
+      if (longer > this.maxLoopFrames || !reachable) {
         this.pendingResize = 0;
         return;
       }

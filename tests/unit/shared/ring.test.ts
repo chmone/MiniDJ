@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { RingReader, RingWriter, createRing } from '../../../src/shared/ring';
+import { RingReader, RingWriter, createRing, isRing } from '../../../src/shared/ring';
 test('frames come out in order across the wrap', () => {
   const h = createRing(100); const w = new RingWriter(h), rd = new RingReader(h); const seq = (a: number, n: number) => Float32Array.from({ length: n }, (_, i) => a + i);
   expect(w.write(seq(0, 80), seq(1000, 80), 80)).toBe(80); const l = new Float32Array(60), r = new Float32Array(60); expect(rd.read(l, r, 60)).toBe(60); expect(l[59]).toBe(59); expect(r[0]).toBe(1000);
@@ -33,4 +33,8 @@ test('a writer and a reader constructed late, close to the wrap, still see the f
   const l = new Float32Array(7), r = new Float32Array(7); expect(rd.read(l, r, 7)).toBe(7); expect(Array.from(l)).toEqual([2, 3, 4, 5, 6, 7, 8]); expect(Array.from(r)).toEqual([52, 53, 54, 55, 56, 57, 58]);
   const rd2 = new RingReader(h), w2 = new RingWriter(h); w2.write(seq(9, 3), seq(59, 3), 3); const l2 = new Float32Array(3), r2 = new Float32Array(3); expect(rd2.read(l2, r2, 3)).toBe(3); expect(Array.from(l2)).toEqual([9, 10, 11]);
   expect(new Int32Array(h.header)[1]).toBe(3);   // span - 7 + 7 + 3 wraps to 3
+});
+test('isRing knows a ring\'s handles from anything else a message may carry', () => {
+  expect(isRing(createRing(16))).toBe(true);
+  for (const bad of [null, undefined, {}, 'ring', { header: new ArrayBuffer(8), data: new SharedArrayBuffer(8), capacity: 1 }, { ...createRing(16), capacity: Number.NaN }]) expect(isRing(bad)).toBe(false);
 });

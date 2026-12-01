@@ -7,7 +7,7 @@ import { MusicChannel } from '../dsp/musicChannel';
 import { ProgramBus } from '../dsp/mixer';
 import { Probe } from '../dsp/probe';
 import type { ActionEvent, Feel, Steps } from '../shared/actions';
-import { RingWriter, type RingHandles } from '../shared/ring';
+import { isRing, RingWriter, type RingHandles } from '../shared/ring';
 import { DEFAULT_TAPE, STATE_INTERVAL_FRAMES, type FromCore, type MusicSettings, type TapeSettings, type ToCore } from './protocol';
 
 const LEVEL_FLOOR_DB = -200;
@@ -15,11 +15,6 @@ const DETACH_FADE_SECONDS = 0.005;
 const NO_MESSAGES: FromCore[] = [];
 /** The tempi a grid may have; one outside them is not taken (the deck's own copy holds 8 beats at 70 BPM). */
 const GRID_MIN_BPM = 70, GRID_MAX_BPM = 180;
-
-function isRing(v: unknown): v is RingHandles {
-  const r = v as RingHandles | null;
-  return !!r && r.header instanceof SharedArrayBuffer && r.data instanceof SharedArrayBuffer && Number.isFinite(r.capacity);
-}
 
 function isTape(v: unknown): v is TapeSettings {
   const t = v as Partial<TapeSettings> | null;
@@ -111,7 +106,7 @@ export class EngineCore {
       case 'action': if (msg.ev) this.action(msg.ev); return;
       case 'feel': if (msg.feel) this.channel.setFeel(msg.feel); return;
       case 'releaseAll':
-        // The keypad stopped being armed: whatever a key holds is let go, latched effects too.
+        // The keypad stopped being armed: whatever a key holds is let go, latched effects too, and a brake comes back.
         this.channel.releaseAll();
         this.deck.releaseAll();
         this.fx.releaseAll();
@@ -175,7 +170,7 @@ export class EngineCore {
       case 'roll_1_4': return this.roll(0.25, down);
       case 'reset_all':
         this.channel.handle(ev);
-        if (down) this.fx.unlatch();
+        if (down) { this.fx.unlatch(); this.deck.releaseBrake(); }
         return;
     }
     if (isFxAction(ev.id)) {

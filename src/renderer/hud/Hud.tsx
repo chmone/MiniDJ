@@ -241,10 +241,12 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
   const drag = useDrag(p.bridge);
   const music = engine?.music;
   const titleShort = view === 'compact' && badge !== null && badge.length > LONG_BADGE_CHARS;
-  const parts = fxLine(engine);
-  const tempo = formatTempo(engine?.tempo);
-  // The compact line names what is on only while the music flows: STARTING and AUDIO STOPPED always show whole.
-  const compactText = !s?.engineStopped && engine?.audioFlowing ? compactStatus(status, parts) : status;
+  // The loop, the effects and the tempo show only while the music flows: a stopped or silent engine's are no
+  // longer true, and STARTING and AUDIO STOPPED always show whole in the compact line.
+  const flowing = !s?.engineStopped && !!engine?.audioFlowing;
+  const parts = flowing ? fxLine(engine) : [];
+  const tempo = flowing ? formatTempo(engine?.tempo) : '';
+  const compactText = flowing ? compactStatus(status, parts) : status;
   // Streaming: the LIVE mark while Go Live is not off. In the compact view it sits at the status line's right end,
   // left out while the status needs the whole line, and the line is cut with an ellipsis before it.
   const mark = liveMark(s?.live);
