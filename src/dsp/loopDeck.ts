@@ -22,6 +22,12 @@ export interface LoopDeckState { loopBeats: number; mode: 'live' | 'loop' | 'rol
 const TAPE_SECONDS = 90;
 /** Frames copied from the tape into a loop's own copy at a time. */
 const COPY_CHUNK = 4096;
+/**
+ * At most this many frames go into a loop's own copy per block, so that starting or doubling the longest
+ * loop never does seconds of copying in one block; until a frame is copied it is read from the tape, which
+ * still holds it (the longest copy is done in about 41 blocks, a tenth of a second; the tape holds 90 s).
+ */
+const COPY_FRAMES_PER_BLOCK = 2 * COPY_CHUNK;
 
 /** 4-point cubic Hermite through y[0..3] at `t` between y[1] and y[2]. */
 function hermite(y: Float64Array, t: number): number {
@@ -49,7 +55,8 @@ class LoopCopy {
   start = 0;
   end = 0;
   len = 0;
-  /** Positions before this one are in the copy. */
+  /** The positions `[copiedFrom, copied)` are in the copy; any other is read from the tape. */
+  copiedFrom = 0;
   copied = 0;
   /** Whether the last `seam` frames of a cycle blend into the material before the start; off for the last cycle of a loop that carries on. */
   seamOn = true;
@@ -342,11 +349,12 @@ export class LoopDeck {
     copy.start = end - length;
     copy.end = end;
     copy.len = length;
-    copy.copied = copy.start - this.seam;
+    copy.copiedFrom = copy.start - this.seam;
+    copy.copied = copy.copiedFrom;
     copy.seamOn = true;
     if (this.cur.kind === TAPE_HEAD) this.loopDelay = this.cur.delay;
+    // The copy is made block by block from the next block on; until then the stretch is read from the tape.
     this.fadeTo(LOOP_HEAD, 0, copy, copy.start + mod(p - end, length), this.switchFrames);
-    this.fill(copy);
     this.mode = roll ? 'roll' : 'loop';
     this.rollBeats = roll ? beats : null;
     this.exiting = false;
@@ -425,18 +433,31 @@ export class LoopDeck {
 
   /** The loop's sample at position `q` of its cycle, with the seam's blend, into readL and readR. */
   private readLoop(copy: LoopCopy, q: number): void {
-    const i = copy.index(q);
-    let yl = copy.l[i]!, yr = copy.r[i]!;
+    this.readCopy(copy, q);
+    let yl = this.readL, yr = this.readR;
     const fromSeam = q - (copy.end - this.seam);
     if (copy.seamOn && fromSeam >= 0) {
       // The cycle's last frames blend into what came just before the loop's start, so its first frame follows on.
-      const j = copy.index(q - copy.len);
+      this.readCopy(copy, q - copy.len);
       const w = raisedCosine(fromSeam, this.seam);
-      yl += w * (copy.l[j]! - yl);
-      yr += w * (copy.r[j]! - yr);
+      yl += w * (this.readL - yl);
+      yr += w * (this.readR - yr);
     }
     this.readL = yl;
     this.readR = yr;
+  }
+
+  /** The stretch's frame at `position`: from the loop's own copy once it is there, from the tape until then. */
+  private readCopy(copy: LoopCopy, position: number): void {
+    if (position >= copy.copiedFrom && position < copy.copied) {
+      const i = copy.index(position);
+      this.readL = copy.l[i]!;
+      this.readR = copy.r[i]!;
+      return;
+    }
+    this.tape.read(position, this.oneL, this.oneR, 1);
+    this.readL = this.oneL[0]!;
+    this.readR = this.oneR[0]!;
   }
 
   /** The braking head's sample: cubic between four neighbours, from the tape or the loop's copy, faded out over the brake's last tenth. */
@@ -474,22 +495,37 @@ export class LoopDeck {
     }
   }
 
-  /** Copies what the tape now holds of the loop's stretch into its own copy. */
+  /**
+   * Copies some more of the loop's stretch into its own copy, up to a block's share: first what the tape now
+   * holds above what is copied, then (after a double) what lies below it.
+   */
   private fill(copy: LoopCopy | null): void {
     if (!copy) return;
-    const upTo = Math.min(copy.end, this.tape.written);
-    this.copyFromTape(copy, copy.copied, upTo);
-    if (upTo > copy.copied) copy.copied = upTo;
+    let budget = COPY_FRAMES_PER_BLOCK;
+    const upTo = Math.min(copy.end, this.tape.written, copy.copied + budget);
+    if (upTo > copy.copied) {
+      this.copyFromTape(copy, copy.copied, upTo);
+      budget -= upTo - copy.copied;
+      copy.copied = upTo;
+    }
+    const lowest = copy.start - this.seam;
+    if (budget > 0 && copy.copiedFrom > lowest) {
+      const from = Math.max(lowest, copy.copiedFrom - budget);
+      this.copyFromTape(copy, from, copy.copiedFrom);
+      copy.copiedFrom = from;
+    }
   }
 
   private copyFromTape(copy: LoopCopy, from: number, to: number): void {
+    const capacity = copy.capacity;
     for (let f = from; f < to; f += COPY_CHUNK) {
       const n = Math.min(COPY_CHUNK, to - f);
       this.tape.read(f, this.scratchL, this.scratchR, n);
+      let k = copy.index(f);
       for (let i = 0; i < n; i++) {
-        const k = copy.index(f + i);
         copy.l[k] = this.scratchL[i]!;
         copy.r[k] = this.scratchR[i]!;
+        if (++k === capacity) k = 0;
       }
     }
   }
@@ -502,12 +538,13 @@ export class LoopDeck {
       return;
     }
     const q = this.cur.position;
-    const clear = (end: number) => q < end - this.switchFrames - 128;
+    // Only while the head is clear of the loop's last frames (its seam and its way out), so nothing jumps.
+    const margin = this.switchFrames + 128;
     if (this.pendingResize < 0) {
       const half = Math.round(copy.len / 2);
       const firstHalf = q < copy.start + half;
       const end = firstHalf ? copy.start + half : copy.end;
-      if (!clear(end) || !clear(copy.end)) return;
+      if (q >= end - margin || q >= copy.end - margin) return;
       if (firstHalf) copy.end = copy.start + half;
       else copy.start = copy.end - half;
       copy.len = half;
@@ -519,8 +556,8 @@ export class LoopDeck {
         this.pendingResize = 0;
         return;
       }
-      if (!clear(copy.end)) return;
-      this.copyFromTape(copy, start - this.seam, copy.start - this.seam);
+      if (q >= copy.end - margin) return;
+      // What lies below the old start is copied block by block (fill), and read from the tape until then.
       copy.start = start;
       copy.len = longer;
       this.loopBeats *= 2;

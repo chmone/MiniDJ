@@ -162,6 +162,19 @@ test('no transition puts a discontinuity in the sound', () => {
     expect(maxDelta(out)).toBeLessThan(maxDelta(l) * 1.3);
   }
 });
+test('the longest loop (8 beats at 70 BPM) plays its stretch exactly, while its own copy is still being made and after the tape has dropped it', () => {
+  const P = 41142; // a beat at 70 BPM: 8 of them just fit the deck's own copy
+  const d = new LoopDeck({ sampleRate: 48000 }); d.setGrid({ periodFrames: P, anchorFrame: 0, confident: true }); d.double();
+  const m = music(Math.round(145 * 48000)); const E = 20 * P, L = 8 * P, seam = 240;
+  const p0 = Math.round(19.9 * P); feed(d, m.l, m.r, 0, p0); d.loopToggle(); // waits for beat 20, playing the loop's end as it is recorded
+  const first = feed(d, m.l, m.r, p0, E + L);
+  expect(first.l.subarray(0, E - seam - p0)).toEqual(m.l.subarray(p0, E - seam)); // the loop's last frames, read before the copy has them
+  expect(first.l.subarray(E - p0, E - p0 + L - seam)).toEqual(m.l.subarray(E - L, E - seam)); // then the whole stretch from its start
+  const late = Math.round(130 * 48000); feed(d, m.l, m.r, E + L, late); // the tape (90 s) no longer holds the stretch
+  const cycleStart = E + L * Math.ceil((late - E) / L); const after = feed(d, m.l, m.r, late, cycleStart + L);
+  expect(after.l.subarray(cycleStart - late, cycleStart - late + L - seam)).toEqual(m.l.subarray(E - L, E - seam));
+  expect(d.state()).toMatchObject({ mode: 'loop', loopBeats: 8 });
+});
 test('releaseAll lets go of a held roll as its release would, and leaves a loop alone', () => {
   const d = deck('continue'); const q = clickTrack({ frames: at(24), periodFrames: B / 4 });
   feed(d, q.l, q.r, 0, 483400); d.rollDown(0.25); feed(d, q.l, q.r, 483400, 500000); d.releaseAll();

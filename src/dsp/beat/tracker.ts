@@ -42,6 +42,9 @@ export class BeatTracker {
   private readonly acf: Float64Array;
   private readonly minLag: number;
   private readonly maxLag: number;
+  /** The beat's length in frames is kept within these: 180 and 70 BPM, worked out as the engine core works them out. */
+  private readonly shortestBeat: number;
+  private readonly longestBeat: number;
   private count = 0;
   private head = 0;
   private lastHop = -1;
@@ -59,6 +62,8 @@ export class BeatTracker {
     this.window = new Float64Array(this.size);
     this.centred = new Float64Array(this.size);
     this.smooth = new Float64Array(this.size);
+    this.shortestBeat = (60 * o.sampleRate) / MAX_BPM;
+    this.longestBeat = (60 * o.sampleRate) / MIN_BPM;
     this.minLag = Math.floor((60 * this.hopRate) / MAX_BPM);
     this.maxLag = Math.ceil((60 * this.hopRate) / MIN_BPM);
     this.acf = new Float64Array(2 * this.maxLag + 2);
@@ -155,12 +160,16 @@ export class BeatTracker {
       }
     }
 
+    // Whole lags and the fine search can step just past 70 or 180 BPM; the engine would not take such a grid.
+    const beat = Math.min(this.longestBeat, Math.max(this.shortestBeat, this.period * ONSET_HOP));
+    this.period = beat / ONSET_HOP;
+
     const strong = acf[best]! > CONFIDENT_SHARE && sum > SILENT_SUM;
     this.strongInRow = strong ? this.strongInRow + 1 : 0;
     const phase = this.bestPhase(this.period, n).at;
     const startHop = this.lastHop - n + 1;
     this.current = {
-      periodFrames: this.period * ONSET_HOP,
+      periodFrames: beat,
       anchorFrame: (startHop + phase) * ONSET_HOP + ONSET_HOP / 2 + LATENCY_FRAMES,
       confident: this.strongInRow >= CONFIDENT_COUNT,
     };

@@ -107,10 +107,10 @@ export class MusicFx {
   }
 
   state(): FxState {
-    const on = (which: number) => this.latches[which]!.on;
+    const latches = this.latches;
     return {
-      echo: on(ECHO), reverb: on(REVERB), sweepLp: on(SWEEP_LP), sweepHp: on(SWEEP_HP), bassKill: on(BASS_KILL),
-      extra: EXTRA_FX[this.chosen]!, extraOn: on(EXTRA),
+      echo: latches[ECHO]!.on, reverb: latches[REVERB]!.on, sweepLp: latches[SWEEP_LP]!.on, sweepHp: latches[SWEEP_HP]!.on, bassKill: latches[BASS_KILL]!.on,
+      extra: EXTRA_FX[this.chosen]!, extraOn: latches[EXTRA]!.on,
     };
   }
 

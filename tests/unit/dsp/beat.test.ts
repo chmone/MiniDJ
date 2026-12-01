@@ -46,6 +46,15 @@ test('the onset detector marks a click at its hop', () => {
     expect([click, click + 1]).toContain(peak);
   }
 });
+test('every grid keeps its beat within 70 to 180 BPM, the tempi the engine takes, even for music just outside them', () => {
+  const shortest = (60 * SR) / 180, longest = (60 * SR) / 70;
+  for (const [style, bpm] of [['four', 182], ['four', 190], ['house', 178], ['four', 69], ['four', 66], ['four', 72]] as const) {
+    const p = drumPattern({ bpm, seconds: 12, style }); const grids: BeatGrid[] = [];
+    track(p.l, p.r, (_, t) => { const g = t.grid(); if (g) grids.push(g); });
+    expect(grids.length, `${style} at ${bpm}`).toBeGreaterThan(0);
+    for (const g of grids) { expect(g.periodFrames, `${style} at ${bpm}`).toBeGreaterThanOrEqual(shortest); expect(g.periodFrames, `${style} at ${bpm}`).toBeLessThanOrEqual(longest); }
+  }
+});
 test('a gap in the hop numbers forgets the tempo until the next estimate', () => { // R-l20
   const t = new BeatTracker({ sampleRate: SR }); const p = drumPattern({ bpm: 120, seconds: 12, style: 'house' }); let last = -1;
   new OnsetDetector(SR).process(p.l, p.r, p.l.length, (hop, s) => { t.push(hop, s); last = hop; });
