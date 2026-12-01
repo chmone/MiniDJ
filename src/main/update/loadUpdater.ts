@@ -22,5 +22,6 @@ export async function loadUpdater(kind: UpdaterKind, app: QuitSource, warn: (mes
   u.disableDifferentialDownload = true;
   u.disableWebInstaller = true;
   u.requestHeaders = { 'x-user-staging-id': STAGING_ID_SENT };
-  return u as unknown as UpdaterLike;
+  // No cast: a later electron-updater whose checkForUpdates, install or events changed shape must fail to compile here.
+  return u;
 }

@@ -98,8 +98,10 @@ fn capture(pid: u32, seconds: f32) -> Result<f32> {
 pub fn run(seconds: f32) -> Result<Value> {
     let exe = std::env::current_exe().map_err(|e| HelperError::Other(format!("current_exe: {e}")))?;
     let budget = START_TIMEOUT.as_secs_f32() + 2.0 * seconds + SETTLE.as_secs_f32() + SLACK_SECONDS;
+    // `test tone` runs only in a test run, as this command does (it got this far with MINIDJ_TEST=1).
     let mut child = Command::new(exe)
         .args(["test", "tone", "--hz", "440", "--seconds", &budget.to_string()])
+        .env("MINIDJ_TEST", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

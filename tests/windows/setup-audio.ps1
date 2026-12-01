@@ -61,10 +61,15 @@ function Write-Stage([string] $Text) {
 }
 
 # Runs a program with its output captured, ending it (and what it started) after $TimeoutSeconds.
+# $Environment sets variables for that program alone (a value of $null removes one).
 function Invoke-Limited {
-    param([string] $FilePath, [string[]] $Arguments = @(), [int] $TimeoutSeconds = 60)
+    param([string] $FilePath, [string[]] $Arguments = @(), [int] $TimeoutSeconds = 60, [hashtable] $Environment = @{})
     $info = [System.Diagnostics.ProcessStartInfo]::new($FilePath)
     foreach ($a in $Arguments) { $info.ArgumentList.Add($a) }
+    # EnvironmentVariables (a StringDictionary, a public type) starts as this process's environment.
+    foreach ($name in $Environment.Keys) {
+        if ($null -eq $Environment[$name]) { $info.EnvironmentVariables.Remove($name) } else { $info.EnvironmentVariables[$name] = $Environment[$name] }
+    }
     $info.UseShellExecute = $false
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
@@ -88,9 +93,11 @@ function Invoke-Limited {
     return [pscustomobject]@{ ExitCode = $code; TimedOut = $timedOut; Stdout = $stdout; Stderr = $stderr }
 }
 
-# Runs the helper and returns its exit code and the last JSON line it printed.
+# Runs the helper and returns its exit code and the last JSON line it printed. The helper's test commands
+# (`test listen` here) run only in a test run: those, and only those, get MINIDJ_TEST=1.
 function Invoke-Helper([string[]] $Arguments, [int] $TimeoutSeconds = 30) {
-    $r = Invoke-Limited -FilePath $Helper -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds
+    $testRun = if ($Arguments.Count -gt 0 -and $Arguments[0] -ceq 'test') { '1' } else { $null }
+    $r = Invoke-Limited -FilePath $Helper -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds -Environment @{ MINIDJ_TEST = $testRun }
     $json = $null
     $lines = @($r.Stdout -split "`r?`n" | Where-Object { $_.Trim() })
     if ($lines.Count -gt 0) {
