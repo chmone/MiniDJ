@@ -3,8 +3,8 @@
  * of its tokens. A raised panel down the left holds the sections, the chosen one marked in vermilion; the
  * right side scrolls. Controls sit in outlined groups, each row a label on the left and its control on
  * the right, every control the same width so that they line up. Vermilion is the one accent (the chosen
- * section, a switch that is on, a slider's fill, a running recording); amber is for warnings and red for
- * errors only.
+ * section, the chosen key, a switch that is on, a slider's fill, a running recording); amber is for
+ * duplicates and warnings, and red for errors only.
  */
 
 /* hud.css leaves these transparent for the HUD's window; this page is graphite. It scrolls inside `main`. */
@@ -469,7 +469,189 @@ body,
 
 /* ---- Sections ---- */
 
-/* Feel: Restore the default feel, under the groups. */
+/*
+ * Keys: the keypad picture on the left, the chosen key's dropdowns beside it. The picture takes what the
+ * dropdowns leave; they keep room for the longest action's name, and the caps for their longest word.
+ */
+.settings .key-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(184px, 36%, 212px);
+  column-gap: 16px;
+  align-items: start;
+}
+
+/* The keypad as the guide draws it: four columns, five rows of one height, + and Enter two rows tall, 0 two columns wide. */
+.settings .keypad {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-rows: repeat(5, minmax(64px, 1fr));
+  gap: 6px;
+}
+
+/* A key cap: its name, what it does, and a smaller line for each layer it belongs to. */
+.settings .cap,
+.settings .cap-num {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 6px 6px 7px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ivory);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: break-word;
+}
+
+/* Lines of a cap that wrap do so evenly, so a unit is never left alone on a line. */
+.settings :is(.cap, .cap-num) > * {
+  text-wrap: balance;
+}
+
+.settings .cap {
+  cursor: pointer;
+}
+
+.settings .cap:hover {
+  border-color: var(--legend);
+}
+
+/* The chosen key: a vermilion edge two pixels wide, plain to see from across the keypad. */
+.settings .cap.selected {
+  border-color: var(--hot);
+  box-shadow: inset 0 0 0 1px var(--hot);
+}
+
+/* A key whose action is also on another key, line or macro key: an amber dot in its corner. */
+.settings .cap.dup::after {
+  content: '';
+  position: absolute;
+  top: 9px;
+  right: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+
+.settings .cap-name {
+  max-width: 100%;
+  padding-right: 10px;
+  box-sizing: border-box;
+  font-size: 13px;
+  line-height: 16px;
+  font-weight: 600;
+}
+
+.settings .cap-action {
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 15px;
+}
+
+.settings .cap-action.none {
+  color: var(--legend);
+}
+
+/* A layer's line, led by its key (`* Highs +6 dB`), in the legend's grey. */
+.settings .cap-line {
+  max-width: 100%;
+  color: var(--legend);
+  font-size: 10px;
+  line-height: 13px;
+}
+
+/* The layer's key in ivory and bold, set apart from the action it leads. */
+.settings .cap-line kbd {
+  color: var(--ivory);
+  font: inherit;
+  font-weight: 600;
+}
+
+/* The Num cell is the keypad's own Num Lock, not a key MiniDJ gives an action: drawn open, with a dashed edge. */
+.settings .cap-num {
+  border-style: dashed;
+  background: transparent;
+  color: var(--legend);
+}
+
+/* The chosen key's dropdowns, each under its label, headed by the key's name; they take the column's whole width. */
+.settings .key-inspector h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  color: var(--ivory);
+  font-size: 16px;
+  line-height: 22px;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+/* The chosen section's mark, so the dropdowns read as the chosen key's. */
+.settings .key-inspector h2::before {
+  content: '';
+  flex: none;
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--hot);
+}
+
+.settings .key-inspector .choice,
+.settings .macros .choice {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 6px;
+  padding: 0;
+}
+
+.settings .key-inspector > * + * {
+  margin-top: 14px;
+}
+
+/* A layer key's own row: what holding it does. */
+.settings .layer-note {
+  color: var(--legend);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+/* Under a dropdown: the other places that have the same action, after the amber dot the caps show. */
+.settings .dups {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin-top: 6px;
+  color: var(--amber);
+  font-size: 12px;
+  line-height: 17px;
+}
+
+.settings .dups::before {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+
+/* Macro keys: under their switch, a dropdown for each key, two to a row so the longest action's name fits. */
+.settings .macros {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+  padding: 14px 16px 16px;
+  border-top: 1px solid var(--edge);
+}
+
+/* Feel and Keys: Restore the default feel or keys, under the groups. */
 .settings .actions {
   display: flex;
   align-items: center;
@@ -480,6 +662,11 @@ body,
 
 .settings .actions .note {
   margin-top: 0;
+}
+
+/* Keys: the question that takes the place of Restore the default keys, on a line of its own above its answers. */
+.settings .actions .question {
+  flex-basis: 100%;
 }
 
 /* Apps: a tick box and the app's file name, what it is doing at the right. */
@@ -576,5 +763,24 @@ body,
 
   .settings main {
     padding: 22px 24px 32px;
+  }
+
+  /* Keys: the caps a little tighter and their action a size smaller, the chosen key's dropdowns a size smaller. */
+  .settings .keypad {
+    gap: 5px;
+  }
+
+  .settings .cap,
+  .settings .cap-num {
+    padding: 6px 5px 7px;
+  }
+
+  .settings .cap-action {
+    font-size: 11px;
+    line-height: 14px;
+  }
+
+  .settings .key-inspector select {
+    font-size: 13px;
   }
 }
