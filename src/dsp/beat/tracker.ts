@@ -1,7 +1,8 @@
 import type { BeatGrid } from '../beatGrid';
 import { ONSET_HOP } from './onset';
 
-// The tracker's tuning, found with the drum patterns of tests/unit/dsp/beat.test.ts.
+// The tracker's tuning, found with the drum patterns of tests/unit/dsp/beat.test.ts and the surveys of music in
+// four and in three (tests/support/beatSurvey.ts, beatSurveyThree.ts).
 /** The stretch of onsets each estimate looks at. */
 const WINDOW_SECONDS = 6;
 /** An estimate every this many hops (about a third of a second)… */
@@ -33,14 +34,36 @@ const LATENCY_FRAMES = -128;
 const RIVALS = [2 / 3, 3 / 4, 4 / 5, 5 / 4, 4 / 3, 3 / 2];
 /** Confident only while the beat fits better than each of its rivals by this share: no tempo rather than a wrong one. */
 const RIVAL_MARGIN = 0.1;
+/** The bars looked for, in beats: music in three as well as in four, so that neither is read as the other's rival. */
+const BAR_BEATS = [3, 4] as const;
+/**
+ * The smoothed strengths' autocorrelation at a lag is only taken while the window holds the lag and half as much
+ * again: over a shorter overlap it compares a few onsets with a few others, and can read far above 1.
+ */
+const MIN_OVERLAP_SHARE = 0.5;
+/**
+ * Comb alignment and autocorrelation are also judged each on its own: confident only while neither scores a
+ * rival within this share of the beat (at 0, as well as or better than the beat). Measured beat by beat alone,
+ * neither can tell a syncopated pattern's beat from its 3/2 rival, so each is measured over the beat and its
+ * bar, at the best of half, the length itself and double; even so, a wider share soon costs the syncopated
+ * survey its tempo (1 % costs two of its 50 cases).
+ */
+const ALONE_MARGIN = 0;
+/**
+ * The lengths, relative to the beat, whose scores the confidence compares: the beat and its rivals, each with
+ * its half and double (half and double keep loops and effects on the bar, so they count as the same tempo).
+ */
+const SCORED = [...new Set([1, 0.5, 2, ...RIVALS.flatMap((r) => [r, r / 2, 2 * r])])];
+const BEAT_FAMILY = [1, 0.5, 2].map((m) => SCORED.indexOf(m));
+const RIVAL_FAMILIES = RIVALS.map((r) => [r, r / 2, 2 * r].map((m) => SCORED.indexOf(m)));
 
 /**
  * Turns onset strengths (one per hop, in order) into a beat grid: the tempo from the autocorrelation of the
  * last 6 s (each lag helped by the lag twice as long, weighted towards 120 BPM, refined by a comb), then
- * the best fit among it and its rivals (a comb, weighted by how well a bar of four of its beats repeats);
- * the phase from a comb over the same stretch (later beats counting more), with hysteresis on the tempo and
- * a confidence that needs three strong estimates in a row, each clear of every rival. A gap in the hop
- * numbers forgets everything.
+ * the best fit among it and its rivals (a comb, weighted by how well a bar of three or of four of its beats
+ * repeats); the phase from a comb over the same stretch (later beats counting more), with hysteresis on the
+ * tempo and a confidence that needs three strong estimates in a row, each clear of every rival by the fit,
+ * by comb alignment alone and by autocorrelation alone. A gap in the hop numbers forgets everything.
  */
 export class BeatTracker {
   private readonly hopRate: number;
@@ -67,6 +90,12 @@ export class BeatTracker {
   private strongInRow = 0;
   private readonly candidates: number[] = [];
   private current: BeatGrid | null = null;
+  /** The scores of the lengths in `SCORED`, worked out at most once per estimate. */
+  private readonly scoredDone = new Uint8Array(SCORED.length);
+  private readonly combAt = new Float64Array(SCORED.length);
+  private readonly barAt = new Float64Array(SCORED.length);
+  private readonly combAlone = new Float64Array(SCORED.length);
+  private readonly acfAlone = new Float64Array(SCORED.length);
 
   constructor(o: { sampleRate: number }) {
     this.hopRate = o.sampleRate / ONSET_HOP;
@@ -203,14 +232,8 @@ export class BeatTracker {
     const beat = Math.min(this.longestBeat, Math.max(this.shortestBeat, this.period * ONSET_HOP));
     this.period = beat / ONSET_HOP;
 
-    // Strong when the beat stands out, and fits clearly better than each rival of its own length.
-    let clear = true;
-    const fitBeat = this.fit(this.period, n);
-    for (const r of RIVALS) {
-      const q = r * this.period;
-      if (this.inRange(q) && this.fit(q, n) * (1 + RIVAL_MARGIN) > fitBeat) { clear = false; break; }
-    }
-    const strong = acf[best]! > CONFIDENT_SHARE && sum > SILENT_SUM && clear;
+    // Strong when the beat stands out, and is clear of each rival of its own length.
+    const strong = acf[best]! > CONFIDENT_SHARE && sum > SILENT_SUM && this.clearOfRivals(this.period, n);
     this.strongInRow = strong ? this.strongInRow + 1 : 0;
     const phase = this.bestPhase(this.period, n).at;
     const startHop = this.lastHop - n + 1;
@@ -228,11 +251,73 @@ export class BeatTracker {
   }
 
   /**
-   * How well a beat of `period` hops fits: the onset strength its comb meets per beat (at its best phase),
-   * times one plus the smoothed strengths' autocorrelation at four of its beats, so that a beat whose bar
-   * repeats fits better than a rival that lines up as well beat by beat.
+   * How well a beat of `period` hops fits: the onset strength its comb meets per beat, times one plus how well
+   * a bar of three or of four of its beats repeats, so that a beat whose bar repeats fits better than a rival
+   * that lines up as well beat by beat.
    */
   private fit(period: number, n: number): number {
+    return this.comb(period, n) * (1 + this.bar(period, n));
+  }
+
+  /**
+   * Whether a beat of `period` hops is clear of each rival of its own length: it fits better by `RIVAL_MARGIN`,
+   * and neither comb alignment nor autocorrelation, each on its own, scores the rival as well. On their own,
+   * each tempo is scored at the best of its half, itself and its double that the tracker may report.
+   */
+  private clearOfRivals(period: number, n: number): boolean {
+    this.scoredDone.fill(0);
+    const fitBeat = this.scoredFit(0, period, n);
+    const combBeat = this.bestOf(this.combAlone, BEAT_FAMILY, period, n);
+    const acfBeat = this.bestOf(this.acfAlone, BEAT_FAMILY, period, n);
+    if (combBeat <= 0 || acfBeat <= 0) return false;
+    for (let k = 0; k < RIVALS.length; k++) {
+      const family = RIVAL_FAMILIES[k]!;
+      if (!this.inRange(RIVALS[k]! * period)) continue;
+      if (this.scoredFit(family[0]!, period, n) * (1 + RIVAL_MARGIN) > fitBeat) return false;
+      if (this.bestOf(this.combAlone, family, period, n) * (1 + ALONE_MARGIN) >= combBeat) return false;
+      if (this.bestOf(this.acfAlone, family, period, n) * (1 + ALONE_MARGIN) >= acfBeat) return false;
+    }
+    return true;
+  }
+
+  /** The best of `scores` over a family of lengths (its first always, its half and double if the tracker may report them). */
+  private bestOf(scores: Float64Array, family: number[], period: number, n: number): number {
+    let best = -Infinity;
+    for (let j = 0; j < family.length; j++) {
+      const i = family[j]!;
+      if (j > 0 && !this.inRange(SCORED[i]! * period)) continue;
+      this.score(i, period, n);
+      best = Math.max(best, scores[i]!);
+    }
+    return best;
+  }
+
+  /** The fit of the length `SCORED[i]` times the beat. */
+  private scoredFit(i: number, period: number, n: number): number {
+    this.score(i, period, n);
+    return this.combAt[i]! * (1 + this.barAt[i]!);
+  }
+
+  /**
+   * Works out, once per estimate, the scores of the length `SCORED[i]` times the beat: its comb and bar (for its
+   * fit), its comb alignment on its own (the onset strength met per tooth by a comb of it, plus that met by a
+   * comb a bar of three or four of it long) and its autocorrelation on its own (at it, plus at such a bar).
+   */
+  private score(i: number, period: number, n: number): void {
+    if (this.scoredDone[i]) return;
+    const q = SCORED[i]! * period;
+    const comb = this.comb(q, n), bar = this.bar(q, n);
+    let barComb = -Infinity;
+    for (const b of BAR_BEATS) barComb = Math.max(barComb, this.comb(b * q, n));
+    this.combAt[i] = comb;
+    this.barAt[i] = bar;
+    this.combAlone[i] = comb + barComb;
+    this.acfAlone[i] = this.correlation(q, n) + bar;
+    this.scoredDone[i] = 1;
+  }
+
+  /** The onset strength a comb of `period` hops meets per tooth, at its best phase (later teeth counting less). */
+  private comb(period: number, n: number): number {
     const sm = this.smooth;
     let best = -Infinity;
     for (let b = n - 1; b > n - 1 - period; b -= PHASE_STEP_HOPS) {
@@ -245,13 +330,23 @@ export class BeatTracker {
       }
       if (s / w > best) best = s / w;
     }
-    return best * (1 + this.barCorrelation(4 * period, n));
+    return best;
   }
 
-  /** The smoothed strengths' autocorrelation, as a share of their mean square, at a lag of `lag` hops (between whole hops). */
-  private barCorrelation(lag: number, n: number): number {
+  /** How well a bar of `period`-hop beats repeats: the best of bars of three and four. */
+  private bar(period: number, n: number): number {
+    let best = -Infinity;
+    for (const b of BAR_BEATS) best = Math.max(best, this.correlation(b * period, n));
+    return best;
+  }
+
+  /**
+   * The smoothed strengths' autocorrelation, as a share of their mean square, at a lag of `lag` hops (between
+   * whole hops); 0 until the window holds the lag and `MIN_OVERLAP_SHARE` of it again.
+   */
+  private correlation(lag: number, n: number): number {
     const i = Math.floor(lag), f = lag - i;
-    if (i < 1 || i + 1 >= n - 1 || this.smoothEnergy <= 0) return 0;
+    if (i < 1 || n - i - 1 < MIN_OVERLAP_SHARE * lag || this.smoothEnergy <= 0) return 0;
     const c = this.smoothCentred;
     let a = 0, b = 0;
     for (let k = i; k < n; k++) a += c[k]! * c[k - i]!;

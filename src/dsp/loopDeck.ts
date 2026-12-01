@@ -48,7 +48,7 @@ function mod(a: number, n: number): number {
 /**
  * A loop's own copy of its stretch, `[start - seam, end)`, kept by absolute position modulo its capacity,
  * so that a loop plays on after its stretch has left the tape. Filled from the tape as the stretch is
- * recorded; or, for a stretch cut while another loop played, from what that loop plays.
+ * recorded; or, for a stretch cut from a loop's cycle, from what that loop plays.
  */
 class LoopCopy {
   readonly l: Float32Array;
@@ -60,9 +60,9 @@ class LoopCopy {
   copiedFrom = 0;
   copied = 0;
   /**
-   * Where the stretch comes from: the tape (null), or the loop that was playing when it was cut, read
-   * through that loop's cycle (positions are then that loop's, and a loop plays the same stretch again and
-   * again). Such a source is the deck's other copy; it is never overwritten while this copy still needs it.
+   * Where the stretch was cut from: the tape (null), or a loop's cycle (positions are then that loop's, and a
+   * loop plays the same stretch again and again): the loop that was playing, or the loop a playing roll was
+   * cut from. Such a source is another of the deck's copies; it is never overwritten while this copy plays.
    */
   source: LoopCopy | null = null;
   /** Whether the last `seam` frames of a cycle blend into the material before the start; off for the last cycle of a loop that carries on. */
@@ -112,7 +112,11 @@ export class LoopDeck {
   private readonly seam: number;
   private readonly switchFrames: number;
   private readonly maxLoopFrames: number;
-  private readonly copies: [LoopCopy, LoopCopy];
+  /**
+   * Three copies: the one playing, the loop it may be cut from, and one for the next stretch, so that a roll
+   * cut from a loop can give way to another roll of that loop (behaviour 6) while both copies stay as they are.
+   */
+  private readonly copies: [LoopCopy, LoopCopy, LoopCopy];
   private readonly scratchL = new Float32Array(COPY_CHUNK);
   private readonly scratchR = new Float32Array(COPY_CHUNK);
   private readonly oneL = new Float32Array(1);
@@ -161,7 +165,7 @@ export class LoopDeck {
     this.switchFrames = Math.max(1, Math.round(SWITCH_SECONDS * o.sampleRate));
     this.maxLoopFrames = Math.ceil(MAX_LOOP_SECONDS * o.sampleRate);
     const capacity = this.maxLoopFrames + this.seam;
-    this.copies = [new LoopCopy(capacity), new LoopCopy(capacity)];
+    this.copies = [new LoopCopy(capacity), new LoopCopy(capacity), new LoopCopy(capacity)];
   }
 
   setGrid(grid: BeatGrid | null): void {
@@ -347,8 +351,8 @@ export class LoopDeck {
 
   private runPending(): void {
     const action = this.pending;
-    // A new stretch goes into the deck's other copy: not while the playing loop still reads part of its own through it.
-    if ((action === LOOP_ACTION || action === ROLL_ACTION) && this.cur.kind === LOOP_HEAD && this.cur.copy!.source !== null && !this.complete(this.cur.copy!)) return;
+    // A new stretch waits until what it is cut from can give every frame of it.
+    if ((action === LOOP_ACTION || action === ROLL_ACTION) && !this.canCutFrom(this.cutSource())) return;
     this.pending = NO_ACTION;
     if (action === LOOP_ACTION) this.startLoop(this.pendingBeats, false);
     else if (action === ROLL_ACTION) this.startLoop(this.pendingBeats, true);
@@ -394,9 +398,42 @@ export class LoopDeck {
     if (++this.brakeFrames >= this.brakeLength && this.mode === 'brake') this.mode = 'stopped';
   }
 
-  /** Where the playing head is on the tape now. */
+  /** Where the playing head is now: on the tape, or in the loop's or roll's stretch (whose positions are its source's). */
   private position(): number {
     return this.cur.kind === LOOP_HEAD ? this.cur.position : this.now - this.cur.delay;
+  }
+
+  /**
+   * What a new loop or roll is cut from. While a loop plays, its cycle: its stretch may have left the tape (I-1).
+   * While a roll plays, what that roll was cut from: the tape for a roll from live, so that a second roll key
+   * switches to a roll of the music (behaviour 6) and a loop holds what the tape holds; the loop's cycle for a
+   * roll cut from a loop. Otherwise the tape.
+   */
+  private cutSource(): LoopCopy | null {
+    if (this.cur.kind !== LOOP_HEAD) return null;
+    return this.mode === 'roll' ? this.cur.copy!.source : this.cur.copy;
+  }
+
+  /**
+   * Whether a stretch can be cut from `from` now. From the tape, always. From a loop's cycle, once it can give
+   * every frame: once its own copy holds all of its stretch, or, for a loop cut from the tape, once its end is
+   * recorded (until then its cycle would read frames the tape has not written). A loop cut from another loop
+   * waits for its own copy, so that a chain is one loop deep at most.
+   */
+  private canCutFrom(from: LoopCopy | null): boolean {
+    if (from === null) return true;
+    return this.complete(from) || (from.source === null && from.end <= this.tape.written);
+  }
+
+  /** A copy that neither the playing head nor what it is cut from uses (startLoop runs only between crossfades). */
+  private freeCopy(): LoopCopy {
+    const playing = this.cur.copy;
+    const under = playing !== null ? playing.source : null;
+    for (let i = 0; i < this.copies.length; i++) {
+      const c = this.copies[i]!;
+      if (c !== playing && c !== under) return c;
+    }
+    return this.copies[0];
   }
 
   /**
@@ -414,11 +451,12 @@ export class LoopDeck {
     // Points a beat apart, or a roll's fraction of a beat apart, on the grid itself.
     const spacing = beatFrames(this.grid, Math.min(1, beats), this.sampleRate);
     const end = this.grid !== null && this.grid.confident ? Math.round(nearestPoint(this.grid, p, spacing)) : p;
-    const copy = this.cur.copy === this.copies[0] ? this.copies[1] : this.copies[0];
-    // Cut while a loop plays, the stretch is what that loop plays, through its cycle: its own copy has it
-    // even once the tape has dropped it. That loop no longer needs the copy now overwritten (runPending waited).
-    const from = this.cur.kind === LOOP_HEAD ? this.cur.copy! : null;
-    if (from !== null) from.source = null;
+    const copy = this.freeCopy();
+    // Cut from a loop's cycle, the stretch is what that loop plays: its own copy has it even once the tape has
+    // dropped it. A playing loop cut from another loop has its own copy of all of it by now (runPending waited),
+    // so it no longer reads through that one.
+    const from = this.cutSource();
+    if (from !== null && from === this.cur.copy) from.source = null;
     copy.source = from;
     copy.start = end - length;
     copy.end = end;
@@ -490,8 +528,10 @@ export class LoopDeck {
         // One crossfade at a time: an exit point passed during one is used as soon as it has ended.
         if (atExit) this.lateExit = true;
       } else if (atExit || this.lateExit) {
-        // The way out takes the cycle's last `switchFrames`, or what remains of them when late. A head that a
-        // crossfade carried past the cycle's end leaves at once, for the tape where that end carried on.
+        // The way out takes the cycle's last `switchFrames`, or what remains of them when late, but never less
+        // than a seam: with fewer frames left it runs on a little into the next cycle, which follows on through
+        // the seam. A head that a crossfade carried past the cycle's end leaves at once, for the tape where that
+        // end carried on.
         const left = copy.end - cur.position;
         const inCycle = left <= this.switchFrames;
         const delay = inCycle ? t + left - copy.end : t - cur.position - copy.len;
@@ -503,7 +543,7 @@ export class LoopDeck {
           this.carryOn = true;
           copy.seamOn = false;
         } else {
-          this.toTape(canCarryOn ? delay : 0, inCycle ? left : this.switchFrames);
+          this.toTape(canCarryOn ? delay : 0, inCycle ? Math.max(left, this.seam) : this.switchFrames);
         }
       }
     }
@@ -691,7 +731,7 @@ export class LoopDeck {
     }
   }
 
-  /** Copies `n` frames of `src`'s copy from position `q` into `dst` at position `x` (the two copies are the same size). */
+  /** Copies `n` frames of `src`'s copy from position `q` into `dst` at position `x` (all the copies are the same size). */
   private copyFromCopy(src: LoopCopy, q: number, dst: LoopCopy, x: number, n: number): void {
     const capacity = src.capacity;
     let i = src.index(q), k = dst.index(x);
