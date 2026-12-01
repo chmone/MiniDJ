@@ -160,7 +160,7 @@ jobs:
   e2e:
     needs: installer
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
@@ -187,6 +187,10 @@ jobs:
       - name: Install the dependencies
         run: npm ci
         timeout-minutes: 10
+      # Streaming: the Go Live tests open the listener page in Playwright's Chromium.
+      - name: Install Playwright's Chromium
+        run: npx playwright install chromium
+        timeout-minutes: 5
       - name: Download the installer
         uses: actions/download-artifact@v4
         timeout-minutes: 5
@@ -236,12 +240,12 @@ jobs:
         if: matrix.cable != 'declined'
         timeout-minutes: 3
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckDefaults -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'defaults with the cable on'
-      # Above the sum of the tests' own time limits (about 26 minutes in the fresh leg), so that a hung
-      # test ends by its own limit and the results are still written.
+      # Above the sum of the tests' own time limits (about 33 minutes in the fresh leg, of which the two
+      # Go Live tests are 7), so that a hung test ends by its own limit and the results are still written.
       - name: Test the installed app
         id: spec
         if: always() && steps.install.outcome != 'skipped'
-        timeout-minutes: 35
+        timeout-minutes: 42
         env:
           MINIDJ_E2E_RESULTS: windows-e2e-results.json
         run: npx playwright test --config playwright.e2e.config.ts
@@ -298,8 +302,8 @@ jobs:
         timeout-minutes: 2
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckUninstalled -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'uninstall checks'
       # A spec that skipped what it should have run would still be green: the results must list exactly
-      # the tests expected to pass in this leg, and every other test skipped. The keypad needs no cable,
-      # so its test runs in every leg; the microphone switch is checked in one managed leg; the upgrade
+      # the tests expected to pass in this leg, and every other test skipped. The keypad and Go Live need
+      # no cable, so their tests run in every leg; the microphone switch is checked in one managed leg; the upgrade
       # and the uninstall with MiniDJ running run in their own steps, in the managed legs.
       - name: Check which tests ran
         if: always() && steps.install.outcome != 'skipped'
@@ -318,10 +322,13 @@ jobs:
           $micMidRun = 'with the microphone blocked while the app holds the cable, the app lets go at once and takes hold again when allowed'
           $upgradeRunning = 'Setup run again while MiniDJ plays gives the music back within five seconds'
           $uninstallRunning = 'the silent uninstall while MiniDJ plays gives the music back within five seconds'
+          # Streaming needs no cable: both Go Live tests run in every leg.
+          $tunnel = 'Go Live: a listener hears MiniDJ through a real quick tunnel, and Stop and a kill leave no cloudflared running'
+          $wifi = 'Go Live on the Wi-Fi: a listener at this PC''s own address hears MiniDJ'
           switch ($env:MINIDJ_E2E_CABLE) {
-            'fresh' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $keypad, $quit, $mic, $micMidRun); $skipped = 3 }
-            'preinstalled' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $keypad, $quit); $skipped = 5 }
-            'declined' { $passed = @($first, $keypad, $declined); $skipped = 10 }
+            'fresh' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $keypad, $quit, $mic, $micMidRun, $tunnel, $wifi); $skipped = 3 }
+            'preinstalled' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $keypad, $quit, $tunnel, $wifi); $skipped = 5 }
+            'declined' { $passed = @($first, $keypad, $declined, $tunnel, $wifi); $skipped = 10 }
           }
           $passed = $passed -join '|'
           $failed = 0

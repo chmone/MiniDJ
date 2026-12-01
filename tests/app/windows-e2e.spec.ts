@@ -15,13 +15,14 @@
 //   MINIDJ_E2E_SETUP     the installer, for the upgrade with MiniDJ running
 //   MINIDJ_E2E_STEP      upgrade or uninstall: the job step that runs that test with MiniDJ running;
 //                        in the main run, unset, those two tests skip themselves
-import { expect, test } from '@playwright/test';
+import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { ExposedEngineBridge } from '../../src/preload/engine';
 import type { AppState, EngineState } from '../../src/shared/state';
+import type { LiveState } from '../../src/shared/stream';
 import { longestSilence, type GapRecording } from '../support/gaps';
 import { guideCutOff } from '../support/guideFit';
 import { launchApp, type AppHandle } from '../support/launch';
@@ -1057,4 +1058,171 @@ test('the silent uninstall while MiniDJ plays gives the music back within five s
   test.skip(step !== 'uninstall' || !managed, 'its own job step (MINIDJ_E2E_STEP=uninstall), in the managed legs');
   test.setTimeout(180000);
   await musicBackWhile('uninstall');
+});
+
+// ---- Streaming (Go Live): a real quick tunnel and the Wi-Fi link, with a listener, in every leg ----
+// Streaming needs no cable: in the managed legs the routed 440 Hz tone is what listeners hear, in the declined leg
+// the app streams its silence. The timings printed here go to docs/windows-proofs.md.
+
+/** The address headers a proxy could put a listener's address in, each with a marker no file may keep. */
+const MARKERS = { 'X-Forwarded-For': '203.0.113.77', 'CF-Connecting-IP': '203.0.113.78', 'True-Client-IP': '203.0.113.79', Forwarded: 'for=203.0.113.80' };
+const liveNow = (app: AppHandle) => app.main<LiveState>('__minidj.bus.appState.live');
+const liveCommand = (app: AppHandle, c: object) => app.main(`__minidj.bus.command(${JSON.stringify(c)})`);
+/** The process ids of every cloudflared.exe running now (anyone's). */
+function cloudflaredPids(): number[] {
+  const r = spawnSync('tasklist', ['/FI', 'IMAGENAME eq cloudflared.exe', '/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+  return [...(r.stdout ?? '').matchAll(/^"cloudflared\.exe","(\d+)"/gim)].map((m) => Number(m[1]));
+}
+type ListenNow = { playing: boolean; levels: { leftDb440: number } | null };
+const listenNow = (page: Page) => page.evaluate(() => ({ ...(window as unknown as { __listen: ListenNow }).__listen }));
+/** Every file under `root` that holds one of `needles` (read as latin1; a file that cannot be read is skipped and named). */
+function filesHolding(root: string, needles: string[]): string[] {
+  const found: string[] = [];
+  const walk = (d: string) => {
+    let names: string[] = [];
+    try { names = readdirSync(d); } catch { return; }
+    for (const name of names) {
+      const p = join(d, name);
+      try {
+        const st = lstatSync(p);
+        if (st.isDirectory()) walk(p);
+        else if (st.isFile()) { const text = readFileSync(p, 'latin1'); for (const n of needles) if (text.includes(n)) found.push(`${p}: ${n}`); }
+      } catch (e) {
+        say(`  could not read ${p}: ${(e as Error).message}`);
+      }
+    }
+  };
+  walk(root);
+  return found;
+}
+/** The installed app with the routed tone in the managed legs (the job's MINIDJ_ROUTED_APPS and MINIDJ_INPUT_MATCH). */
+async function launchForStreaming(): Promise<{ app: AppHandle; tone: ChildProcess | null }> {
+  const tone = managed ? spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '280'], { windowsHide: true }) : null;
+  if (tone) say(`test tone started: ${await toneStarted(tone)}`);
+  const app = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: process.env.MINIDJ_ROUTED_APPS ?? 'minidj-helper.exe', MINIDJ_INPUT_MATCH: process.env.MINIDJ_INPUT_MATCH ?? 'CABLE Output' } });
+  await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
+  return { app, tone };
+}
+/** Go Live, live within 45 s with a trycloudflare.com link; one more try after a failure, with cloudflared's last lines printed. */
+async function goLiveForReal(app: AppHandle): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    const t0 = Date.now();
+    await liveCommand(app, { cmd: 'goLive' });
+    const ok = await expect.poll(async () => { const l = await liveNow(app); return l.status === 'live' && l.url !== null; }, { timeout: 45000 }).toBe(true).then(() => true, () => false);
+    const l = await liveNow(app);
+    if (ok) {
+      say(`Go Live: live with ${l.url} after ${Date.now() - t0} ms (try ${attempt})`);
+      expect(l.url).toMatch(/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/);
+      return l.url!;
+    }
+    const lines = (await app.main<string[]>('[...__minidj.goLive.tunnelLines]')).join('\n');
+    say(`Go Live try ${attempt} did not go live within 45 s (${JSON.stringify(l)}); cloudflared's last lines:\n${lines}`);
+    await liveCommand(app, { cmd: 'stopLive' });
+    if (attempt === 2) throw new Error(`Go Live did not go live in two tries; cloudflared's last lines:\n${lines}`);
+    // Stop's 3 s tail first: a Go Live during it would only wait for it.
+    await sleep(4000);
+  }
+}
+/** Opens the page at `url` in `browser`, trying the load again every 3 s for up to 60 s (a brand-new name can take a moment), and presses play. */
+async function openListener(browser: Browser, url: string): Promise<Page> {
+  const page = await browser.newPage();
+  const t0 = Date.now();
+  for (;;) {
+    const there = await page.goto(url, { timeout: 15000 }).then(() => page.getByTestId('listen-play').isVisible(), () => false);
+    if (there) break;
+    if (Date.now() - t0 > 60000) throw new Error(`the listener page at ${url} did not load within 60 s`);
+    await sleep(3000);
+  }
+  say(`the listener page loaded after ${Date.now() - t0} ms`);
+  const pressed = Date.now();
+  await page.getByTestId('listen-play').click();
+  await expect.poll(async () => (await listenNow(page)).playing, { timeout: 20000 }).toBe(true);
+  say(`playing ${Date.now() - pressed} ms after PLAY`);
+  if (managed) {
+    await expect.poll(async () => (await listenNow(page)).levels?.leftDb440 ?? -200, { timeout: 10000 }).toBeGreaterThan(-45);
+    say(`the routed tone on the page: ${(await listenNow(page)).levels?.leftDb440.toFixed(1)} dB`);
+  }
+  return page;
+}
+
+test('Go Live: a listener hears MiniDJ through a real quick tunnel, and Stop and a kill leave no cloudflared running', async () => {
+  test.setTimeout(300000);
+  // A config of the runner's own for cloudflared, which MiniDJ's cloudflared must not read (it has a home of its own).
+  const cfDir = join(homedir(), '.cloudflared');
+  const cfFile = join(cfDir, 'config.yaml');
+  const madeDir = !existsSync(cfDir);
+  const earlier = existsSync(cfFile) ? readFileSync(cfFile) : null;
+  mkdirSync(cfDir, { recursive: true });
+  writeFileSync(cfFile, 'tunnel: 00000000-0000-0000-0000-000000000000\ncredentials-file: C:\\nowhere.json\n');
+  let h: AppHandle | null = null;
+  let tone: ChildProcess | null = null;
+  let browser: Browser | null = null;
+  try {
+    say(`cloudflared.exe running before: ${cloudflaredPids().join(', ') || 'none'}`);
+    ({ app: h, tone } = await launchForStreaming());
+    const app = h;
+    const url = await goLiveForReal(app);
+    browser = await chromium.launch({ headless: false });
+    const page = await openListener(browser, url);
+    await expect.poll(async () => (await liveNow(app)).listeners, { timeout: 15000 }).toBe(1);
+    say('MiniDJ says 1 listener');
+    const info = await fetch(`${url}/info?l=x`, { headers: MARKERS });
+    say(`a request through the tunnel with the marker headers: ${info.status}`);
+    expect(info.status).toBe(200);
+    const stoppedAt = Date.now();
+    await liveCommand(app, { cmd: 'stopLive' });
+    await expect(page.getByTestId('listen-status')).toHaveText('The stream has ended', { timeout: 10000 });
+    say(`Stop: the page said the stream has ended after ${Date.now() - stoppedAt} ms`);
+    await expect.poll(() => cloudflaredPids().length, { timeout: 10000 }).toBe(0);
+    say(`Stop: no cloudflared.exe after ${Date.now() - stoppedAt} ms`);
+    await expect.poll(() => fetch(url, { signal: AbortSignal.timeout(5000) }).then((r) => r.status !== 200, () => true), { timeout: 15000 }).toBe(true);
+    say(`Stop: the link stopped serving the page after ${Date.now() - stoppedAt} ms`);
+    expect(filesHolding(app.userData, ['203.0.113.', 'trycloudflare'])).toEqual([]);
+    // Go Live again, then MiniDJ's main process alone ended by force (no /T): Windows ends cloudflared with it (R-s7).
+    await sleep(4000);
+    await goLiveForReal(app);
+    const tunnelPids = cloudflaredPids();
+    say(`cloudflared.exe running: ${tunnelPids.join(', ') || 'none'}`);
+    expect(tunnelPids.length).toBe(1);
+    const killedAt = Date.now();
+    const kill = spawnSync('taskkill', ['/F', '/PID', String(app.app.process().pid)], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+    say(`taskkill /F /PID: exit ${kill.status}: ${clip(`${kill.stdout ?? ''}${kill.stderr ?? ''}`.trim())}`);
+    await expect.poll(() => cloudflaredPids().length, { timeout: 5000 }).toBe(0);
+    say(`after the kill: no cloudflared.exe after ${Date.now() - killedAt} ms`);
+  } finally {
+    await browser?.close().catch(() => {});
+    await closeLeftOpen(h);
+    tone?.kill();
+    if (earlier) writeFileSync(cfFile, earlier);
+    else rmSync(madeDir ? cfDir : cfFile, { recursive: true, force: true });
+  }
+});
+
+test("Go Live on the Wi-Fi: a listener at this PC's own address hears MiniDJ", async () => {
+  test.setTimeout(120000);
+  let h: AppHandle | null = null;
+  let tone: ChildProcess | null = null;
+  let browser: Browser | null = null;
+  try {
+    ({ app: h, tone } = await launchForStreaming());
+    const app = h;
+    await liveCommand(app, { cmd: 'setStream', stream: { lan: true } });
+    const t0 = Date.now();
+    await liveCommand(app, { cmd: 'goLive', wifiOnly: true });
+    await expect.poll(async () => { const l = await liveNow(app); return l.status === 'live' && l.lanUrl !== null; }, { timeout: 10000 }).toBe(true);
+    const lanUrl = (await liveNow(app)).lanUrl!;
+    say(`live on the Wi-Fi at ${lanUrl} after ${Date.now() - t0} ms`);
+    expect(lanUrl).toMatch(/^http:\/\/\d+\.\d+\.\d+\.\d+:\d+\/$/);
+    expect(lanUrl.startsWith('http://127.')).toBe(false);
+    expect(cloudflaredPids()).toEqual([]);
+    browser = await chromium.launch({ headless: false });
+    await openListener(browser, lanUrl);
+    expect(cloudflaredPids()).toEqual([]);
+    await liveCommand(app, { cmd: 'stopLive' });
+    expect(cloudflaredPids()).toEqual([]);
+  } finally {
+    await browser?.close().catch(() => {});
+    await closeLeftOpen(h);
+    tone?.kill();
+  }
 });
