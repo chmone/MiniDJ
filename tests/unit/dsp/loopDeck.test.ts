@@ -240,6 +240,30 @@ test("a brake from a loop that has left the tape slows the loop's own copy", () 
   for (let k = 1; k < 9; k++) expect(zc[k]).toBeLessThan(zc[k - 1]!);
   expect(maxDelta(out.l)).toBeLessThan(maxDelta(l) * 1.05); expect(d.state().mode).toBe('stopped');
 });
+test('loop off pressed at any frame of a cycle\'s last 12 ms leaves at that cycle\'s end, crossfading over what remains, without a click', () => { // m-2
+  // The loop [16, 20) pressed at 482432 plays its first full cycle from 480000 to 576000; its exit point is 575520.
+  const l = sine(1000, 0.5, 700000), r = l.slice();
+  for (const end of ['rejoin', 'continue'] as const) {
+    for (let off = 575420; off < 576000; off += 23) {
+      const d = deck(end); feed(d, l, r, 0, 482432); d.loopToggle(); feed(d, l, r, 482432, off); d.loopToggle();
+      const out = feed(d, l, r, off, 600000);
+      const label = `${end}, off at ${off}`;
+      expect(d.state().mode, label).toBe(end === 'rejoin' ? 'live' : 'delayed');
+      // From the cycle's end: live, or the tape from the loop's end on (one loop behind).
+      expect(out.l.subarray(576000 - off), label).toEqual(l.subarray(576000 - (end === 'rejoin' ? 0 : 96000), 600000 - (end === 'rejoin' ? 0 : 96000)));
+      expect(maxDelta(out.l), label).toBeLessThan(maxDelta(l) * 1.3);
+    }
+  }
+});
+test('a roll released inside its own start crossfade, across its cycle\'s end, leaves at once after the crossfade, not a roll cycle later', () => { // m-2
+  const d = deck(); const l = sine(1000, 0.5, at(24)), r = l.slice();
+  feed(d, l, r, 0, 485800); d.rollDown(0.25); d.rollUp(0.25); // the roll [480000, 486000) begins 200 frames before its end
+  const out = feed(d, l, r, 485800, 500000);
+  // Its 480-frame crossfade in ends at 486280, past the cycle's end: out from there over 480 frames, live from 486760.
+  expect(out.l.subarray(486760 - 485800)).toEqual(l.subarray(486760, 500000));
+  expect(maxDelta(out.l)).toBeLessThan(maxDelta(l) * 1.3);
+  expect(d.state()).toMatchObject({ mode: 'live', rollBeats: null, exiting: false });
+});
 for (const how of ['releaseAll', 'releaseBrake'] as const) {
   test(`${how} brings a stopped brake back on the next beat, faded in, as a second press would`, () => { // m-1
     const d = deck(); const l = sine(1000, 0.5, at(26)), r = l.slice();

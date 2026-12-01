@@ -131,6 +131,8 @@ export class LoopDeck {
   private mode: LoopDeckState['mode'] = 'live';
   private rollBeats: number | null = null;
   private exiting = false;
+  /** The exit point has gone by unused (asked for past it, or passed during a crossfade): leave as soon as possible. */
+  private lateExit = false;
   /** The loop's last cycle is under way and it will carry on from its end (no seam, no crossfade). */
   private carryOn = false;
   /** How far behind live the deck was when the loop began. */
@@ -172,10 +174,11 @@ export class LoopDeck {
   loopToggle(): void {
     if (this.mode === 'loop') {
       if (!this.exiting) {
-        this.exiting = true;
+        this.markExit();
       } else if (!this.carryOn || this.cur.position < this.cur.copy!.end - this.seam) {
         // A second press before the loop's end is under way keeps the loop.
         this.exiting = false;
+        this.lateExit = false;
         if (this.carryOn) { this.carryOn = false; this.cur.copy!.seamOn = true; }
       }
       return;
@@ -210,7 +213,18 @@ export class LoopDeck {
       this.pending = NO_ACTION;
       return;
     }
-    if (this.mode === 'roll' && this.rollBeats === beats) this.exiting = true;
+    if (this.mode === 'roll' && this.rollBeats === beats && !this.exiting) this.markExit();
+  }
+
+  /**
+   * The loop or roll ends with the cycle under way. Asked for past that cycle's exit point (in its last
+   * `switchFrames`), it leaves at the cycle's end all the same, crossfading over the frames that remain.
+   */
+  private markExit(): void {
+    this.exiting = true;
+    // A head at the end is about to start the next cycle: not late.
+    const cur = this.cur;
+    this.lateExit = cur.kind === LOOP_HEAD && cur.position > cur.copy!.end - this.switchFrames && cur.position < cur.copy!.end;
   }
 
   /**
@@ -350,6 +364,7 @@ export class LoopDeck {
     this.mode = 'brake';
     this.rollBeats = null;
     this.exiting = false;
+    this.lateExit = false;
     this.carryOn = false;
     this.loopDelay = 0;
     this.pendingResize = 0;
@@ -406,16 +421,23 @@ export class LoopDeck {
     this.mode = roll ? 'roll' : 'loop';
     this.rollBeats = roll ? beats : null;
     this.exiting = false;
+    this.lateExit = false;
     this.carryOn = false;
     this.pendingResize = 0;
   }
 
   /** Crossfades to live over `frames`. */
   private toLive(frames: number): void {
-    this.fadeTo(TAPE_HEAD, 0, null, 0, frames);
-    this.mode = 'live';
+    this.toTape(0, frames);
+  }
+
+  /** Crossfades over `frames` to the tape `delay` frames behind live: live at 0, else delayed. */
+  private toTape(delay: number, frames: number): void {
+    this.fadeTo(TAPE_HEAD, delay, null, 0, frames);
+    this.mode = delay === 0 ? 'live' : 'delayed';
     this.rollBeats = null;
     this.exiting = false;
+    this.lateExit = false;
     this.carryOn = false;
     this.loopDelay = 0;
     this.quietFrames = 0;
@@ -432,23 +454,10 @@ export class LoopDeck {
     this.fadeLen = frames;
   }
 
-  /** What happens as the loop head comes to its exit point and its end. */
+  /** What happens as the loop head comes to its end and its exit point. */
   private atLoopEdges(t: number): void {
     const cur = this.cur;
     const copy = cur.copy!;
-    if (this.exiting && !this.carryOn && !this.fading && cur.position === copy.end - this.switchFrames) {
-      const delay = t + this.switchFrames - copy.end;
-      const tapeFrom = this.tape.written - this.tape.capacity;
-      // A loop cut from another loop's cycle has no place on the tape to carry on from: it rejoins.
-      const canCarryOn = this.mode === 'loop' && this.loopEnd === 'continue' && copy.source === null && delay <= MAX_BEHIND_SECONDS * this.sampleRate && copy.end - tapeFrom > 2 * this.switchFrames + 256;
-      if (canCarryOn) {
-        this.carryOn = true;
-        copy.seamOn = false;
-      } else {
-        this.toLive(this.switchFrames);
-        return;
-      }
-    }
     if (cur.position >= copy.end) {
       if (this.carryOn) {
         // Carry on from the loop's end: the tape, as far behind as the loop has made it.
@@ -457,10 +466,34 @@ export class LoopDeck {
         cur.copy = null;
         this.mode = 'delayed';
         this.exiting = false;
+        this.lateExit = false;
         this.carryOn = false;
         this.rollBeats = null;
-      } else {
-        cur.position = copy.start + (cur.position - copy.end);
+        return;
+      }
+      cur.position = copy.start + (cur.position - copy.end);
+    }
+    if (this.exiting && !this.carryOn) {
+      const atExit = cur.position === copy.end - this.switchFrames;
+      if (this.fading) {
+        // One crossfade at a time: an exit point passed during one is used as soon as it has ended.
+        if (atExit) this.lateExit = true;
+      } else if (atExit || this.lateExit) {
+        // The way out takes the cycle's last `switchFrames`, or what remains of them when late. A head that a
+        // crossfade carried past the cycle's end leaves at once, for the tape where that end carried on.
+        const left = copy.end - cur.position;
+        const inCycle = left <= this.switchFrames;
+        const delay = inCycle ? t + left - copy.end : t - cur.position - copy.len;
+        const tapeFrom = this.tape.written - this.tape.capacity;
+        // A loop cut from another loop's cycle has no place on the tape to carry on from: it rejoins.
+        const canCarryOn = this.mode === 'loop' && this.loopEnd === 'continue' && copy.source === null && delay <= MAX_BEHIND_SECONDS * this.sampleRate && copy.end - tapeFrom > 2 * this.switchFrames + 256;
+        if (canCarryOn && inCycle && left > this.seam) {
+          // Before the seam: the stretch's own end runs on into the tape, with no crossfade.
+          this.carryOn = true;
+          copy.seamOn = false;
+        } else {
+          this.toTape(canCarryOn ? delay : 0, inCycle ? left : this.switchFrames);
+        }
       }
     }
   }
