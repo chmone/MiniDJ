@@ -9,6 +9,12 @@
  */
 export interface RingHandles { header: SharedArrayBuffer; data: SharedArrayBuffer; capacity: number }
 
+/** Whether `v`, as it arrived in a message, is a ring's handles: two shared buffers and a finite capacity. */
+export function isRing(v: unknown): v is RingHandles {
+  const r = v as RingHandles | null;
+  return !!r && r.header instanceof SharedArrayBuffer && r.data instanceof SharedArrayBuffer && Number.isFinite(r.capacity);
+}
+
 const WRITTEN = 0;
 const READ = 1;
 const MAX_CAPACITY = 2 ** 30; // keeps the span at least twice the capacity, so full and empty differ

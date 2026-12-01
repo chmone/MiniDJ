@@ -1,8 +1,9 @@
+import type { LoopEnd } from '../shared/settings';
 import { beatFrames, nearestPoint, nextPoint, type BeatGrid } from './beatGrid';
 import { raisedCosine } from './crossfade';
 import { Tape } from './tape';
 
-export type LoopEnd = 'rejoin' | 'continue';
+export type { LoopEnd };
 export const LOOP_BEATS = [0.125, 0.25, 0.5, 1, 2, 4, 8] as const;
 const SHORTEST_LOOP = LOOP_BEATS[0];
 const LONGEST_LOOP = LOOP_BEATS[LOOP_BEATS.length - 1]!;

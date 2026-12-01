@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { DEFAULT_FEEL, DEFAULT_STEPS } from '../../../src/shared/actions';
-import { DEFAULT_SETTINGS, ENTER_LAYER_KEYS, KEYPAD_KEYS, MACRO_KEYS, STAR_LAYER_KEYS, sanitizeSettings } from '../../../src/shared/settings';
+import { DEFAULT_SETTINGS, ENTER_LAYER_KEYS, isLoopEnd, KEYPAD_KEYS, LOOP_ENDS, MACRO_KEYS, STAR_LAYER_KEYS, sanitizeSettings } from '../../../src/shared/settings';
 test('garbage becomes defaults', () => { for (const raw of [null, 5, 'x', [], { hud: 7, musicKeys: 'no', feel: null }]) expect(sanitizeSettings(raw)).toEqual(DEFAULT_SETTINGS); });
 test('valid fields survive and invalid ones are replaced one by one', () => {
   const s = sanitizeSettings({ hud: { view: 'compact', opacity: 7, corner: 'top', x: 10, y: 'a' }, macroKeys: true, musicKeys: { '8': 'clutch', '9': 'explode' }, feel: { tapSeconds: 99, holdDelaySeconds: 0.5 }, routedApps: ['a.exe', '', 3] });
@@ -126,4 +126,8 @@ test('step sizes, the letter keys and the Corner HUD warning are kept when valid
 });
 test('MiniDJ itself is never one of the apps sent through MiniDJ', () => {
   expect(sanitizeSettings({ routedApps: ['Spotify.exe', 'MiniDJ.exe', 'minidj.EXE', 'Game.exe'] }).routedApps).toEqual(['Spotify.exe', 'Game.exe']);
+});
+test('the two loop ends are the only ones there are', () => {
+  expect(LOOP_ENDS).toEqual(['rejoin', 'continue']); for (const e of LOOP_ENDS) expect(isLoopEnd(e)).toBe(true);
+  for (const bad of ['sometimes', '', 'Rejoin', null, undefined, 1]) expect(isLoopEnd(bad)).toBe(false);
 });

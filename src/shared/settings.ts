@@ -14,8 +14,10 @@ export const ENTER_LAYER_KEYS: readonly EnterLayerKey[] = KEYPAD_KEYS.filter((k)
 /** The macro keys: Ctrl+Home and F13 to F24. */
 export type MacroKey = 'home' | 'f13' | 'f14' | 'f15' | 'f16' | 'f17' | 'f18' | 'f19' | 'f20' | 'f21' | 'f22' | 'f23' | 'f24';
 export const MACRO_KEYS: readonly MacroKey[] = ['home', 'f13', 'f14', 'f15', 'f16', 'f17', 'f18', 'f19', 'f20', 'f21', 'f22', 'f23', 'f24'];
-/** What a loop's end does: rejoin Spotify, or carry on from the loop's end (behind Spotify). */
-export type LoopEndSetting = 'rejoin' | 'continue';
+/** What a loop's end does: rejoin Spotify, or carry on from the loop's end (behind Spotify). The settings, the bus and the deck all use this one. */
+export const LOOP_ENDS = ['rejoin', 'continue'] as const;
+export type LoopEnd = (typeof LOOP_ENDS)[number];
+export const isLoopEnd = (v: unknown): v is LoopEnd => LOOP_ENDS.includes(v as LoopEnd);
 
 export interface Settings {
   version: 2;
@@ -27,7 +29,7 @@ export interface Settings {
   musicStarKeys: Record<StarLayerKey, MusicActionId | 'none'>;
   /** What each key does while Enter is held: loops, rolls, the brake, catch-up and the effects. */
   musicEnterKeys: Record<EnterLayerKey, MusicActionId | 'none'>;
-  loopEnd: LoopEndSetting;
+  loopEnd: LoopEnd;
   /** A quick double press keeps a hold effect on until the next press. */
   holdLatch: boolean;
   feel: Feel;
@@ -161,7 +163,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     musicKeys,
     musicStarKeys,
     musicEnterKeys,
-    loopEnd: oneOf(r.loopEnd, ['rejoin', 'continue'], d.loopEnd),
+    loopEnd: oneOf(r.loopEnd, LOOP_ENDS, d.loopEnd),
     holdLatch: bool(r.holdLatch, d.holdLatch),
     feel: {
       tapSeconds: num(feel.tapSeconds, d.feel.tapSeconds, 0.01, 0.5),

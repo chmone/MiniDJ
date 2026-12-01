@@ -1,5 +1,5 @@
 import type { BeatGrid } from '../dsp/beatGrid';
-import type { RingHandles } from '../shared/ring';
+import { isRing, type RingHandles } from '../shared/ring';
 import { BeatFeed } from './beatFeed';
 import { ENGINE_SAMPLE_RATE } from './protocol';
 
@@ -13,11 +13,6 @@ const POLL_MS = 100;
 
 let feed: BeatFeed | null = null;
 let epoch = 0;
-
-const isRing = (v: unknown): v is RingHandles => {
-  const r = v as RingHandles | null;
-  return !!r && r.header instanceof SharedArrayBuffer && r.data instanceof SharedArrayBuffer && Number.isFinite(r.capacity);
-};
 
 const scope = self as unknown as { onmessage: ((e: MessageEvent<BeatStart>) => void) | null; postMessage(m: BeatReport): void };
 scope.onmessage = (e) => {

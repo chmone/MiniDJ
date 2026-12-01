@@ -7,7 +7,7 @@ import type { EngineCommand } from '../preload/engine';
 import { parseEngineDevices, type EngineDevices } from '../engine/devices';
 import type { ActionEvent, MusicActionId } from '../shared/actions';
 import { applySettingsPatch, type SettingsPatch } from '../shared/settingsPatch';
-import type { Settings } from '../shared/settings';
+import { isLoopEnd, type LoopEnd, type Settings } from '../shared/settings';
 import { initialRouting, type AppState, type EngineState, type RecordState, type RoutingState } from '../shared/state';
 import type { SettingsStore } from './settingsStore';
 
@@ -28,7 +28,7 @@ export type AppCommand =
   | { cmd: 'openMicPrivacy' }
   | { cmd: 'quit' }
   // The tape: what a loop's end does, and whether hold effects latch.
-  | { cmd: 'setLoopEnd'; end: 'rejoin' | 'continue' }
+  | { cmd: 'setLoopEnd'; end: LoopEnd }
   | { cmd: 'setHoldLatch'; on: boolean }
   // The settings window and recording.
   | { cmd: 'patchSettings'; patch: SettingsPatch }
@@ -322,7 +322,7 @@ function settingsPatch(c: AppCommand): ((s: Settings) => void) | { patch: unknow
     case 'setMonitor': return isIndex(c.index) ? (s) => { s.hud.monitor = c.index; s.hud.x = null; s.hud.y = null; } : 'ignore';
     case 'setHudPosition': return isFiniteNumber(c.x) && isFiniteNumber(c.y) && isIndex(c.monitor) ? (s) => { s.hud.x = c.x; s.hud.y = c.y; s.hud.monitor = c.monitor; } : 'ignore';
     case 'showGuide': return isBool(c.show) ? (s) => { s.hud.guide = c.show; } : 'ignore';
-    case 'setLoopEnd': return c.end === 'rejoin' || c.end === 'continue' ? (s) => { s.loopEnd = c.end; } : 'ignore';
+    case 'setLoopEnd': return isLoopEnd(c.end) ? (s) => { s.loopEnd = c.end; } : 'ignore';
     case 'setHoldLatch': return isBool(c.on) ? (s) => { s.holdLatch = c.on; } : 'ignore';
     default: return 'ignore';
   }
