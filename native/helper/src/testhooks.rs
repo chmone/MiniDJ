@@ -15,11 +15,24 @@ pub fn stall_ms(test: Option<&str>, stall: Option<&str>) -> Option<u64> {
     (1..=MAX_STALL_MS).contains(&ms).then_some(ms)
 }
 
+/// What `test freeze` answers outside a test run, having touched nothing.
+pub const FREEZE_REFUSED: &str = "test freeze runs only in a test run (MINIDJ_TEST=1)";
+
+/// Why `test freeze` must not run: `None` only when `test` (MINIDJ_TEST) is "1".
+pub fn freeze_refusal(test: Option<&str>) -> Option<&'static str> {
+    (test != Some("1")).then_some(FREEZE_REFUSED)
+}
+
 #[cfg(test)] mod tests { use super::*;
   #[test] fn the_stall_counts_only_in_a_test_run() {
     assert_eq!(stall_ms(Some("1"), Some("90000")), Some(90000));
     assert_eq!(stall_ms(None, Some("90000")), None); assert_eq!(stall_ms(Some("0"), Some("90000")), None); assert_eq!(stall_ms(Some("true"), Some("90000")), None);
     for bad in ["0", "-5", "600001", "1.5", "x", ""] { assert_eq!(stall_ms(Some("1"), Some(bad)), None, "{bad}"); }
     assert_eq!(stall_ms(Some("1"), None), None); assert_eq!(stall_ms(Some("1"), Some("600000")), Some(600000));
+  }
+  #[test] fn freezing_is_refused_outside_a_test_run() {
+    assert_eq!(freeze_refusal(Some("1")), None);
+    for v in [None, Some("0"), Some("true"), Some(""), Some(" 1")] { assert_eq!(freeze_refusal(v), Some(FREEZE_REFUSED), "{v:?}"); }
+    assert_eq!(FREEZE_REFUSED, "test freeze runs only in a test run (MINIDJ_TEST=1)");
   }
 }

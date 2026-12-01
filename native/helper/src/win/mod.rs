@@ -3,6 +3,7 @@
 mod cable;
 mod defaults;
 mod endpoints;
+mod freeze;
 mod guard;
 mod hook;
 mod listen;
@@ -87,6 +88,7 @@ pub fn run(cmd: &Command) -> Result<Value> {
         Command::Witness { seconds } => witness::run(*seconds),
         Command::SendKeys { steps } => sendkeys::run(steps),
         Command::MutedCapture { seconds } => muted::run(*seconds),
+        Command::Freeze { exe, ms } => freeze::run(exe, *ms),
         Command::Version => Ok(crate::version_json()),
     }
 }

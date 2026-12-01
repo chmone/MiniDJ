@@ -7,6 +7,9 @@ const DEFAULT_TIMEOUT_MS: u64 = 3000;
 const DEFAULT_WINDOW_MS: u32 = 20;
 const MIN_WINDOW_MS: u32 = 5;
 const MAX_WINDOW_MS: u32 = 1000;
+/// The shortest and the longest freeze `test freeze` may be asked for.
+pub const MIN_FREEZE_MS: u64 = 100;
+pub const MAX_FREEZE_MS: u64 = 120_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CableOp { Status, On, Off, VolumeFull }
@@ -37,6 +40,7 @@ pub enum Command {
     Witness { seconds: f32 },
     SendKeys { steps: Vec<KeyStep> },
     MutedCapture { seconds: f32 },
+    Freeze { exe: String, ms: u64 },
 }
 
 /// A key `test sendkeys` can send.
@@ -314,6 +318,18 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
             }
             Ok(Command::SendKeys { steps: parse_sendkeys(rest)? })
         }
+        "freeze" => {
+            let o = Opts::new(rest, &["--exe", "--ms"], &[])?;
+            let exe = o.required("--exe")?;
+            if exe.trim().is_empty() {
+                return Err("--exe: must not be empty".into());
+            }
+            let ms: u64 = o.number("--ms")?;
+            if !(MIN_FREEZE_MS..=MAX_FREEZE_MS).contains(&ms) {
+                return Err(format!("--ms: must be from {MIN_FREEZE_MS} to {MAX_FREEZE_MS}"));
+            }
+            Ok(Command::Freeze { exe, ms })
+        }
         other => Err(format!("test: unknown subcommand {other}")),
     }
 }
@@ -369,5 +385,16 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
     assert_eq!(parse(&["test", "gaps", "--capture", "CABLE Output", "--hz", "440", "--seconds", "2", "--window-ms", "10"]), Ok(Command::Gaps { source: Source::Capture("CABLE Output".into()), hz: 440.0, seconds: 2.0, window_ms: 10 }));
     for bad in ["0", "4", "1001", "x", "-20", "20.5"] { assert!(parse(&["test", "gaps", "--loopback", "S", "--hz", "440", "--seconds", "2", "--window-ms", bad]).is_err(), "{bad}"); }
     assert!(parse(&["test", "gaps", "--hz", "440", "--seconds", "2"]).is_err());
+  }
+  #[test] fn parses_test_freeze() {
+    assert_eq!(parse(&["test", "freeze", "--exe", "MiniDJ.exe", "--ms", "20000"]), Ok(Command::Freeze { exe: "MiniDJ.exe".into(), ms: 20000 }));
+    assert_eq!(parse(&["test", "freeze", "--ms", "100", "--exe", "a.exe"]), Ok(Command::Freeze { exe: "a.exe".into(), ms: 100 }));
+    assert_eq!(parse(&["test", "freeze", "--exe", "a.exe", "--ms", "120000"]), Ok(Command::Freeze { exe: "a.exe".into(), ms: 120000 }));
+    for bad in ["99", "120001", "0", "-5", "1.5", "x", ""] { assert!(parse(&["test", "freeze", "--exe", "a.exe", "--ms", bad]).is_err(), "{bad}"); }
+    assert!(parse(&["test", "freeze", "--ms", "1000"]).is_err());
+    assert!(parse(&["test", "freeze", "--exe", "", "--ms", "1000"]).is_err());
+    assert!(parse(&["test", "freeze", "--exe", " ", "--ms", "1000"]).is_err());
+    assert!(parse(&["test", "freeze", "--exe", "a.exe"]).is_err());
+    assert!(parse(&["test", "freeze", "--exe", "a.exe", "--ms", "1000", "--pid", "4"]).is_err());
   }
 }
