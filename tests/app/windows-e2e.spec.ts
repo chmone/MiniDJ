@@ -903,10 +903,18 @@ async function musicBackWhenGone(how: 'quit' | 'kill' | 'freeze'): Promise<void>
       runJob('audio', 'cable', 'on'); await expect.poll(cableStateJob, { timeout: 15000 }).toBe('active');
       // Windows may make the cable the default again as it comes back (run 46597875052): Scream is made the default
       // again first, so that an app that only follows the default goes back to Scream and L's own route shows.
+      // Windows can switch the default to the cable a moment after it comes back, so Scream is put back once a second
+      // until it stays (run 46600895661: once was not enough).
       if (!(defaultsNow().renderName ?? '').includes('Scream')) {
-        say(`the cable came back as the default (${defaultsNow().renderName}): Scream is made the default again`);
-        expect(runHelper(['audio', 'default-set', '--match', 'Scream'], jobHelper).status).toBe(0);
-        await expect.poll(() => defaultsNow().renderName ?? '', { timeout: 10000 }).toContain('Scream');
+        say('the cable came back as the default: Scream is made the default again until it stays');
+        await expect.poll(() => {
+          const d = run('audio', 'devices') as { render: Device[] };
+          const name = d.render.find((e) => e.default)?.name ?? '';
+          if (!name.includes('Scream')) runHelper(['audio', 'default-set', '--match', 'Scream'], jobHelper);
+          return name;
+        }, { timeout: 20000, intervals: [1000] }).toContain('Scream');
+        await sleep(2000);
+        expect(defaultsNow().renderName ?? '').toContain('Scream');
       }
       await expect.poll(() => onScreamJob(440), { timeout: 10000 }).toBeLessThan(-70);
       printSessions('with the cable switched on by the test', names.late);
