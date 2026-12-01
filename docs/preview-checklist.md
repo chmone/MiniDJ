@@ -27,10 +27,10 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
 - [ ] **5. Mix with the keypad (if your keyboard has a numeric keypad).** Turn Num Lock off; the HUD badge says `KEYPAD ARMED`. `8` and `9` move HIGH, `5` and `6` MID, `2` and `3` LOW, `0` and `.` the filter, `1` and `4` the volume, `7` mutes, `+` is the clutch, `-` resets the bass, and a quick tap of `Enter` (under half a second) turns the filter on and off. Holding `Enter`, or holding it with another key, does nothing. A tap is a quick, smooth step. Holding turns the control steadily, about two seconds from the middle to the top, never speeding up, and it stays where it stopped. You hear each change, and the HUD numbers follow. There should be no clicks when you change anything.
   Note: ____________________
 
-- [ ] **6. Keys with a game or another app in front (keypad needed).** Put a game or any other app in front. The keypad keys still work, and the game or app does not receive them. Turn Num Lock on: the keypad types numbers normally and the HUD badge says `NUM LOCK ON`.
+- [ ] **6. Keys with a game or another app in front (keypad needed).** Put a game or any other app in front. The keypad keys still work, and the game or app does not receive them. In a game, also hold Shift to run or Ctrl to crouch while you press keypad keys: they still work for MiniDJ, and you keep running or crouching. Turn Num Lock on: the keypad types numbers normally and the HUD badge says `NUM LOCK ON`.
   Note: ____________________
 
-- [ ] **7. Shift with the keypad (keypad needed).** Open Notepad (or any text editor) with some text in it, and use a real keyboard. With Num Lock **on**, hold Shift and press keypad `8`: the cursor moves up, MiniDJ does not react, and the HUD badge still says `NUM LOCK ON`. With Num Lock **off**, hold Shift and press keypad `8`: text is selected, MiniDJ does not react, and the next plain keypad `8` still moves MiniDJ's HIGH.
+- [ ] **7. Shift, Ctrl and Alt with the keypad (keypad needed).** Open Notepad (or any text editor) with a few lines of text in it, click at the end of the last line, and use a real keyboard. With Num Lock **off**, hold Shift and press keypad `8`: MiniDJ's HIGH goes down a step, and nothing is selected in Notepad. Do the same holding Ctrl, then Alt, then Ctrl and Shift together: each time HIGH goes down a step and the cursor in Notepad stays where it is. (After Alt, Notepad's menu may light up when you let go of Alt; press Esc.) Hold the Windows key and press keypad `9`: MiniDJ does not react, and the Start menu does not open when you let go. With Num Lock **on**, hold Shift and press keypad `8`: the cursor moves up, MiniDJ does not react, and the HUD badge still says `NUM LOCK ON`.
   Note: ____________________
 
 - [ ] **7a. Reset all (keypad needed).** Move the EQ, the filter and the volume around, mute with `7`, put the clutch down with `+` and turn the filter off with `Enter`. Press `/`: everything comes home in one press (EQ flat, filter centred and on, volume +0.0 dB, not muted, clutch up), smoothly, with no click.
@@ -43,6 +43,9 @@ Windows version: ______  Default speakers: ______  Default microphone: ______
   Note: ____________________
 
 - [ ] **7d. Big moves with a game in front (keypad needed).** As item 6, with a game in front: neither `*` nor a key pressed while it is held reaches the game.
+  Note: ____________________
+
+- [ ] **7e. Two keypad keys at once (keypad needed).** Hold keypad `9` and keypad `3` together for about a second: HIGH and LOW both go up, steadily and together, and both stop when you let go. Press `/` to bring everything back to the middle. Hold `9`, and while you hold it, tap `3` once: LOW moves one step, and HIGH keeps going up until you let go of `9`. Hold `*`, then press `9` and `3` together: both jump 6 dB. Try it with a game in front too: the game receives none of these keys.
   Note: ____________________
 
 ## The HUD and the tray
@@ -164,7 +167,7 @@ On GitHub's Windows machine, automated runs showed the following:
 - With Windows' sleep and wake signals sent to it, MiniDJ gave the tone back to the speakers within about two seconds and took it back through MiniDJ about three seconds after the wake.
 - Setup with its cable switch-off made to hang on purpose still finished, in under a minute.
 
-Those runs used a test tone, a virtual sound device and keys sent by a program, on Windows Server, with the app in its test mode. Only your PC can show how MiniDJ behaves on Windows 10 or 11 at home: Spotify itself and your own speakers or headphones, a real keyboard (including Shift with the keypad), and a game in front. It can also show the questions and messages of an ordinary install and uninstall, including Windows' permission prompt, and MiniDJ started from the Start menu. A frozen MiniDJ, real sleep and hibernation, long sessions and anything faster than the two-second recordings could show are also yours to check. That is what this checklist is for. The full record is in `docs/windows-proofs.md`.
+Those runs used a test tone, a virtual sound device and keys sent by a program, on Windows Server, with the app in its test mode. Only your PC can show how MiniDJ behaves on Windows 10 or 11 at home: Spotify itself and your own speakers or headphones, a real keyboard (including Shift, Ctrl or Alt with the keypad, and two keypad keys at once), and a game in front. It can also show the questions and messages of an ordinary install and uninstall, including Windows' permission prompt, and MiniDJ started from the Start menu. A frozen MiniDJ, real sleep and hibernation, long sessions and anything faster than the two-second recordings could show are also yours to check. That is what this checklist is for. The full record is in `docs/windows-proofs.md`.
 
 ## Known limits of the preview
 

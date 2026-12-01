@@ -49,6 +49,10 @@ The keys are on the numeric keypad. If your keyboard has none, you can still try
 
 A tap is a quick, smooth step. Holding a key turns the control steadily, about two seconds from the middle to either end, after a quarter of a second; it stays where it stops when you let go. While MiniDJ is armed it keeps these keys from reaching a game or any other app. Every other key passes through untouched.
 
+The keypad keeps working while you hold other keys: Shift to run or Ctrl to crouch in a game, Alt, or a letter. The game still gets Shift, Ctrl or the letter; only the keypad key goes to MiniDJ. You can also hold two keypad keys at once: hold `9` and `3` together and the high and low EQ go up together. If you hold both keys of one control, such as `8` and `9`, the one you pressed last wins, and that control stops when you let go of it.
+
+There are two exceptions. While you hold the Windows key, the keypad goes to Windows as usual, so that the Start menu does not pop up over your game. And while the keypad is armed, other programs' shortcuts that use Alt with the keypad, such as typing special characters with Alt and keypad numbers, do not work: turn Num Lock on for those. In a desktop program (not a game), the program's menu bar may light up when you let go of Alt after pressing a keypad key; press Alt or Esc to leave it.
+
 Hold `*` and press a key for a big move:
 
 | Key, with `*` held | What it does |
