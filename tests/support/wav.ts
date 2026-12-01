@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 /** Writes a stereo 16-bit PCM WAV file. */
 export function writeWav(path: string, sampleRate: number, l: Float32Array, r: Float32Array): void {
@@ -43,4 +43,21 @@ export function testSignal(path: string): void {
     r[i] = both + w(620, i);
   }
   writeWav(path, rate, l, r);
+}
+
+/** Reads a canonical 44-byte 16-bit stereo PCM WAV: the header's fields and every whole frame in the file. */
+export function readWav(path: string): { riffSize: number; format: number; channels: number; sampleRate: number; byteRate: number; blockAlign: number; bits: number; dataSize: number; fileSize: number; l: Float32Array; r: Float32Array } {
+  const b = readFileSync(path);
+  const frames = Math.max(0, Math.floor((b.length - 44) / 4));
+  const l = new Float32Array(frames);
+  const r = new Float32Array(frames);
+  for (let i = 0; i < frames; i++) {
+    l[i] = b.readInt16LE(44 + i * 4) / 32767;
+    r[i] = b.readInt16LE(46 + i * 4) / 32767;
+  }
+  return {
+    riffSize: b.readUInt32LE(4), format: b.readUInt16LE(20), channels: b.readUInt16LE(22), sampleRate: b.readUInt32LE(24),
+    byteRate: b.readUInt32LE(28), blockAlign: b.readUInt16LE(32), bits: b.readUInt16LE(34), dataSize: b.readUInt32LE(40),
+    fileSize: b.length, l, r,
+  };
 }

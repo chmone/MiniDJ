@@ -1,0 +1,62 @@
+import * as fs from 'node:fs'; import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
+import { expect, test } from 'vitest';
+import { HEADER_EVERY_MS, PART_LIMIT_BYTES, WavWriter, type WavFs } from '../../../src/main/record/wavWriter';
+import { readWav } from '../../support/wav';
+
+const dir = () => mkdtempSync(join(tmpdir(), 'minidj-wav-'));
+/** `frames` frames of 16-bit stereo: the left counts up from `from`, the right down. */
+const pcm = (frames: number, from = 0) => { const b = new Uint8Array(frames * 4); const v = new DataView(b.buffer); for (let i = 0; i < frames; i++) { v.setInt16(i * 4, (from + i) % 32768, true); v.setInt16(i * 4 + 2, -((from + i) % 32768), true); } return b; };
+const header = (p: string) => { const { l: _l, r: _r, ...h } = readWav(p); return h; };
+
+test('the limits: the header every 10 s, a new part at 3.5 GiB', () => { expect(HEADER_EVERY_MS).toBe(10000); expect(PART_LIMIT_BYTES).toBe(3758096384); });
+
+test('a second of sound reads back under an exact 48 kHz 16-bit stereo header', () => {
+  const p = join(dir(), 'x.wav'); const w = WavWriter.open(p);
+  for (let i = 0; i < 10; i++) w.append(pcm(4800, i * 4800));
+  w.close(); w.close(); // closing twice does nothing more
+  expect(header(p)).toEqual({ riffSize: 36 + 192000, format: 1, channels: 2, sampleRate: 48000, byteRate: 192000, blockAlign: 4, bits: 16, dataSize: 192000, fileSize: 44 + 192000 });
+  const f = readWav(p); expect(Math.round(f.l[12345]! * 32767)).toBe(12345); expect(Math.round(f.r[12345]! * 32767)).toBe(-12345);
+  expect(readFileSync(p).subarray(0, 4).toString('ascii')).toBe('RIFF'); expect(w.frames).toBe(48000); expect(w.files).toEqual([p]);
+});
+
+test('while it records, the sizes in the header are brought up to date every 10 s, each time followed by a background sync', () => {
+  let t = 0; const synced: number[] = [];
+  const spy = { ...fs, fdatasync: (fd: number, cb: (e: NodeJS.ErrnoException | null) => void) => { synced.push(t); fs.fdatasync(fd, cb); } } as unknown as WavFs;
+  const p = join(dir(), 'x.wav'); const w = WavWriter.open(p, { now: () => t, fs: spy });
+  w.append(pcm(48000)); t = 9999; w.append(pcm(48000));
+  expect(readWav(p).dataSize).toBe(0); // not yet: a crash now loses these two seconds from the header's count
+  t = 10000; w.append(pcm(48000)); expect(header(p)).toMatchObject({ dataSize: 3 * 192000, riffSize: 36 + 3 * 192000 }); expect(synced).toEqual([10000]);
+  t = 15000; w.append(pcm(48000)); expect(readWav(p).dataSize).toBe(3 * 192000);
+  t = 20000; w.append(pcm(48000)); expect(readWav(p).dataSize).toBe(5 * 192000); expect(synced).toEqual([10000, 20000]);
+  w.close(); expect(readWav(p).dataSize).toBe(5 * 192000);
+});
+
+test('a chunk that would take a file past its limit starts "… part 2.wav", then "… part 3.wav"', () => {
+  const d = dir(); const p = join(d, 'MiniDJ 2026-12-01 21-05-09.wav'); const w = WavWriter.open(p, { partLimitBytes: 192000 });
+  for (let i = 0; i < 25; i++) w.append(pcm(4800, i * 4800)); // 2.5 s in 100 ms chunks, 1 s a part
+  w.close();
+  expect(w.files).toEqual([p, join(d, 'MiniDJ 2026-12-01 21-05-09 part 2.wav'), join(d, 'MiniDJ 2026-12-01 21-05-09 part 3.wav')]);
+  expect(w.files.map((f) => readWav(f).dataSize)).toEqual([192000, 192000, 96000]);
+  expect(Math.round(readWav(w.files[1]!).l[0]! * 32767)).toBe(48000 % 32768); expect(w.frames).toBe(120000);
+});
+
+test('an existing file is never written over', () => {
+  const p = join(dir(), 'x.wav'); writeFileSync(p, 'mine');
+  expect(() => WavWriter.open(p)).toThrow(expect.objectContaining({ code: 'EEXIST' })); expect(readFileSync(p, 'utf8')).toBe('mine');
+});
+
+test('a full disk throws ENOSPC, a short write counts as one, and close keeps what was written in the header', () => { // Review Focus 1
+  for (const mode of ['throw', 'short'] as const) {
+    let writes = 0;
+    const full = { ...fs, writeSync: (fd: number, b: Uint8Array, off: number, len: number, pos: number) => {
+      if (++writes !== 4) return fs.writeSync(fd, b, off, len, pos);
+      if (mode === 'throw') throw Object.assign(new Error('no space left'), { code: 'ENOSPC' });
+      return fs.writeSync(fd, b, off, len / 2, pos);
+    } } as unknown as WavFs;
+    const p = join(dir(), 'x.wav'); const w = WavWriter.open(p, { fs: full }); // write 1: the header
+    w.append(pcm(4800)); w.append(pcm(4800)); // writes 2 and 3
+    expect(() => w.append(pcm(4800)), mode).toThrow(expect.objectContaining({ code: 'ENOSPC' }));
+    w.close();
+    const f = readWav(p); expect(f.dataSize, mode).toBe(mode === 'throw' ? 38400 : 38400 + 9600); expect(f.fileSize - 44, mode).toBe(f.dataSize);
+  }
+});
