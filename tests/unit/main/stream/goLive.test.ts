@@ -258,14 +258,26 @@ test('the listener count follows the server', async () => {
   h.servers[0]!.emit('listeners', 3); expect(h.g.state.listeners).toBe(3); expect(h.states.at(-1)!.listeners).toBe(3);
 });
 
-test('Go Live pressed during the 3 s after Stop starts once the end is done, with a new store and link', async () => {
+test('Go Live pressed during the 3 s after Stop shows starting at once and starts once the end is done, with a new store and link', async () => {
   const h = harness(); h.tunnel.answers.push({ ok: true, url: U1, ms: 300 }); h.g.start(); await vi.advanceTimersByTimeAsync(0);
   h.g.stop(); await vi.advanceTimersByTimeAsync(1000);
   h.tunnel.answers.push({ ok: true, url: U2, ms: 300 }); h.g.start(); await vi.advanceTimersByTimeAsync(0);
-  expect(h.deps.makeServer).toHaveBeenCalledTimes(1); expect(h.g.state.status).toBe('off');
+  // Seen at once (GOING LIVE on the HUD, Stop the stream in the menus); nothing new runs until the last stream has ended.
+  expect(h.deps.makeServer).toHaveBeenCalledTimes(1); expect(h.g.state).toEqual({ status: 'starting', url: null, lanUrl: null, listeners: 0, problem: null });
+  expect(h.states.at(-1)).toEqual(h.g.state); expect(h.g.engineConfig()).toBeNull();
   await vi.advanceTimersByTimeAsync(2100);
   expect(h.deps.makeServer).toHaveBeenCalledTimes(2); expect(h.stores[1]!.streamId).not.toBe(h.stores[0]!.streamId);
   expect(h.tunnel.start).toHaveBeenCalledTimes(2); expect(h.g.state).toMatchObject({ status: 'live', url: U2 });
+});
+
+test('Stop pressed while a Go Live waits for the last stream to end: off at once, and it never starts', async () => {
+  const h = harness(); h.tunnel.answers.push({ ok: true, url: U1, ms: 300 }); h.g.start(); await vi.advanceTimersByTimeAsync(0);
+  h.g.stop(); await vi.advanceTimersByTimeAsync(1000);
+  h.g.start(); await vi.advanceTimersByTimeAsync(0); expect(h.g.state.status).toBe('starting');
+  h.g.stop(); expect(h.g.state).toEqual({ status: 'off', url: null, lanUrl: null, listeners: 0, problem: null });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(h.deps.makeServer).toHaveBeenCalledTimes(1); expect(h.tunnel.start).toHaveBeenCalledTimes(1); expect(h.g.state.status).toBe('off');
+  expect(h.servers[0]!.close).toHaveBeenCalledTimes(1); expect(h.tunnel.stop).toHaveBeenCalledTimes(1);
 });
 
 test('quitting puts the end in at once; ending the tunnel and sockets waits at most 0.5 s', async () => {

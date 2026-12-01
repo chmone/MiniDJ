@@ -142,7 +142,12 @@ export class GoLive {
       const wifiOnly = o.wifiOnly === true;
       this.deps.showPanel();
       if (this.tailTimer !== null) {
+        // The last stream is still ending: this one starts once it has, and the DJ sees it starting at once.
         this.pendingStart = { wifiOnly };
+        if (this.live.status !== 'starting') {
+          this.live = { ...LIVE_OFF, status: 'starting' };
+          this.publish();
+        }
         return;
       }
       const r = this.run;
@@ -165,7 +170,9 @@ export class GoLive {
     this.guard(() => {
       const r = this.run;
       if (!r) {
-        if (this.live.status === 'failed') this.setOff();
+        // A failed Go Live, or one waiting for the last stream to end (which then never starts): off at once.
+        this.pendingStart = null;
+        if (this.live.status !== 'off') this.setOff();
         return;
       }
       this.run = null;
