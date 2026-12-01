@@ -5,8 +5,13 @@ productName: MiniDJ
 copyright: MiniDJ
 directories:
   output: dist
-# MiniDJ does not update itself: no update metadata (latest.yml, app-update.yml) is written.
-publish: null
+# Updates come from this repository's GitHub Releases (electron-updater; see src/main/update/). Builds still
+# publish nothing (`--publish never`): electron-builder writes app-update.yml into the app's resources, and
+# latest.yml beside the installer, which the owner attaches to a release together with the installer.
+publish:
+  provider: github
+  owner: chmone
+  repo: MiniDJ
 files:
   - out/**
   - package.json
