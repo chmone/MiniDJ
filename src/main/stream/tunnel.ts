@@ -268,7 +268,10 @@ export class Tunnel extends EventEmitter {
         url ??= parseTunnelUrl(line);
         metricsPort ??= parseMetricsPort(line);
         if (isRegisteredLine(line)) registered = true;
-        if (!settled && url !== null && registered) {
+        // Ready only while the program still runs and its time has not run out: Node may report its end before its
+        // last lines are read, and a line read after the time limit ended it is not a link that works either. Its
+        // close then answers why it ended.
+        if (!settled && url !== null && registered && child.exitCode === null && child.signalCode === null && !timedOut) {
           ready = true;
           finish({ ok: true, url, ms: Math.round(performance.now() - t0) });
         }
