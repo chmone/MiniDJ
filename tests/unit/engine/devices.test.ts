@@ -45,9 +45,10 @@ test('a chosen output that stopped working is said so only while it is listed', 
 });
 
 test('what the bus takes as device lists', () => {
-  const d = { inputs: ['A'], outputs: ['B'], outputMissing: true, outputFailed: false };
+  const d = { inputs: ['A'], outputs: ['B'], outputMissing: true, outputFailed: false, inUse: 'A' };
   const copy = parseEngineDevices(d)!; expect(copy).toEqual(d); copy.inputs.push('C'); expect(d.inputs).toEqual(['A']);
-  const ok = { outputMissing: false, outputFailed: false };
+  const ok = { outputMissing: false, outputFailed: false, inUse: null };
+  expect(parseEngineDevices({ inputs: [], outputs: [], ...ok })).toEqual({ inputs: [], outputs: [], ...ok });
   for (const bad of [null, [], { inputs: 'A', outputs: [], ...ok }, { inputs: [1], outputs: [], ...ok }, { inputs: [], outputs: [], ...ok, outputMissing: 'no' }, { inputs: [], outputs: [], outputMissing: false },
-    { inputs: [], outputs: [], ...ok, outputFailed: 1 }, { inputs: Array(65).fill('x'), outputs: [], ...ok }, { inputs: ['x'.repeat(201)], outputs: [], ...ok }]) expect(parseEngineDevices(bad)).toBeNull();
+    { inputs: [], outputs: [], ...ok, outputFailed: 1 }, { inputs: [], outputs: [], outputMissing: false, outputFailed: false }, { inputs: [], outputs: [], ...ok, inUse: 3 }, { inputs: [], outputs: [], ...ok, inUse: 'x'.repeat(201) }, { inputs: Array(65).fill('x'), outputs: [], ...ok }, { inputs: ['x'.repeat(201)], outputs: [], ...ok }]) expect(parseEngineDevices(bad)).toBeNull();
 });

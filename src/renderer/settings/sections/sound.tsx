@@ -25,7 +25,7 @@ function SoundSection({ settings, info, state, patch }: SectionProps) {
   const outputs = [{ value: '', label: 'Windows default' }, ...listed.map((name) => ({ value: name, label: outputLabel(name) }))];
   if (chosen !== null && !listed.includes(chosen)) outputs.push({ value: chosen, label: outputLabel(chosen) });
 
-  const inUse = state?.engine?.input.label;
+  const inUse = info?.inUse;
   return (
     <>
       <p className="intro">Where MiniDJ hears the music, and where it plays it.</p>

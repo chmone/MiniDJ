@@ -310,10 +310,17 @@ test('recording chunks from the engine are passed on with their session; anythin
 });
 test("the engine's device lists are kept and passed on when they change, and forgotten when the engine goes", () => {
   const bus = new Bus(testStore()); const e = fakeEngine(); bus.attachEngine(e.wc); const got: unknown[] = []; bus.on('devices', (d) => got.push(d));
-  const d = { inputs: ['CABLE Output (VB-Audio Virtual Cable)'], outputs: ['Speakers (Realtek)'], outputMissing: false, outputFailed: false };
+  const d = { inputs: ['CABLE Output (VB-Audio Virtual Cable)'], outputs: ['Speakers (Realtek)'], outputMissing: false, outputFailed: false, inUse: 'CABLE Output (VB-Audio Virtual Cable)' };
   expect(bus.devices).toBeNull(); e.ipc('engine:devices', d); e.ipc('engine:devices', { ...d }); e.ipc('engine:devices', { inputs: 'x' });
   expect(got).toEqual([d]); expect(bus.devices).toEqual(d);
   e.destroy(); expect(bus.devices).toBeNull(); expect(got).toEqual([d, null]);
+});
+test("the app state never carries the input device's name, though the main process hears it", () => { // the whole-step review, M-5
+  const bus = new Bus(testStore()); const e = fakeEngine(); bus.attachEngine(e.wc); const apps: AppState[] = []; bus.on('app', (s: AppState) => apps.push(s));
+  const named = { ...state(1), input: { ...state(1).input, label: "Headset (Chris's AirPods)" } }; e.state(named);
+  expect(bus.engineState!.input.label).toBe("Headset (Chris's AirPods)");
+  expect(bus.appState.engine!.input).toEqual({ status: 'ok', fillMs: 80, underruns: 0 }); expect(apps.at(-1)!.engine!.input).not.toHaveProperty('label');
+  expect(JSON.stringify([bus.appState, ...apps])).not.toContain('Chris');
 });
 test('the recording state joins the app state once the recorder has said it', () => {
   const bus = new Bus(testStore()); const apps: AppState[] = []; bus.on('app', (s: AppState) => apps.push(s));

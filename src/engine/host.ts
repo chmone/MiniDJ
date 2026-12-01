@@ -13,6 +13,7 @@ import type { StreamKbps } from '../shared/stream';
 import { InputCapture } from './input';
 import type { BeatReport, BeatStart } from './beat.worker';
 import type { RecorderChunk, RecorderCommand } from './recorder.worker';
+import type { EngineDevices, OutputLists } from './devices';
 import { errorName, OutputDevice } from './output';
 import { RECORD_RING_SECONDS } from './recordDrain';
 import { DEFAULT_TAPE, ENGINE_SAMPLE_RATE, type CoreInputState, musicSettingsOf, type FromCore, type MusicSettings, type TapeSettings, type ToCore } from './protocol';
@@ -109,7 +110,20 @@ export async function startEngine(
     else sendTimer = setTimeout(() => { sendTimer = null; send(); }, wait);
   };
 
-  const capture = new InputCapture({ match: opts.inputMatch, createWorker: () => new InputWorker(), toCore, onChange: requestSend });
+  // The device lists the output last told, with the input in use added: sent again whenever either changes. Names go to the
+  // settings window only (the main process keeps them out of its log and of the app's state).
+  let lists: OutputLists | null = null;
+  let devicesSent = '';
+  const sendDevices = () => {
+    if (!lists) return;
+    const d: EngineDevices = { ...lists, inUse: capture.label };
+    const text = JSON.stringify(d);
+    if (text === devicesSent) return;
+    devicesSent = text;
+    bridge.sendDevices(d);
+  };
+
+  const capture = new InputCapture({ match: opts.inputMatch, createWorker: () => new InputWorker(), toCore, onChange: () => { requestSend(); sendDevices(); } });
 
   /** Warns when the core has lost more recorded frames than last warned about, at most every RECORD_WARN_MS. */
   const noteDropped = (dropped: number, now: number) => {
@@ -268,7 +282,7 @@ export async function startEngine(
     },
     chosen: opts.output ?? null,
     listDevices: () => navigator.mediaDevices.enumerateDevices(),
-    report: (d) => bridge.sendDevices(d),
+    report: (d) => { lists = d; sendDevices(); },
     warn: (text) => console.warn(text),
     now: () => performance.now(),
     setTimer: (fn, ms) => void setTimeout(fn, ms),

@@ -8,7 +8,7 @@ import { parseEngineDevices, type EngineDevices } from '../engine/devices';
 import type { ActionEvent, MusicActionId } from '../shared/actions';
 import { applySettingsPatch, type SettingsPatch } from '../shared/settingsPatch';
 import { isLoopEnd, type LoopEnd, type Settings } from '../shared/settings';
-import { initialRouting, type AppState, type EngineState, type RecordState, type RoutingState } from '../shared/state';
+import { appEngineState, initialRouting, type AppState, type EngineState, type RecordState, type RoutingState } from '../shared/state';
 import { cleanDjName, LIVE_OFF, STREAM_CAP_MAX, STREAM_CAP_MIN, STREAM_KBPS, type LiveState, type StreamKbps, type StreamSettings } from '../shared/stream';
 import type { SettingsStore } from './settingsStore';
 import type { UpdateCommand } from './update/updateMenu';
@@ -194,8 +194,10 @@ export class Bus extends EventEmitter {
   get appState(): AppState {
     const s = this.settings.get();
     const { numLockOff, available, lettersArmed } = this.keys;
+    const engine = this.engineState;
     return {
-      engine: this.engineState,
+      // Never the input device's name: it reaches only the settings window (design 6.6).
+      engine: engine ? appEngineState(engine) : null,
       ...(this.engineStopped ? { engineStopped: true as const } : {}),
       mode: 'music',
       keypad: { switchOn: s.keypadSwitchOn, numLockOff, armed: s.keypadSwitchOn && numLockOff, available, ...(lettersArmed ? { lettersArmed: true as const } : {}) },

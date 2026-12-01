@@ -101,6 +101,17 @@ test('an output that stops working while listed: the Windows default plays at on
   } finally { await h.close(); }
 });
 
+// The whole-step review, M-5: a device's name can carry a person's name; only the settings window's own channel carries it.
+test("the input in use is named in the settings window only, never in the app's state", async () => {
+  const h = await launchApp();
+  try {
+    const p = await open(h); await p.getByTestId('section-sound').click();
+    await expect(p.getByTestId('sound-in-use')).toHaveText('Now in use: Fake Default Audio Input', LONG);
+    const s = await h.main<AppState>('__minidj.bus.appState'); expect(s.engine?.input).not.toHaveProperty('label');
+    expect(JSON.stringify(s)).not.toContain('Fake Default Audio Input');
+  } finally { await h.close(); }
+});
+
 test('the apps come from the helper, MiniDJ is never among them, and ticking an app sends it through MiniDJ', async () => {
   const f = fake([{ pid: 10, exe: 'Spotify.exe', active: true }, { pid: 11, exe: 'Game.exe', active: false }, { pid: 12, exe: 'MiniDJ.exe', active: true }]);
   const h = await launchApp({ env: f.env });

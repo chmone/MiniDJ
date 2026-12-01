@@ -1,4 +1,4 @@
-import { engineDevices, sinkFor, type DeviceInfo, type EngineDevices } from './devices';
+import { engineDevices, sinkFor, type DeviceInfo, type OutputLists } from './devices';
 
 /** No sound rendered on the chosen device for this long, while the audio context says it runs: the device has stopped working. */
 export const OUTPUT_STALL_MS = 2000;
@@ -21,7 +21,7 @@ export interface OutputOptions {
   chosen: string | null;
   listDevices(): Promise<DeviceInfo[]>;
   /** The device lists and the chosen output's state, each time they change. */
-  report(d: EngineDevices): void;
+  report(d: OutputLists): void;
   warn(text: string): void;
   now(): number;
   setTimer(fn: () => void, ms: number): void;

@@ -2,7 +2,7 @@
 // noticed. The engine now plays on the Windows default at once, says the device is not working, and tries it again when Windows
 // reports a change in its devices.
 import { expect, test } from 'vitest';
-import type { DeviceInfo, EngineDevices } from '../../../src/engine/devices';
+import type { DeviceInfo, OutputLists } from '../../../src/engine/devices';
 import { ERROR_RESUME_MS, OUTPUT_STALL_MS, OutputDevice, type OutputContext } from '../../../src/engine/output';
 
 const HEADPHONES = "Headphones (Chris's AirPods)";
@@ -26,7 +26,7 @@ class FakeContext implements OutputContext {
 }
 
 function rig(o: { chosen?: string | null; devices?: DeviceInfo[] } = {}) {
-  const ctx = new FakeContext(); const reports: EngineDevices[] = []; const warns: string[] = [];
+  const ctx = new FakeContext(); const reports: OutputLists[] = []; const warns: string[] = [];
   const clock = { t: 0 }; let timers: { at: number; fn: () => void }[] = [];
   const out = new OutputDevice({
     context: ctx, chosen: o.chosen === undefined ? HEADPHONES : o.chosen, listDevices: async () => o.devices ?? LIST,
@@ -109,7 +109,7 @@ test('a new choice is tried at once, even the device that failed; a chosen devic
 });
 
 test('a device list that cannot be read plays the Windows default, and says so once', async () => {
-  const ctx = new FakeContext(); ctx.sink = 'hp'; const warns: string[] = []; const reports: EngineDevices[] = [];
+  const ctx = new FakeContext(); ctx.sink = 'hp'; const warns: string[] = []; const reports: OutputLists[] = [];
   const out = new OutputDevice({ context: ctx, chosen: HEADPHONES, listDevices: async () => { throw Object.assign(new Error('x'), { name: 'NotReadableError' }); }, report: (d) => reports.push(d), warn: (w) => warns.push(w), now: () => 0, setTimer: () => {} });
   out.look(); out.look(); await new Promise((r) => setTimeout(r, 0)); out.look(); await new Promise((r) => setTimeout(r, 0));
   expect(ctx.sink).toBe(''); expect(warns).toEqual(['engine: could not list the devices (NotReadableError)']); expect(reports.at(-1)).toMatchObject({ outputs: [], outputMissing: true });

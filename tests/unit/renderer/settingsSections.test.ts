@@ -8,9 +8,9 @@ import type { SettingsInfo } from '../../../src/shared/settingsInfo';
 import type { AppState } from '../../../src/shared/state';
 import { markup, options, selected, tag, text } from './markup';
 
-const INFO: SettingsInfo = { version: '0.2.0', windows: true, inputs: ['CABLE Output (VB-Audio Virtual Cable)', 'Microphone (USB Mic)'], outputs: ['Speakers (Realtek)', 'Headphones (USB)'], outputMissing: false, outputFailed: false,
+const INFO: SettingsInfo = { version: '0.2.0', windows: true, inputs: ['CABLE Output (VB-Audio Virtual Cable)', 'Microphone (USB Mic)'], outputs: ['Speakers (Realtek)', 'Headphones (USB)'], outputMissing: false, outputFailed: false, inUse: 'CABLE Output (VB-Audio Virtual Cable)',
   apps: [{ exe: 'Spotify.exe', playing: true }, { exe: 'Game.exe', playing: false }, { exe: 'MiniDJ.exe', playing: true }], appsListable: true, displays: ['Monitor 1 (1920×1080)', 'Monitor 2 (2560×1440)'], cornerHudFile: false };
-const STATE = { engine: { seq: 1, audioFlowing: true, input: { status: 'ok', label: 'CABLE Output (VB-Audio Virtual Cable)', fillMs: 80, underruns: 0 }, music: { gainDb: 0, muted: false, clutched: false, fadedOut: false, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, peakDb: [-20, -20] } },
+const STATE = { engine: { seq: 1, audioFlowing: true, input: { status: 'ok', fillMs: 80, underruns: 0 }, music: { gainDb: 0, muted: false, clutched: false, fadedOut: false, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, peakDb: [-20, -20] } },
   mode: 'music', keypad: { switchOn: true, numLockOff: true, armed: true, available: true }, hud: { view: 'large', opacity: 0.94 }, source: { label: 'SPOTIFY' }, routing: { cable: 'on', holding: true, apps: ['Spotify.exe'], problem: null } } as unknown as AppState;
 const props = (o: Partial<SectionProps> = {}): SectionProps => ({ settings: sanitizeSettings(null), info: INFO, state: STATE, patch: () => {}, send: () => {}, ...o });
 const render = (id: string, o?: Partial<SectionProps>) => markup(SECTIONS.find((s) => s.id === id)!.Component, props(o));
@@ -32,6 +32,8 @@ test('Sound: the cable offered by its short name, other inputs by theirs, the ou
   let html = render('sound');
   expect(options(html, 'sound-input')).toEqual([['CABLE Output', 'VB-CABLE (CABLE Output)'], ['Microphone (USB Mic)', 'Microphone (USB Mic)']]); expect(selected(html, 'sound-input')).toBe('CABLE Output');
   expect(text(html, 'sound-in-use')).toBe('Now in use: CABLE Output (VB-Audio Virtual Cable)');
+  // "Now in use" comes from the window's own channel, never from the app's state (the whole-step review, M-5).
+  expect(text(render('sound', { info: { ...INFO, inUse: null } }), 'sound-in-use')).toBe('Now in use: nothing yet');
   expect(options(html, 'sound-output')).toEqual([['', 'Windows default'], ['Speakers (Realtek)', 'Speakers (Realtek)'], ['Headphones (USB)', 'Headphones (USB)']]); expect(selected(html, 'sound-output')).toBe('');
   expect(text(html, 'sound-output-note')).toBeNull(); expect(text(html, 'sound-no-cable')).toBeNull();
   html = render('sound', { settings: sanitizeSettings({ outputDevice: 'Gone (USB)' }), info: { ...INFO, outputMissing: true } });

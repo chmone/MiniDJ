@@ -1,6 +1,6 @@
 // How the HUD writes its values. Pure functions, shared by the page and the tests.
 import { dialFilter } from '../../shared/music';
-import type { AppState, EngineState, RecordState } from '../../shared/state';
+import type { AppEngineState, AppState, RecordState } from '../../shared/state';
 import { ENGINE_STOPPED_TEXT, recordTime, type StatusText } from '../../shared/status';
 import type { LiveState } from '../../shared/stream';
 
@@ -111,7 +111,7 @@ const beatsText = (beats: number) => BEATS_TEXT[beats] ?? String(beats);
  * The large view's effects line: the loop (its length, the roll or the brake), the chosen extra effect,
  * the hold effects that are on, and how far behind Spotify MiniDJ plays. Empty before the engine has said.
  */
-export function fxLine(e: EngineState | null): FxPart[] {
+export function fxLine(e: AppEngineState | null): FxPart[] {
   const parts: FxPart[] = [];
   const tape = e?.tape;
   const fx = e?.fx;

@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type Ref } from 'react';
 import type { UiBridge } from '../../preload/ui';
 import { FILTER_POS_LIMIT, MUSIC_EQ_LIMIT_DB } from '../../shared/music';
-import type { AppState, EngineState } from '../../shared/state';
+import type { AppEngineState, AppState } from '../../shared/state';
 import {
   BADGE_COLOUR, badgeText, compactStatus, ENGINE_STOPPED_TEXT, formatDb, formatFilter, formatGain, formatTempo, fxLine, LADDER_SIDE_SEGMENTS, ladderLit, liveMark, meterFraction,
   meterSegmentsLit, METER_SEGMENTS, recMark, STATUS_COLOUR, statusText, withRec, type LiveMark,
@@ -98,7 +98,7 @@ function EqRow(p: { view: View; y: number; label: string; db: number | null; tes
   );
 }
 
-function FilterRow(p: { view: View; y: number; engine: EngineState | null }) {
+function FilterRow(p: { view: View; y: number; engine: AppEngineState | null }) {
   const rows = LAYOUT[p.view].rows;
   const width = LAYOUT[p.view].width;
   const pos = p.engine?.music.filterPos ?? null;
@@ -130,7 +130,7 @@ function MeterRow(p: { width?: number }) {
  * with a level arriving) no frame is requested and nothing is written. It lights whole segments:
  * the lit row is cut to k/24 of the meter's width, which falls in the gap after segment k.
  */
-function Meter(p: { engine: EngineState | null }) {
+function Meter(p: { engine: AppEngineState | null }) {
   const fill = useRef<HTMLDivElement>(null);
   const target = useRef({ value: 0, at: 0 });
   const loop = useRef({ shown: 0, last: 0, frame: 0, written: '' });

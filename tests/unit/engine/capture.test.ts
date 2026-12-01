@@ -65,6 +65,18 @@ test('an input that fails after the device opened is closed again and retried', 
   expect(error).not.toHaveBeenCalled();
 });
 
+test('the log names an input as the cable or the chosen input, never by its name', async () => { // the whole-step review, M-5
+  for (const [label, words] of [["Headset (Chris's AirPods)", 'the chosen input'], ['CABLE Output (VB-Audio Virtual Cable)', 'the cable']] as const) {
+    warn.mockClear();
+    const media = { addEventListener() {}, enumerateDevices: async () => [{ kind: 'audioinput', label, deviceId: 'd1' }], getUserMedia: async () => { throw new Error('Could not start audio source'); } };
+    const c = new InputCapture({ match: label.slice(0, 6), createWorker: () => { throw new Error('unused'); }, toCore: () => {}, onChange: () => {}, media: media as unknown as MediaDevices });
+    c.start(); await vi.advanceTimersByTimeAsync(10);
+    const lines = warn.mock.calls.map((a: unknown[]) => String(a[0]));
+    expect(lines, label).toEqual([`input: could not open ${words}: Could not start audio source`]);
+    expect(lines.join('\n')).not.toMatch(/Chris|Headset|VB-Audio/);
+  }
+});
+
 test('a worker that cannot take the stream is terminated', async () => {
   const worker = { terminated: false, terminate() { this.terminated = true; }, postMessage() { throw new Error('cannot transfer'); } };
   const { c, sent, tracks } = capture(() => worker as unknown as Worker);
