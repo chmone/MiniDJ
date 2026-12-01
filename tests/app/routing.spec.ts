@@ -100,13 +100,17 @@ test('the session ending switches the cable off at once, before Windows ends the
 
 test('the session ending with the cable already off runs no helper command', async () => {
   const f = fake(); writeFileSync(f.state, JSON.stringify({ ...f.read(), cable: 'absent' }));
-  const h = await launchApp({ env: f.env });
+  // The Corner HUD check, 5 s after start, is a helper command of its own: it is put off past the end of this test.
+  const h = await launchApp({ env: { ...f.env, MINIDJ_CORNER_HUD_CHECKS_MS: '600000' } });
   try {
     await expect.poll(async () => (await h.main<{ routing: { problem: string } }>('__minidj.bus.appState')).routing.problem, { timeout: 10000 }).toBe('no-cable');
-    const before = f.read().calls.length;
+    // The cable's commands only: the end of the session would run `audio cable off`, before its handler returns.
+    const audio = () => (f.read().calls as string[][]).filter((c) => c[0] === 'audio').length;
+    const before = audio();
     await h.main(`${HUD_WINDOW}.emit("session-end", { reasons: ["shutdown"] })`);
-    await new Promise((r) => setTimeout(r, 500));
-    expect(f.read().calls.length).toBe(before);
+    expect(audio()).toBe(before);
+    await new Promise((r) => setTimeout(r, 2000)); // and none comes after
+    expect(audio()).toBe(before);
   } finally {
     await h.close();
   }

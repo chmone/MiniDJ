@@ -30,6 +30,8 @@ test('losing focus while holding stops the turn', async () => {
   const h = await launchApp();
   try {
     const hud = await h.windowByPath('/hud/'); await hud.getByTestId('hud-root').click();
+    // The engine's first state: before it, its page does not hear actions yet (as the other tests here wait for it).
+    await expect.poll(async () => (await h.engineState()) !== null, { timeout: 15000 }).toBe(true);
     // From the bottom of the band: a turn that went on would need over 3 s to reach the top, so it cannot hide there.
     for (let i = 0; i < 7; i++) { await h.dispatch({ id: 'high_down', phase: 'down' }); await h.dispatch({ id: 'high_down', phase: 'up' }); }
     await expect.poll(() => high(h)).toBe(-12);

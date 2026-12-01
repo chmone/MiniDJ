@@ -5,7 +5,8 @@ import type { AppState } from '../../src/shared/state';
 import { launchApp, type AppHandle } from '../support/launch';
 
 const LONG = { timeout: 15000 };
-const WINS = 'BrowserWindow.getAllWindows().filter((w) => w.webContents.getURL().includes("/settings/"))';
+// A window being destroyed can still be listed, its page gone first: it is skipped (reading the page throws "Object has been destroyed").
+const WINS = 'BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && !w.webContents.isDestroyed() && w.webContents.getURL().includes("/settings/"))';
 const settingsOf = (h: AppHandle) => h.main<Settings>('__minidj.settings.get()');
 /** Opens the settings window as the tray and the HUD's menu do, and finds its page. */
 async function open(h: AppHandle): Promise<Page> { await h.main('__minidj.bus.command({ cmd: "showSettings" })'); const p = await h.windowByPath('/settings/'); await expect(p.getByTestId('settings-root')).toBeVisible(LONG); return p; }
