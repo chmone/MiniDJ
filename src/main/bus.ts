@@ -4,9 +4,11 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ProbeResult } from '../dsp/probe';
 import { ENGINE_SAMPLE_RATE } from '../engine/protocol';
 import type { EngineCommand } from '../preload/engine';
-import type { ActionEvent } from '../shared/actions';
+import { parseEngineDevices, type EngineDevices } from '../engine/devices';
+import type { ActionEvent, MusicActionId } from '../shared/actions';
+import { applySettingsPatch, type SettingsPatch } from '../shared/settingsPatch';
 import type { Settings } from '../shared/settings';
-import { initialRouting, type AppState, type EngineState, type RoutingState } from '../shared/state';
+import { initialRouting, type AppState, type EngineState, type RecordState, type RoutingState } from '../shared/state';
 import type { SettingsStore } from './settingsStore';
 
 export type AppCommand =
@@ -27,7 +29,19 @@ export type AppCommand =
   | { cmd: 'quit' }
   // The tape: what a loop's end does, and whether hold effects latch.
   | { cmd: 'setLoopEnd'; end: 'rejoin' | 'continue' }
-  | { cmd: 'setHoldLatch'; on: boolean };
+  | { cmd: 'setHoldLatch'; on: boolean }
+  // The settings window and recording.
+  | { cmd: 'patchSettings'; patch: SettingsPatch }
+  | { cmd: 'startRecording' }
+  | { cmd: 'stopRecording' }
+  | { cmd: 'toggleRecording' }
+  | { cmd: 'showRecordings' }
+  | { cmd: 'showSettings' }
+  | { cmd: 'openVbCable' }
+  | { cmd: 'importCornerHud' };
+
+/** Actions MiniDJ itself runs: their key presses become commands and never reach the engine. */
+export const APP_ACTIONS: Readonly<Partial<Record<MusicActionId, AppCommand>>> = { record_toggle: { cmd: 'toggleRecording' } };
 
 /** The part of the keypad's state that comes from the key source rather than the settings. */
 export type KeypadSource = Pick<AppState['keypad'], 'numLockOff' | 'available'>;
@@ -60,6 +74,8 @@ export class Bus extends EventEmitter {
   private keys: KeypadSource = { numLockOff: true, available: true };
   /** The engine has stopped again and again (see `setEngineStopped`). */
   private engineStopped = false;
+  private deviceLists: EngineDevices | null = null;
+  private record: RecordState | undefined;
 
   constructor(private readonly settings: SettingsStore) {
     super();
@@ -82,6 +98,16 @@ export class Bus extends EventEmitter {
       clearTimeout(p.timer);
       p.resolve(r);
     });
+    wc.ipc.on('engine:record', (_e, id: unknown, bytes: unknown) => {
+      if (this.engine !== wc || typeof id !== 'number' || !Number.isInteger(id) || id < 1 || !(bytes instanceof Uint8Array)) return;
+      this.emit('record', id, bytes);
+    });
+    wc.ipc.on('engine:devices', (_e, v: unknown) => {
+      const d = this.engine === wc ? parseEngineDevices(v) : null;
+      if (!d || isDeepStrictEqual(d, this.deviceLists)) return;
+      this.deviceLists = d;
+      this.emit('devices', d);
+    });
     const gone = (why: string) => () => {
       if (this.engine !== wc) return;
       this.lose(new Error(why));
@@ -95,6 +121,11 @@ export class Bus extends EventEmitter {
   }
 
   dispatchAction(ev: ActionEvent): void {
+    const app = APP_ACTIONS[ev?.id];
+    if (app) {
+      if (ev.phase === 'down') this.command(app);
+      return;
+    }
     this.send('engine:action', ev);
   }
 
@@ -123,6 +154,23 @@ export class Bus extends EventEmitter {
     return this.state && this.stale ? { ...this.state, audioFlowing: false } : this.state;
   }
 
+  /** The engine's device lists; null until it says them and again once it is gone. */
+  get devices(): EngineDevices | null {
+    return this.deviceLists;
+  }
+
+  /** A copy of the stored settings. */
+  get currentSettings(): Settings {
+    return this.settings.get();
+  }
+
+  /** The recorder's latest state; emits 'app' when it changed. */
+  setRecord(r: RecordState): void {
+    if (isDeepStrictEqual(r, this.record)) return;
+    this.record = { ...r };
+    this.emit('app', this.appState);
+  }
+
   get appState(): AppState {
     const s = this.settings.get();
     const { numLockOff, available } = this.keys;
@@ -134,6 +182,7 @@ export class Bus extends EventEmitter {
       hud: { view: s.hud.view, opacity: s.hud.opacity },
       source: { label: sourceLabel(this.routing.apps) },
       routing: structuredClone(this.routing),
+      ...(this.record ? { record: { ...this.record } } : {}),
     };
   }
 
@@ -165,7 +214,17 @@ export class Bus extends EventEmitter {
   command(c: AppCommand): void {
     const patch = settingsPatch(c);
     if (patch === 'ignore') return;
-    if (patch) {
+    if (typeof patch === 'object' && patch !== null) {
+      // A whole patch: kept exactly or not at all.
+      const before = this.settings.get();
+      const applied = applySettingsPatch(before, patch.patch);
+      if (!applied) return;
+      const next = isDeepStrictEqual(applied, before) ? before : this.settings.put(applied);
+      if (!isDeepStrictEqual(before, next)) {
+        this.emit('settings', next);
+        this.emit('app', this.appState);
+      }
+    } else if (patch) {
       const before = this.settings.get();
       const next = this.settings.update(patch);
       if (!isDeepStrictEqual(before, next)) {
@@ -211,6 +270,10 @@ export class Bus extends EventEmitter {
     if (this.staleTimer !== null) clearTimeout(this.staleTimer);
     this.staleTimer = null;
     this.stale = false;
+    if (this.deviceLists !== null) {
+      this.deviceLists = null;
+      this.emit('devices', null);
+    }
     if (this.state !== null) {
       this.state = null;
       this.emitEngine(null);
@@ -232,14 +295,22 @@ const isIndex = (v: unknown): v is number => Number.isInteger(v) && (v as number
  * What a settings command does to the settings; null for a command that is only announced, and
  * 'ignore' for one that is unknown or carries a wrongly typed or unacceptable value.
  */
-function settingsPatch(c: AppCommand): ((s: Settings) => void) | null | 'ignore' {
+function settingsPatch(c: AppCommand): ((s: Settings) => void) | { patch: unknown } | null | 'ignore' {
   if (typeof c !== 'object' || c === null) return 'ignore';
   switch (c.cmd) {
     case 'toggleHud':
     case 'openVolumeMixer':
     case 'cableSetupHelp':
     case 'openMicPrivacy':
-    case 'quit': return null;
+    case 'quit':
+    case 'startRecording':
+    case 'stopRecording':
+    case 'toggleRecording':
+    case 'showRecordings':
+    case 'showSettings':
+    case 'openVbCable':
+    case 'importCornerHud': return null;
+    case 'patchSettings': return { patch: c.patch };
     case 'setRouting': return isBool(c.on) ? (s) => { s.routingOn = c.on; } : 'ignore';
     case 'setKeypadSwitch': return isBool(c.on) ? (s) => { s.keypadSwitchOn = c.on; } : 'ignore';
     case 'toggleKeypadSwitch': return (s) => { s.keypadSwitchOn = !s.keypadSwitchOn; };
