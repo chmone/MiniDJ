@@ -1,6 +1,6 @@
 import type { SectionProps, SettingsSection } from '../sections';
 
-/** The version, the credits (VB-CABLE's address opens in the browser through the main process) and where the log is. */
+/** The version, the credits (VB-CABLE's address opens in the browser through the main process; cloudflared makes the Go Live link) and where the log is. */
 function AboutSection({ info, send }: SectionProps) {
   return (
     <>
@@ -12,6 +12,7 @@ function AboutSection({ info, send }: SectionProps) {
           VB-CABLE is made by VB-Audio. It is donationware:{' '}
           <button type="button" className="link" data-testid="about-vb-cable" onClick={() => send({ cmd: 'openVbCable' })}>www.vb-cable.com</button>
         </p>
+        <p className="line" data-testid="about-cloudflared">The Go Live link uses cloudflared by Cloudflare, under the Apache License 2.0.</p>
       </div>
 
       <h2>If something goes wrong</h2>

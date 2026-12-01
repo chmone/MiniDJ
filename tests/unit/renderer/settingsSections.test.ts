@@ -16,7 +16,7 @@ const props = (o: Partial<SectionProps> = {}): SectionProps => ({ settings: sani
 const render = (id: string, o?: Partial<SectionProps>) => markup(SECTIONS.find((s) => s.id === id)!.Component, props(o));
 
 test('the page: its sections down the left in order, the first one open', () => {
-  expect(SECTIONS.map((s) => [s.id, s.title])).toEqual([['keys', 'Keys'], ['feel', 'Feel'], ['sound', 'Sound'], ['apps', 'Apps'], ['recording', 'Recording'], ['general', 'General'], ['about', 'About']]);
+  expect(SECTIONS.map((s) => [s.id, s.title])).toEqual([['keys', 'Keys'], ['feel', 'Feel'], ['sound', 'Sound'], ['apps', 'Apps'], ['recording', 'Recording'], ['loops', 'Loops and effects'], ['streaming', 'Go Live'], ['general', 'General'], ['about', 'About']]);
   const html = markup(SettingsPage, props());
   expect(tag(html, 'settings-root')).not.toBe(''); expect(tag(html, 'section-keys')).toContain('class="on"'); expect(text(html, 'section-sound')).toBe('Sound');
   expect(html).toContain('<h1>Keys</h1>');
@@ -57,6 +57,16 @@ test('Recording: start or stop, where the files go, the format, the last recordi
   html = render('recording', { state: { ...STATE, record: { on: false, seconds: 75, file: 'MiniDJ 2026-12-01 21-05-09.wav', reason: 'The disk is full.' } } });
   expect(text(html, 'record-last')).toBe('Last recording: MiniDJ 2026-12-01 21-05-09.wav (1:15)'); expect(text(html, 'record-reason')).toBe('The disk is full.'); expect(tag(html, 'record-reason')).toContain('error');
 });
+test('Loops and effects, as set', () => {
+  const html = render('loops', { settings: sanitizeSettings({ loopEnd: 'continue', holdLatch: true }) });
+  expect(options(html, 'loops-end')).toEqual([['rejoin', 'Rejoin Spotify'], ['continue', 'Carry on from the loop']]); expect(selected(html, 'loops-end')).toBe('continue');
+  expect(tag(html, 'loops-latch')).toContain('aria-checked="true"');
+});
+test('Go Live, as set', () => {
+  const html = render('streaming', { settings: sanitizeSettings({ stream: { kbps: 320, cap: 10, lan: true, dj: 'Night' } }) });
+  expect(tag(html, 'stream-dj')).toContain('value="Night"'); expect(options(html, 'stream-kbps')).toEqual([['128', '128 kbps'], ['192', '192 kbps'], ['256', '256 kbps'], ['320', '320 kbps']]);
+  expect(selected(html, 'stream-kbps')).toBe('320'); expect(text(html, 'stream-cap-value')).toBe('10 listeners'); expect(tag(html, 'stream-lan')).toContain('aria-checked="true"');
+});
 test("General: the choices as they are set, and the Corner HUD's button only when its file is there", () => {
   let html = render('general', { settings: sanitizeSettings({ startWithWindows: true, hud: { view: 'compact', corner: 'bottom-left', monitor: 1, opacity: 0.94 } }) });
   expect(tag(html, 'general-start')).toContain('aria-checked="true"'); expect(tag(html, 'general-keypad')).toContain('aria-checked="true"');
@@ -71,12 +81,17 @@ test('About: the version, VB-CABLE as donationware with its address, and where t
   expect(text(html, 'about-version')).toBe('MiniDJ 0.2.0'); expect(html).toContain('VB-CABLE is made by VB-Audio. It is donationware: '); expect(text(html, 'about-vb-cable')).toBe('www.vb-cable.com');
   expect(text(html, 'about-log')).toBe("MiniDJ's log is %APPDATA%\\MiniDJ\\minidj.log.");
 });
+test('About names cloudflared and its licence', () => { expect(text(render('about'), 'about-cloudflared')).toBe('The Go Live link uses cloudflared by Cloudflare, under the Apache License 2.0.'); });
 test('Keys: the keypad as the guide draws it, each key with its action, its * line, and the layer key with its hold line', () => {
   const html = markup(KeyPicture, { settings: sanitizeSettings(null), selected: '9', onSelect: () => {} });
   expect([...html.matchAll(/data-testid="cap-([^"]+)"/g)].map((m) => m[1]).sort()).toEqual([...KEYPAD_KEYS].sort());
   expect(text(html, 'cap-9')).toContain('Highs +1.92 dB'); expect(text(html, 'capline-9-*')).toBe('* Highs +6 dB'); expect(text(html, 'capline-/-*')).toBe('* —');
   expect(text(html, 'caphold-*')).toBe('Hold: * line'); expect(tag(html, 'capline-*-*')).toBe('');
   expect(tag(html, 'cap-9')).toMatch(/class="cap selected"/); expect(html).toContain('Off arms the keys');
+});
+test("Keys: Enter's cap shows its hold line now that its layer is a settings field", () => {
+  const html = markup(KeyPicture, { settings: sanitizeSettings(null), selected: '9', onSelect: () => {} });
+  expect(text(html, 'caphold-enter')).toBe('Hold: Enter line'); expect(tag(html, 'capline-9-enter')).not.toBe('');
 });
 test("Keys: the chosen key's dropdowns, a layer key's note, and every action in each list", () => {
   const s = sanitizeSettings(null);

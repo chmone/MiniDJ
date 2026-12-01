@@ -3,29 +3,20 @@ import { actionLabel, type MusicActionId } from '../../../shared/actions';
 import { MACRO_KEYS, type KeypadKey, type Settings } from '../../../shared/settings';
 import type { SettingsPatch } from '../../../shared/settingsPatch';
 import { Choice, Toggle } from '../controls';
-import { actionChoices, assignmentAt, duplicatesOf, editorLayers, keyName, restoreKeysPatch, slotName, slotPatch, slotsOf, type EditorLayer, type Slot } from '../keyEditor';
+import { actionChoices, assignmentAt, duplicatesOf, editorLayers, keyHasDuplicate, keyName, restoreKeysPatch, slotName, slotPatch, slotsOf, type Slot } from '../keyEditor';
 import type { SectionProps, SettingsSection } from '../sections';
-
-/**
- * Key layers the editor does not show yet. The model finds every layer at run time, the Enter layer (the
- * loops, rolls and effects) among them; that layer joins the editor together with the Loops and effects
- * section, and until then its lines, its dropdowns and the duplicates it holds are left out here. Taking
- * its key out of this list is all it takes to show it.
- */
-const LATER_LAYERS: readonly KeypadKey[] = ['enter'];
-
-const shownSlot = (slot: Slot) => slot.kind !== 'layer' || !LATER_LAYERS.includes(slot.layerKey);
-const layersShown = (s: Settings): EditorLayer[] => editorLayers(s).filter((l) => !LATER_LAYERS.includes(l.layer.key));
-const duplicatesShown = (s: Settings, slot: Slot): Slot[] => duplicatesOf(s, slot).filter(shownSlot);
 
 /** A key's place in one layer: its slot there, or null on the layer's own key (holding it gives the other keys that layer). */
 interface LayerRow { layerKey: KeypadKey; slot: Slot | null }
 
-/** A key in each layer shown, in the layers' order; a layer without the key is skipped. */
+/**
+ * A key in each layer that has a settings field (Enter's, then *'s, as the model finds them at run time), in
+ * the layers' order; a layer without the key is skipped.
+ */
 function layerRows(s: Settings, key: KeypadKey): LayerRow[] {
   const slots = slotsOf(s, key);
   const rows: LayerRow[] = [];
-  for (const { layer } of layersShown(s)) {
+  for (const { layer } of editorLayers(s)) {
     if (layer.key === key) {
       rows.push({ layerKey: key, slot: null });
       continue;
@@ -34,11 +25,6 @@ function layerRows(s: Settings, key: KeypadKey): LayerRow[] {
     if (slot) rows.push({ layerKey: layer.key, slot });
   }
   return rows;
-}
-
-/** Whether any of the key's slots that are shown has its action on another slot that is shown. */
-function hasDuplicate(s: Settings, key: KeypadKey): boolean {
-  return slotsOf(s, key).some((slot) => shownSlot(slot) && duplicatesShown(s, slot).length > 0);
 }
 
 /** Where each key sits, as the guide draws the keypad: [key, column, row, columns spanned, rows spanned]. The Num cell is column 1, row 1. */
@@ -73,7 +59,7 @@ export function KeyPicture({ settings, selected, onSelect }: { settings: Setting
         const plain: Slot = { kind: 'plain', key };
         const on = key === selected;
         return (
-          <button key={key} type="button" className={`cap${on ? ' selected' : ''}${hasDuplicate(settings, key) ? ' dup' : ''}`} aria-pressed={on} style={place(col, row, cols, rows)}
+          <button key={key} type="button" className={`cap${on ? ' selected' : ''}${keyHasDuplicate(settings, key) ? ' dup' : ''}`} aria-pressed={on} style={place(col, row, cols, rows)}
             data-testid={`cap-${key}`} onClick={() => onSelect(key)}>
             <span className="cap-name">{keyName(key)}</span>
             <span className={assignmentAt(settings, plain) === 'none' ? 'cap-action none' : 'cap-action'}>{label(plain)}</span>
@@ -91,7 +77,7 @@ type Choices = readonly { value: MusicActionId | 'none'; label: string }[];
 
 /** A slot's dropdown, and under it, in amber, the other slots that have the same action. */
 function SlotChoice({ settings, slot, label, testId, choices, patch }: { settings: Settings; slot: Slot; label: string; testId: string; choices: Choices; patch(p: SettingsPatch): void }) {
-  const dups = duplicatesShown(settings, slot);
+  const dups = duplicatesOf(settings, slot);
   return (
     <div className="slot">
       <Choice label={label} value={assignmentAt(settings, slot)} options={choices} testId={testId} onChange={(v) => patch(slotPatch(slot, v))} />
