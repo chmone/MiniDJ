@@ -5,6 +5,8 @@ test('a tap is one step and a hold turns steadily until release', async () => {
   const h = await launchApp();
   try {
     const hud = await h.windowByPath('/hud/'); await hud.bringToFront(); await hud.getByTestId('hud-root').click();
+    // A key pressed before the engine's first state would be lost, and the state read would be null.
+    await expect.poll(async () => (await h.engineState()) !== null, { timeout: 15000 }).toBe(true);
     await hud.keyboard.press('Numpad9'); await expect.poll(() => high(h)).toBeCloseTo(1.92, 1);
     // From the bottom of the band, so that the hold has 22 dB to turn through before it could reach the top.
     for (let i = 0; i < 8; i++) { await h.dispatch({ id: 'high_down', phase: 'down' }); await h.dispatch({ id: 'high_down', phase: 'up' }); }
@@ -22,7 +24,7 @@ test('a tap is one step and a hold turns steadily until release', async () => {
     await new Promise((r) => setTimeout(r, 700)); expect(await high(h)).toBeCloseTo(v, 1);
   } finally { await h.close(); }
 });
-test('Enter toggles the filter on a quick release', async () => { const h = await launchApp(); const hud = await h.windowByPath('/hud/'); await hud.getByTestId('hud-root').click(); await hud.keyboard.press('NumpadEnter'); await expect.poll(async () => (await h.engineState())!.music.filterOn).toBe(false); await h.close(); });
+test('Enter toggles the filter on a quick release', async () => { const h = await launchApp(); const hud = await h.windowByPath('/hud/'); await hud.getByTestId('hud-root').click(); await expect.poll(async () => (await h.engineState()) !== null, { timeout: 15000 }).toBe(true); await hud.keyboard.press('NumpadEnter'); await expect.poll(async () => (await h.engineState())!.music.filterOn).toBe(false); await h.close(); });
 test('switching the keypad off stops keys', async () => { const h = await launchApp(); const hud = await h.windowByPath('/hud/'); await hud.getByTestId('hud-root').click(); await h.main('__minidj.bus.command({ cmd: "setKeypadSwitch", on: false })'); await hud.keyboard.press('Numpad9'); await new Promise((r) => setTimeout(r, 2000)); expect(await high(h)).toBe(0); await h.close(); });
 test('losing focus while holding stops the turn', async () => {
   const h = await launchApp();
