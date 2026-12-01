@@ -19,7 +19,7 @@ export function readCornerHud(file: string): Raw | 'missing' | 'unreadable' {
     return (e as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unreadable';
   }
   try {
-    const parsed: unknown = JSON.parse(text.replace(/^﻿/, ''));
+    const parsed: unknown = JSON.parse(text.replace(/^\uFEFF/, ''));
     return isRecord(parsed) ? parsed : 'unreadable';
   } catch {
     return 'unreadable';
@@ -27,6 +27,14 @@ export function readCornerHud(file: string): Raw | 'missing' | 'unreadable' {
 }
 
 export interface CornerHudImport { settings: Settings; copied: string[]; notCopied: string[] }
+
+/**
+ * The file is another program's, and anything in it reaches a message box: only F-key names are listed as F keys not copied
+ * (`F1` to `F99`, at most LISTED_F_KEYS of them), and a monitor is copied only up to `Monitor 16`.
+ */
+export const LISTED_F_KEYS = 12;
+export const MAX_MONITOR_INDEX = 15;
+const F_KEY = /^F\d{1,2}$/i;
 
 const action = (v: unknown): Action => (typeof v === 'string' && (MUSIC_ACTIONS as readonly string[]).includes(v) ? (v as Action) : 'none');
 const macroName = (k: MacroKey): string => (k === 'home' ? 'Ctrl+Home' : k.toUpperCase());
@@ -60,7 +68,8 @@ export function importCornerHud(raw: Raw, base: Settings): CornerHudImport {
       const lower = name.toLowerCase();
       const key = MACRO_KEYS.find((m) => m !== 'home' && m === lower);
       if (key) s.musicMacroKeys[key] = action(a);
-      else others.push(name);
+      // Anything else that names an F key is said not to be copied; other names are no keys at all.
+      else if (F_KEY.test(name) && !others.includes(name.toUpperCase())) others.push(name.toUpperCase());
     }
   }
   const assigned = MACRO_KEYS.filter((k) => spoken.has(k) && s.musicMacroKeys[k] !== 'none');
@@ -95,7 +104,7 @@ export function importCornerHud(raw: Raw, base: Settings): CornerHudImport {
     copied.push(`The corner (${raw.corner === 'bottom-left' ? 'bottom left' : 'bottom right'})`);
     placed = true;
   }
-  if (typeof raw.monitor_index === 'number' && Number.isInteger(raw.monitor_index) && raw.monitor_index >= 0) {
+  if (typeof raw.monitor_index === 'number' && Number.isInteger(raw.monitor_index) && raw.monitor_index >= 0 && raw.monitor_index <= MAX_MONITOR_INDEX) {
     s.hud.monitor = raw.monitor_index;
     copied.push(`The monitor (Monitor ${raw.monitor_index + 1})`);
     placed = true;
@@ -111,7 +120,11 @@ export function importCornerHud(raw: Raw, base: Settings): CornerHudImport {
     }
   }
   if (raw.capture_number_row === true) notCopied.push('Ctrl with the top-row numbers.');
-  if (others.length > 0) notCopied.push(`F keys other than F13 to F24 (${others.join(', ')}).`);
+  if (others.length > 0) {
+    const listed = others.slice(0, LISTED_F_KEYS).join(', ');
+    const more = others.length - LISTED_F_KEYS;
+    notCopied.push(`F keys other than F13 to F24 (${listed}${more > 0 ? ` and ${more} more` : ''}).`);
+  }
   notCopied.push("Where the Corner HUD was dragged to: MiniDJ's HUD starts at its corner.");
 
   return { settings: sanitizeSettings(s), copied, notCopied };

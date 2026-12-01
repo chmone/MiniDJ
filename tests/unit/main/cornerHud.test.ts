@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { askCornerHudRunning, CORNER_HUD_RUNNING, cornerHudMessage, importCornerHud, readCornerHud, watchForCornerHud } from '../../../src/main/cornerHud';
 import { DEFAULT_SETTINGS, KEYPAD_KEYS, sanitizeSettings } from '../../../src/shared/settings';
@@ -60,6 +60,27 @@ test('reading the file: missing, unreadable, not an object, or the object', () =
 test('wrong types in the file are ignored field by field', () => {
   const r = importCornerHud({ key_actions: 'x', music_g_actions: [1], view_mode: 3, opacity: 'x', corner: 'top-left', monitor_index: 1.5, exclusive_shortcuts: 'no' }, DEFAULT_SETTINGS);
   expect(r.settings).toEqual(DEFAULT_SETTINGS); expect(r.copied).toEqual(['The keypad switch (on)']);
+});
+
+// The whole-step review, M-3: the file is another program's, and what it holds reaches a message box.
+test('a hostile file: only F-key names, at most twelve, and a monitor up to Monitor 16 reach the message', () => {
+  const g: Record<string, string> = {};
+  for (let i = 0; i < 3000; i++) g[`NotAKey${i}\nInjected line ${i}`] = 'high_up';
+  for (const f of ['F1', 'f2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12', 'F25', 'F99', 'F100', 'F1']) g[f] = 'clutch';
+  g.HOME = 'clutch';
+  const r = importCornerHud({ music_g_actions: g, monitor_index: 1e21 }, sanitizeSettings({}));
+  const m = cornerHudMessage(r);
+  expect(r.notCopied).toContain('F keys other than F13 to F24 (F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12 and 2 more).');
+  expect(m.detail).not.toMatch(/NotAKey|Injected|HOME|F100/); expect(m.detail.length).toBeLessThan(1000); expect(m.detail.split('\n').length).toBeLessThan(20);
+  expect(r.settings.hud.monitor).toBe(0); expect(r.copied.some((c) => c.startsWith('The monitor'))).toBe(false);
+  expect(importCornerHud({ monitor_index: 15 }, DEFAULT_SETTINGS).copied).toContain('The monitor (Monitor 16)');
+  expect(importCornerHud({ monitor_index: 16 }, DEFAULT_SETTINGS).settings.hud.monitor).toBe(0);
+  // The button's path: the whole result as one patch is still accepted (it is always sanitised).
+  expect(r.settings).toEqual(sanitizeSettings(r.settings));
+});
+
+test('the byte-order mark is written as an escape in the source, which an editor cannot strip unseen', () => {
+  expect(readFileSync(join(import.meta.dirname, '../../../src/main/cornerHud.ts'), 'utf8')).not.toContain('﻿');
 });
 
 test('what the user is told', () => {
