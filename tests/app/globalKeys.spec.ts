@@ -181,3 +181,16 @@ test('through the hook, Enter held gives the Enter layer: an effect held past En
     const e = await engine(); expect(e.music.filterOn).toBe(filterOn); expect(e.tape?.mode).toBe('loop');
   } finally { await h.close(); }
 });
+test('macro keys through the hook: the table asks for Ctrl+Home and F13, and they act whatever Num Lock says', async () => {
+  const f = fakeHelper(); const data = mkdtempSync(join(tmpdir(), 'minidj-data-'));
+  writeFileSync(join(data, 'settings.json'), JSON.stringify({ version: 2, macroKeys: true, musicMacroKeys: { home: 'high_up', f13: 'low_up' } }));
+  const h = await launchApp({ env: { ...f.env, MINIDJ_USER_DATA: data } });
+  try {
+    await expect.poll(async () => (await keypad(h)).available, LONG).toBe(true); await expect.poll(async () => (await h.engineState()) !== null, LONG).toBe(true);
+    await expect.poll(() => f.read().keyConfigs?.at(-1)?.entries ?? [], LONG).toContainEqual({ k: 'f13', m: 0, nl: false });
+    expect(f.read().keyConfigs!.at(-1)!.entries).toContainEqual({ k: 'home', m: 1, nl: false });
+    f.send('{"numLockOff":false}'); await expect.poll(async () => (await keypad(h)).numLockOff, LONG).toBe(false);
+    f.send('{"k":"home","m":1,"d":true}', '{"k":"home","m":1,"d":false}', '{"k":"f13","m":0,"d":true}', '{"k":"f13","m":0,"d":false}');
+    await expect.poll(() => high(h), LONG).toBeCloseTo(1.92, 5); await expect.poll(async () => (await h.engineState())!.music.eqLowDb, LONG).toBeCloseTo(1.92, 5);
+  } finally { await h.close(); }
+});

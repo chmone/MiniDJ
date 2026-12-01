@@ -5,6 +5,10 @@ test('lines parse to keys and Num Lock changes', () => { expect(parseKeyLine('{"
 const rig = () => { const kids: { written: string[]; line: (s: string) => void; exit: (c: number) => void }[] = []; const timers: (() => void)[] = []; const spawn = (_a: string[]): ChildLike => { const k = { written: [] as string[], line: (_s: string) => {}, exit: (_c: number) => {} }; kids.push(k); return { stdin: { write: (s) => (k.written.push(s), true), end() {} }, onLine: (cb) => { k.line = cb; }, onExit: (cb) => { k.exit = cb; }, kill() {} }; }; return { kids, spawn, runTimers: () => timers.splice(0).forEach((f) => f()), setTimer: ((fn: () => void) => { timers.push(fn); return 0; }) as unknown as typeof setTimeout }; };
 test('the table is sent, and sent again after a restart', () => { const r = rig(); const s = new HelperKeySource(r.spawn, { setTimer: r.setTimer }); s.start(); s.setTable([{ key: 'kp:8', mods: 0, numLockOff: true }], true); expect(JSON.parse(r.kids[0]!.written[0]!)).toEqual({ switchOn: true, entries: [{ k: 'kp:8', m: 0, nl: true }] }); r.kids[0]!.exit(1); r.runTimers(); expect(JSON.parse(r.kids[1]!.written[0]!)).toEqual({ switchOn: true, entries: [{ k: 'kp:8', m: 0, nl: true }] }); });
 test('a helper that dies releases the keys it was holding', () => { const r = rig(); const s = new HelperKeySource(r.spawn, { setTimer: r.setTimer }); const seen: KeyEvent[] = []; s.onKey((e) => seen.push(e)); s.start(); r.kids[0]!.line('{"ready":true,"numLockOff":true}'); expect(s.available).toBe(true); r.kids[0]!.line('{"k":"kp:9","m":0,"d":true}'); r.kids[0]!.exit(1); expect(seen.map((e) => [e.key, e.down])).toEqual([['kp:9', true], ['kp:9', false]]); expect(s.available).toBe(false); });
+test('macro keys from the hook are keys the app knows', () => {
+  expect(parseKeyLine('{"k":"home","m":1,"d":true}', 3)).toEqual({ key: { key: 'home', down: true, mods: 1, timeMs: 3 } });
+  expect(parseKeyLine('{"k":"f24","m":0,"d":false}', 4)).toEqual({ key: { key: 'f24', down: false, mods: 0, timeMs: 4 } }); expect(parseKeyLine('{"k":"f12","m":0,"d":true}', 0)).toBeNull();
+});
 
 // Beyond the brief: what the real hook sends (native/helper/src/win/hook.rs), and the decisions
 // taken for this source: disarming lets go, the restart wait, error and garbage lines, a final
@@ -14,12 +18,13 @@ import { appendFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, vi } from 'vitest';
-import type { KeyId } from '../../../src/keys/keyIds';
+import { MOD_CTRL, type KeyId } from '../../../src/keys/keyIds';
 import { Bus } from '../../../src/main/bus';
 import { resolveHelper } from '../../../src/main/helper/helperPath';
 import { makeSpawner, type Spawner } from '../../../src/main/helper/jsonProcess';
 import { KeyService } from '../../../src/main/keys/keyService';
 import { SettingsStore } from '../../../src/main/settingsStore';
+import { MACRO_KEYS } from '../../../src/shared/settings';
 
 // The source logs to console.warn by default, and these tests end helpers on purpose.
 beforeEach(() => { vi.spyOn(console, 'warn').mockImplementation(() => {}); });
@@ -77,6 +82,11 @@ test('every keypad key parses, the Enter layer and Windows line ends too; other 
     '{"k":"8","m":0,"d":true}', '{"k":"kp:10","m":0,"d":true}', '{"k":"Numpad8","m":0,"d":true}', '{"k":8,"m":0,"d":true}',
     '{"ready":true}', '{"ready":false,"numLockOff":true}', '{"ready":"yes","numLockOff":true}', '{"numLockOff":"no"}', '{"error":"unknown key zz"}',
   ]) expect(parseKeyLine(bad, 0)).toBeNull();
+});
+
+test('every macro key parses, as the hook names them (Task 1.8); other spellings and other F keys do not', () => {
+  for (const k of MACRO_KEYS) expect(parseKeyLine(down(k, k === 'home' ? MOD_CTRL : 0), 6), k).toEqual({ key: { key: k, down: true, mods: k === 'home' ? MOD_CTRL : 0, timeMs: 6 } });
+  for (const k of ['Home', 'HOME', 'F13', 'f1', 'f11', 'f25', 'f013', 'kp:home', 'kp:f13', 'end', 'Numpad7']) expect(parseKeyLine(down(k), 0), k).toBeNull();
 });
 
 test('the source is available from the ready line until its helper ends, and hears Num Lock before it becomes available', () => {
@@ -213,6 +223,23 @@ test('stopping the key service ends the helper and lets go once; nothing restart
   s.kids[0]!.exit(0); expect(s.restart()).toEqual([]); expect(s.kids).toHaveLength(1);
 });
 
+test('assigned macro keys from the hook act whatever Num Lock says, and only with the keypad switch on', () => { // Global Constraints, R-p8
+  const settings = new SettingsStore(mkdtempSync(join(tmpdir(), 'minidj-hks-'))); settings.load();
+  settings.update((s) => { s.macroKeys = true; s.musicMacroKeys.home = 'clutch'; s.musicMacroKeys.f13 = 'high_up'; });
+  const bus = new Bus(settings); const log: string[] = [];
+  bus.dispatchAction = (ev) => { log.push(`${ev.id}:${ev.phase}`); }; bus.engineCommand = (c) => { log.push(`cmd:${c.cmd}`); };
+  const b = bench(); new KeyService(b.source, bus, settings).start(); b.kid().line(READY);
+  const config = JSON.parse(b.kid().written.at(-1)!) as { switchOn: boolean; entries: unknown[] };
+  expect(config.switchOn).toBe(true); expect(config.entries.slice(-2)).toEqual([{ k: 'home', m: MOD_CTRL, nl: false }, { k: 'f13', m: 0, nl: false }]);
+  b.kid().line('{"numLockOff":false}'); log.length = 0;
+  b.kid().line(down('home', MOD_CTRL)); b.kid().line(up('home', MOD_CTRL)); b.kid().line(down('f13')); b.kid().line(up('f13'));
+  expect(log).toEqual(['clutch:down', 'clutch:up', 'high_up:down', 'high_up:up']);
+  bus.command({ cmd: 'setKeypadSwitch', on: false }); log.length = 0;
+  expect(JSON.parse(b.kid().written.at(-1)!)).toMatchObject({ switchOn: false });
+  b.kid().line(down('f13')); b.kid().line(up('f13')); b.kid().line(down('home', MOD_CTRL)); b.kid().line(up('home', MOD_CTRL));
+  expect(log).toEqual([]);
+});
+
 // Against real processes: the spawner the app uses, a small stand-in, and the fake helper.
 
 /** Polling limit for anything that depends on a real process: far above what it needs on a quiet machine. */
@@ -304,4 +331,20 @@ test('the fake helper\'s keys: the ready line, each configuration recorded, an u
   await vi.waitFor(() => expect(t.ends).toEqual([0]), PROCESS_WAIT);
   await vi.waitFor(() => expect(running(pid)).toBe(false), PROCESS_WAIT);
   expect(read().calls).toEqual([['keys']]);
+});
+
+test('the fake helper\'s keys takes a table of every macro key, as the real one does (Task 1.8)', async () => {
+  const state = join(mkdtempSync(join(tmpdir(), 'minidj-fake-keys-')), 'state.json');
+  writeFileSync(state, JSON.stringify({ cable: 'off', sessions: [], calls: [], defaultIsCable: false }));
+  const helper = resolveHelper({ MINIDJ_HELPER: resolve('tests/support/fake-helper.mjs') }, '/res', '/app', process.platform)!;
+  Object.assign(helper.env, { MINIDJ_FAKE_HELPER_STATE: state });
+  const t = tracked(makeSpawner(helper)); const logs: string[] = [];
+  const source = new HelperKeySource(t.spawn, { log: (m) => logs.push(m) });
+  const entries = MACRO_KEYS.map((key) => ({ key, mods: key === 'home' ? MOD_CTRL : 0, numLockOff: false }));
+  source.setTable(entries, true); source.start();
+  const configs = () => (JSON.parse(readFileSync(state, 'utf8')) as { keyConfigs?: unknown[] }).keyConfigs;
+  await vi.waitFor(() => expect(configs()).toEqual([{ switchOn: true, entries: entries.map((e) => ({ k: e.key, m: e.mods, nl: false })) }]), PROCESS_WAIT);
+  source.stop();
+  await vi.waitFor(() => expect(t.ends).toEqual([0]), PROCESS_WAIT);
+  expect(logs).toEqual([]);
 });

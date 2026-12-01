@@ -1,17 +1,18 @@
-import { KEYPAD_CODES } from '../../keys/keyIds';
+import { keyOfCode } from '../../keys/keyIds';
 import type { UiBridge } from '../../preload/ui';
 
 const wired = new WeakSet<Window>();
 
 /**
- * Sends the keypad keys pressed in `win` to the main process, and tells it when the window loses
- * focus. Only keypad keys are forwarded and have their default action suppressed. Wires a window once.
+ * Sends the keypad keys and the macro keys (Home, F13 to F24) pressed in `win` to the main process,
+ * and tells it when the window loses focus. Only those keys are forwarded and have their default
+ * action suppressed, whatever the modifiers: the main process decides what they mean. Wires a window once.
  */
 export function forwardKeys(win: Window, bridge: Pick<UiBridge, 'key' | 'blurred'>): void {
   if (wired.has(win)) return;
   wired.add(win);
   const forward = (e: KeyboardEvent) => {
-    if (!Object.hasOwn(KEYPAD_CODES, e.code)) return;
+    if (keyOfCode(e.code) === null) return;
     e.preventDefault();
     bridge.key({
       type: e.type === 'keyup' ? 'keyup' : 'keydown',
