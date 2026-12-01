@@ -2,7 +2,9 @@ import { BrowserWindow, dialog, Menu, screen, type MenuItemConstructorOptions, t
 import { EventEmitter } from 'node:events';
 import type { Settings } from '../../shared/settings';
 import type { RoutingState } from '../../shared/state';
+import type { LiveState } from '../../shared/stream';
 import type { AppCommand, Bus } from '../bus';
+import { liveMenuItems } from '../stream/liveMenu';
 import type { QuitState } from '../quitState';
 import { keepOnScreen, placeGuide, placeHud, resizeKeepingCorner, type Rect } from '../hudPlacement';
 import { GUIDE_SIZE, GuideWindow } from './guideWindow';
@@ -32,9 +34,9 @@ function routingItems(s: Settings, r: RoutingMenu, send: (c: AppCommand) => void
 
 /**
  * The HUD's right-click menu for the settings `s` and the attached displays; every item sends a
- * command. With `routing`, it also has the routing items.
+ * command. With `routing`, it also has the routing items. The Go Live group follows `live` (off when absent).
  */
-export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppCommand) => void, routing?: RoutingMenu): MenuItemConstructorOptions[] {
+export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppCommand) => void, routing?: RoutingMenu, live?: LiveState): MenuItemConstructorOptions[] {
   const percent = Math.round(s.hud.opacity * 100);
   return [
     { label: 'Keypad keys', type: 'checkbox', checked: s.keypadSwitchOn, click: () => send({ cmd: 'setKeypadSwitch', on: !s.keypadSwitchOn }) },
@@ -59,6 +61,9 @@ export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppComm
       })),
     },
     ...(routing ? routingItems(s, routing, send) : []),
+    // Streaming (Go Live).
+    { type: 'separator' },
+    ...liveMenuItems(live).map((i): MenuItemConstructorOptions => ({ label: i.label, click: () => send(i.command) })),
     { type: 'separator' },
     { label: 'Show keybinds', type: 'checkbox', checked: s.hud.guide, click: () => send({ cmd: 'showGuide', show: !s.hud.guide }) },
     { label: 'Hide to tray', click: () => send({ cmd: 'toggleHud' }) },
@@ -222,7 +227,7 @@ export class HudWindow extends EventEmitter {
     if (!this.alive) return;
     const displays = screen.getAllDisplays().map((d) => rect(d.bounds));
     const routing: RoutingMenu = { state: this.bus.appState.routing, windows: IS_WINDOWS };
-    const menu = Menu.buildFromTemplate(hudMenuTemplate(this.settings, displays, (c) => this.bus.command(c), routing));
+    const menu = Menu.buildFromTemplate(hudMenuTemplate(this.settings, displays, (c) => this.bus.command(c), routing, this.bus.appState.live));
     // On Windows the menu needs a focusable window while it is open.
     if (IS_WINDOWS) this.win.setFocusable(true);
     menu.popup({

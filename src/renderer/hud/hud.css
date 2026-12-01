@@ -182,6 +182,43 @@ body {
   background: var(--hot);
 }
 
+/* ---- Streaming: the LIVE mark (a light and its word; a click opens the Go Live panel) ---- */
+
+.hud .live-mark {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: 600 11px/1 var(--font);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.hud .live-light {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: var(--led-off);
+}
+
+.hud .live-light.hot {
+  background: var(--hot);
+  box-shadow: 0 0 6px var(--hot);
+}
+
+.hud .live-light.amber {
+  background: var(--amber);
+}
+
+.hud .live-light.red {
+  background: var(--red);
+}
+
 /* ---- Keybind guide ---- */
 
 .guide {
