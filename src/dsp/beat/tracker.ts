@@ -1,7 +1,8 @@
 import type { BeatGrid } from '../beatGrid';
 import { ONSET_HOP } from './onset';
 
-// The tracker's tuning, found with the drum patterns of tests/unit/dsp/beat.test.ts.
+// The tracker's tuning, found with the drum patterns of tests/unit/dsp/beat.test.ts and the surveys of music in
+// four and in three (tests/support/beatSurvey.ts, beatSurveyThree.ts).
 /** The stretch of onsets each estimate looks at. */
 const WINDOW_SECONDS = 6;
 /** An estimate every this many hops (about a third of a second)… */
@@ -42,9 +43,10 @@ const BAR_BEATS = [3, 4] as const;
 const MIN_OVERLAP_SHARE = 0.5;
 /**
  * Comb alignment and autocorrelation are also judged each on its own: confident only while neither scores a
- * rival within this share of the beat. Measured beat by beat alone, neither can tell a syncopated pattern's
- * beat from its 3/2 rival, so each is measured over the beat and its bar, at the best of half, the length
- * itself and double; and "within" can be no wider than this, or the syncopated survey loses its tempo.
+ * rival within this share of the beat (at 0, as well as or better than the beat). Measured beat by beat alone,
+ * neither can tell a syncopated pattern's beat from its 3/2 rival, so each is measured over the beat and its
+ * bar, at the best of half, the length itself and double; even so, a wider share soon costs the syncopated
+ * survey its tempo (1 % costs two of its 50 cases).
  */
 const ALONE_MARGIN = 0;
 /**
