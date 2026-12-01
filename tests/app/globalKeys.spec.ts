@@ -194,3 +194,29 @@ test('macro keys through the hook: the table asks for Ctrl+Home and F13, and the
     await expect.poll(() => high(h), LONG).toBeCloseTo(1.92, 5); await expect.poll(async () => (await h.engineState())!.music.eqLowDb, LONG).toBeCloseTo(1.92, 5);
   } finally { await h.close(); }
 });
+// Keys held together. Holding 9 and 3 from the bottom of both bands until both are above -2 dB takes about
+// 1.7 s (one step, then 6 dB a second from a quarter of a second on); a hold nobody let go of would then
+// need over 2 s more to come within 1 dB of the top.
+test('through the hook, Shift held with keypad 9 raises the treble, and keypad 9 and 3 held together turn treble and bass up together', async () => {
+  const f = fakeHelper(); const h = await launchApp({ env: f.env });
+  try {
+    await expect.poll(async () => (await keypad(h)).available, LONG).toBe(true); await expect.poll(async () => (await h.engineState()) !== null, LONG).toBe(true);
+    const low = async () => (await h.engineState())!.music.eqLowDb;
+    const bands = async () => [await high(h), await low()];
+    // The hook reports the key with Shift's mark (4): the key does what it always does.
+    f.send('{"k":"kp:9","m":4,"d":true}', '{"k":"kp:9","m":4,"d":false}');
+    await expect.poll(() => high(h), LONG).toBeCloseTo(1.92, 5);
+    for (let i = 0; i < 8; i++) for (const id of ['high_down', 'low_down'] as const) { await h.dispatch({ id, phase: 'down' }); await h.dispatch({ id, phase: 'up' }); }
+    await expect.poll(bands, LONG).toEqual([-MUSIC_EQ_LIMIT_DB, -MUSIC_EQ_LIMIT_DB]);
+    // Both held at once: both turn, each well past the one step a tap gives.
+    f.send('{"k":"kp:9","m":0,"d":true}', '{"k":"kp:3","m":0,"d":true}');
+    await expect.poll(async () => Math.min(...(await bands())), { ...LONG, intervals: [50] }).toBeGreaterThan(-2);
+    f.send('{"k":"kp:9","m":0,"d":false}', '{"k":"kp:3","m":0,"d":false}');
+    // Let go: both stop well short of the top and stay where they stopped.
+    const movement = async () => { const a = await bands(); await pause(300); const b = await bands(); return Math.max(Math.abs(b[0]! - a[0]!), Math.abs(b[1]! - a[1]!)); };
+    await expect.poll(movement, { timeout: 10000 }).toBeLessThan(0.01);
+    const v = await bands(); await pause(2000); const w = await bands();
+    expect(Math.abs(w[0]! - v[0]!)).toBeLessThan(0.05); expect(Math.abs(w[1]! - v[1]!)).toBeLessThan(0.05);
+    expect(Math.max(...v)).toBeLessThan(MUSIC_EQ_LIMIT_DB - 1);
+  } finally { await h.close(); }
+});
