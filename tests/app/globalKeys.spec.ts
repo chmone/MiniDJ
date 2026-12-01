@@ -181,3 +181,18 @@ test('through the hook, Enter held gives the Enter layer: an effect held past En
     const e = await engine(); expect(e.music.filterOn).toBe(filterOn); expect(e.tape?.mode).toBe('loop');
   } finally { await h.close(); }
 });
+test('a stopped brake comes back to live with Reset all, and when Num Lock comes on, the keypad is switched off or the helper dies', async () => { // m-1
+  const f = fakeHelper(); const h = await launchOnHook(f);
+  try {
+    const mode = async () => (await h.engineState())?.tape?.mode;
+    const armed = async () => (await keypad(h)).armed;
+    // No tempo in the fake device's sound: the brake stops in half a second, and comes back at once.
+    const brake = async () => { await h.dispatch({ id: 'brake', phase: 'down' }); await h.dispatch({ id: 'brake', phase: 'up' }); await expect.poll(mode, LONG).toBe('stopped'); };
+    await brake(); f.send('{"k":"kp:/","m":0,"d":true}', '{"k":"kp:/","m":0,"d":false}'); await expect.poll(mode, LONG).toBe('live'); // Reset all, from the keypad
+    await brake(); f.send('{"numLockOff":false}'); await expect.poll(mode, LONG).toBe('live');
+    f.send('{"numLockOff":true}'); await expect.poll(armed, LONG).toBe(true);
+    await brake(); await h.main('__minidj.bus.command({ cmd: "setKeypadSwitch", on: false })'); await expect.poll(mode, LONG).toBe('live');
+    await h.main('__minidj.bus.command({ cmd: "setKeypadSwitch", on: true })'); await expect.poll(armed, LONG).toBe(true);
+    await brake(); process.kill(f.read().keyPids![0]!, 'SIGKILL'); await expect.poll(mode, LONG).toBe('live');
+  } finally { await h.close(); }
+});

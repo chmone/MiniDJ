@@ -101,7 +101,7 @@ export class EngineCore {
       case 'action': if (msg.ev) this.action(msg.ev); return;
       case 'feel': if (msg.feel) this.channel.setFeel(msg.feel); return;
       case 'releaseAll':
-        // The keypad stopped being armed: whatever a key holds is let go, latched effects too.
+        // The keypad stopped being armed: whatever a key holds is let go, latched effects too, and a brake comes back.
         this.channel.releaseAll();
         this.deck.releaseAll();
         this.fx.releaseAll();
@@ -138,7 +138,7 @@ export class EngineCore {
       case 'roll_1_4': return this.roll(0.25, down);
       case 'reset_all':
         this.channel.handle(ev);
-        if (down) this.fx.unlatch();
+        if (down) { this.fx.unlatch(); this.deck.releaseBrake(); }
         return;
     }
     if (isFxAction(ev.id)) {

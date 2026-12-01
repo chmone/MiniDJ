@@ -213,10 +213,24 @@ export class LoopDeck {
     if (this.mode === 'roll' && this.rollBeats === beats) this.exiting = true;
   }
 
-  /** Lets go of a held roll as its key's release would. */
+  /**
+   * For when the keypad stops being armed: lets go of a held roll as its key's release would, and brings a
+   * braked or stopped deck back as `releaseBrake` does, since nothing could bring it back from the keys.
+   * A loop plays on.
+   */
   releaseAll(): void {
     if (this.pending === ROLL_ACTION) this.pending = NO_ACTION;
     if (this.mode === 'roll' && this.rollBeats !== null) this.rollUp(this.rollBeats);
+    this.releaseBrake();
+  }
+
+  /**
+   * Brings a braked or stopped deck back to live as a second press of the brake does (Reset all, and the
+   * keypad going unarmed); a brake still waiting to start does not start. Anything else is left alone.
+   */
+  releaseBrake(): void {
+    if (this.pending === BRAKE_ACTION) this.pending = NO_ACTION;
+    if (this.mode === 'brake' || this.mode === 'stopped') this.comeBack();
   }
 
   catchUp(): void {
@@ -226,13 +240,17 @@ export class LoopDeck {
   /** Slows the tape to a stop over a beat; pressed again, live comes back on the next beat. */
   brakeToggle(): void {
     if (this.mode === 'brake' || this.mode === 'stopped') {
-      if (this.returnAt < 0) {
-        const confident = this.grid !== null && this.grid.confident;
-        this.returnAt = confident ? nextPoint(this.grid!, this.now, beatFrames(this.grid, 1, this.sampleRate)) : this.now;
-      }
+      this.comeBack();
       return;
     }
     this.request(BRAKE_ACTION, 0);
+  }
+
+  /** Live fades back in on the next beat with a confident tempo, else at once (once asked, the time stands). */
+  private comeBack(): void {
+    if (this.returnAt >= 0) return;
+    const confident = this.grid !== null && this.grid.confident;
+    this.returnAt = confident ? nextPoint(this.grid!, this.now, beatFrames(this.grid, 1, this.sampleRate)) : this.now;
   }
 
   state(): LoopDeckState {

@@ -240,6 +240,40 @@ test("a brake from a loop that has left the tape slows the loop's own copy", () 
   for (let k = 1; k < 9; k++) expect(zc[k]).toBeLessThan(zc[k - 1]!);
   expect(maxDelta(out.l)).toBeLessThan(maxDelta(l) * 1.05); expect(d.state().mode).toBe('stopped');
 });
+for (const how of ['releaseAll', 'releaseBrake'] as const) {
+  test(`${how} brings a stopped brake back on the next beat, faded in, as a second press would`, () => { // m-1
+    const d = deck(); const l = sine(1000, 0.5, at(26)), r = l.slice();
+    feed(d, l, r, 0, at(20)); d.brakeToggle(); feed(d, l, r, at(20), at(22.6)); expect(d.state().mode).toBe('stopped');
+    d[how](); const out = feed(d, l, r, at(22.6), at(25));
+    expect(rmsDb(out.l.subarray(0, at(23) - at(22.6)))).toBeLessThan(-90);
+    expect(out.l.subarray(at(23) - at(22.6) + 480)).toEqual(l.subarray(at(23) + 480, at(25)));
+    expect(maxDelta(out.l)).toBeLessThan(maxDelta(l) * 1.05);
+    expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+  });
+  test(`${how} cuts a brake short on the next beat, brings it back at once without a tempo, and leaves a loop or a live deck alone`, () => { // m-1
+    const d = deck(); const l = sine(1000, 0.5, at(26)), r = l.slice();
+    feed(d, l, r, 0, at(20.4)); d.brakeToggle(); feed(d, l, r, at(20.4), at(20.6)); expect(d.state().mode).toBe('brake');
+    d[how](); const out = feed(d, l, r, at(20.6), at(23));
+    expect(out.l.subarray(at(21) - at(20.6) + 480)).toEqual(l.subarray(at(21) + 480, at(23))); // back at beat 21, before the brake would have stopped (21.4)
+    expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+    const e = new LoopDeck({ sampleRate: 48000 }); e.setGrid({ ...grid, confident: false });
+    feed(e, l, r, 0, at(10)); e.brakeToggle(); feed(e, l, r, at(10), at(12)); expect(e.state().mode).toBe('stopped');
+    e[how](); const back = feed(e, l, r, at(12), at(13));
+    expect(back.l.subarray(480)).toEqual(l.subarray(at(12) + 480, at(13)));
+    const f = deck(); const c = clickTrack({ frames: at(27), periodFrames: B });
+    feed(f, c.l, c.r, 0, at(20.1)); f.loopToggle(); feed(f, c.l, c.r, at(20.1), at(21)); f[how]();
+    expect(beatsOf(clicksIn(feed(f, c.l, c.r, at(21), at(26)), at(21)))).toEqual([[21, 17], [22, 18], [23, 19], [24, 16], [25, 17]]);
+    expect(f.state()).toMatchObject({ mode: 'loop', exiting: false });
+    const g = deck(); g[how](); expect(feed(g, l, r, 0, at(1)).l).toEqual(l.subarray(0, at(1)));
+  });
+  test(`${how} keeps a brake still waiting for a crossfade from starting`, () => { // m-1
+    const d = deck(); const l = sine(1000, 0.5, at(26)), r = l.slice();
+    feed(d, l, r, 0, at(20.1)); d.loopToggle(); d.loopToggle(); // a loop on its way in, and marked to end with its cycle
+    d.brakeToggle(); d[how](); // the brake would have waited for the loop's 10 ms crossfade
+    feed(d, l, r, at(20.1), at(22)); expect(d.state()).toMatchObject({ mode: 'loop', exiting: true });
+    feed(d, l, r, at(22), at(24.5)); expect(d.state().mode).toBe('live');
+  });
+}
 /** [position, quarter beat] of each click of a quarter-beat click track in `out`. */
 const quartersIn = (out: { l: Float32Array }, from: number) => clicksIn(out, from).map(([pos, h]) => [pos, Math.round((h - 0.2) * 1000)]);
 test('a roll pressed during a loop that has left the tape repeats the part of the loop it was pressed in, from the loop\'s own copy', () => { // I-1
@@ -303,7 +337,7 @@ test('while braking or stopped, the loop, roll and catch-up keys do nothing, and
   const d = deck('continue'); const l = sine(1000, 0.5, at(26)), r = l.slice();
   feed(d, l, r, 0, at(20)); d.brakeToggle(); feed(d, l, r, at(20), at(20.5));
   d.loopToggle(); d.rollDown(1); d.catchUp(); expect(d.state()).toMatchObject({ mode: 'brake', rollBeats: null, exiting: false, behindMs: 0 });
-  feed(d, l, r, at(20.5), at(22)); d.rollUp(1); d.releaseAll(); d.loopToggle(); d.halve();
+  feed(d, l, r, at(20.5), at(22)); d.rollUp(1); d.loopToggle(); d.halve();
   expect(d.state()).toMatchObject({ mode: 'stopped', loopBeats: 2 });
   d.brakeToggle(); const out = feed(d, l, r, at(22), at(25));
   expect(out.l.subarray(480)).toEqual(l.subarray(at(22) + 480, at(25))); // 22 is a beat: back at once, after the fade-in

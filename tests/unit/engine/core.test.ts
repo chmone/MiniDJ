@@ -119,6 +119,22 @@ test('Reset all lets go of latched effects and leaves the loop and a held effect
   tap('reset_all'); s = states(run(core, 0.5, f.feed).msgs).at(-1)!;
   expect(s.fx).toMatchObject({ echo: false, reverb: true }); expect(s.tape).toMatchObject({ mode: 'loop', loopBeats: 4 });
 });
+test('Reset all, and the keypad going unarmed, bring a braked or stopped deck back to live on the beat, and leave a loop', () => { // m-1
+  for (const trigger of ['reset_all', 'releaseAll'] as const) {
+    const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const f = feeder(1000); const tap = tapIn(core);
+    core.handle({ t: 'input', ring: f.ring, inputRate: SR }); core.handle({ t: 'grid', grid: g120 });
+    const release = () => (trigger === 'reset_all' ? tap('reset_all') : core.handle({ t: 'releaseAll' }));
+    run(core, 2, f.feed); tap('brake');
+    const stopped = run(core, 1.5, f.feed); expect(states(stopped.msgs).at(-1)!.tape.mode, trigger).toBe('stopped');
+    expect(toneDb(stopped.out.subarray(SR), 1000, SR), trigger).toBeLessThan(-90);
+    release(); const back = run(core, 1, f.feed); // back on the next beat, at most half a second away
+    expect(states(back.msgs).at(-1)!.tape, trigger).toMatchObject({ mode: 'live', behindMs: 0 });
+    expect(toneDb(back.out.subarray(SR / 2), 1000, SR), trigger).toBeCloseTo(-12.04, 0);
+    tap('brake'); run(core, 0.2, f.feed); release(); run(core, 1, f.feed); // a brake still slowing comes back too
+    expect(states(run(core, 0.1, f.feed).msgs).at(-1)!.tape.mode, trigger).toBe('live');
+    tap('loop_toggle'); run(core, 0.5, f.feed); release(); expect(states(run(core, 0.5, f.feed).msgs).at(-1)!.tape.mode, trigger).toBe('loop');
+  }
+});
 test("the extra effect is chosen and held through the core, on the beat of the core's frames", () => {
   const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const f = feeder(1000); const tap = tapIn(core); // 0.25
   core.handle({ t: 'input', ring: f.ring, inputRate: SR }); core.handle({ t: 'grid', grid: g120 });
