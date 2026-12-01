@@ -1,0 +1,418 @@
+import { beatFrames, nearestPoint, type BeatGrid } from './beatGrid';
+import { raisedCosine } from './crossfade';
+import { Tape } from './tape';
+
+export type LoopEnd = 'rejoin' | 'continue';
+export const LOOP_BEATS = [0.125, 0.25, 0.5, 1, 2, 4, 8] as const;
+const SHORTEST_LOOP = LOOP_BEATS[0];
+const LONGEST_LOOP = LOOP_BEATS[LOOP_BEATS.length - 1]!;
+export const SEAM_SECONDS = 0.005;      // the crossfade at every loop seam
+export const SWITCH_SECONDS = 0.01;     // into a loop that started a little in the past; into live at a rejoin
+export const CATCH_UP_SECONDS = 0.08;   // the catch-up key
+export const GAP_CATCH_UP_SECONDS = 0.3; // catching up in a gap
+export const GAP_DB = -50; export const GAP_SECONDS = 0.4; // a gap: live input under -50 dBFS RMS for 0.4 s
+export const MAX_BEHIND_SECONDS = 60;
+export const MAX_LOOP_SECONDS = (8 * 60) / 70; // the longest loop the deck's own copy holds: 8 beats at 70 BPM
+
+export interface LoopDeckState { loopBeats: number; mode: 'live' | 'loop' | 'roll' | 'delayed' | 'brake' | 'stopped'; rollBeats: number | null; exiting: boolean; behindMs: number }
+
+const TAPE_SECONDS = 90;
+/** Frames copied from the tape into a loop's own copy at a time. */
+const COPY_CHUNK = 4096;
+
+/** Non-negative remainder. */
+function mod(a: number, n: number): number {
+  const m = a % n;
+  return m < 0 ? m + n : m;
+}
+
+/**
+ * A loop's own copy of its stretch of the tape, `[start - seam, end)`, kept by absolute position modulo its
+ * capacity, so that a loop plays on after its stretch has left the tape. Filled from the tape as the
+ * stretch is recorded.
+ */
+class LoopCopy {
+  readonly l: Float32Array;
+  readonly r: Float32Array;
+  start = 0;
+  end = 0;
+  len = 0;
+  /** Positions before this one are in the copy. */
+  copied = 0;
+  /** Whether the last `seam` frames of a cycle blend into the material before the start; off for the last cycle of a loop that carries on. */
+  seamOn = true;
+
+  constructor(readonly capacity: number) {
+    this.l = new Float32Array(capacity);
+    this.r = new Float32Array(capacity);
+  }
+
+  index(position: number): number {
+    return mod(position, this.capacity);
+  }
+}
+
+const TAPE_HEAD = 0;
+const LOOP_HEAD = 1;
+
+/** A read head: the tape at a fixed delay behind now, or a loop's copy at a position. */
+class Head {
+  kind = TAPE_HEAD;
+  delay = 0;
+  copy: LoopCopy | null = null;
+  position = 0;
+
+  set(from: Head): void {
+    this.kind = from.kind;
+    this.delay = from.delay;
+    this.copy = from.copy;
+    this.position = from.position;
+  }
+}
+
+/** An action that waits for the crossfade in progress to end. */
+const NO_ACTION = 0, LOOP_ACTION = 1, ROLL_ACTION = 2, CATCH_UP_ACTION = 3;
+
+/**
+ * The tape and what plays from it: the live input is written to a 90 s tape, and the output is live, a
+ * loop or roll cut from the tape, or the tape some way behind live. Every change crossfades; nothing is
+ * allocated after construction. Frame positions are counted from the first frame processed.
+ */
+export class LoopDeck {
+  private readonly sampleRate: number;
+  private readonly tape: Tape;
+  private readonly seam: number;
+  private readonly switchFrames: number;
+  private readonly maxLoopFrames: number;
+  private readonly copies: [LoopCopy, LoopCopy];
+  private readonly scratchL = new Float32Array(COPY_CHUNK);
+  private readonly scratchR = new Float32Array(COPY_CHUNK);
+  private readonly oneL = new Float32Array(1);
+  private readonly oneR = new Float32Array(1);
+
+  private grid: BeatGrid | null = null;
+  private loopEnd: LoopEnd = 'rejoin';
+  private loopBeats = 4;
+  private now = 0;
+
+  private readonly cur = new Head();
+  private readonly old = new Head();
+  private fading = false;
+  private fadePos = 0;
+  private fadeLen = 0;
+
+  private mode: LoopDeckState['mode'] = 'live';
+  private rollBeats: number | null = null;
+  private exiting = false;
+  /** The loop's last cycle is under way and it will carry on from its end (no seam, no crossfade). */
+  private carryOn = false;
+  /** How far behind live the deck was when the loop began. */
+  private loopDelay = 0;
+  private quietFrames = 0;
+  private pending = NO_ACTION;
+  private pendingBeats = 0;
+  /** A halve (-1) or double (+1) that waits until the play position is clear of the loop's end. */
+  private pendingResize = 0;
+  /** The sample the last call to `read` produced. */
+  private readL = 0;
+  private readR = 0;
+
+  constructor(o: { sampleRate: number; tapeSeconds?: number }) {
+    this.sampleRate = o.sampleRate;
+    this.tape = new Tape({ seconds: o.tapeSeconds ?? TAPE_SECONDS, sampleRate: o.sampleRate });
+    this.seam = Math.max(1, Math.round(SEAM_SECONDS * o.sampleRate));
+    this.switchFrames = Math.max(1, Math.round(SWITCH_SECONDS * o.sampleRate));
+    this.maxLoopFrames = Math.ceil(MAX_LOOP_SECONDS * o.sampleRate);
+    const capacity = this.maxLoopFrames + this.seam;
+    this.copies = [new LoopCopy(capacity), new LoopCopy(capacity)];
+  }
+
+  setGrid(grid: BeatGrid | null): void {
+    this.grid = grid;
+  }
+
+  setLoopEnd(end: LoopEnd): void {
+    this.loopEnd = end;
+  }
+
+  loopToggle(): void {
+    if (this.mode === 'loop') {
+      if (!this.exiting) {
+        this.exiting = true;
+      } else if (!this.carryOn || this.cur.position < this.cur.copy!.end - this.seam) {
+        // A second press before the loop's end is under way keeps the loop.
+        this.exiting = false;
+        if (this.carryOn) { this.carryOn = false; this.cur.copy!.seamOn = true; }
+      }
+      return;
+    }
+    if (this.mode === 'brake' || this.mode === 'stopped') return;
+    this.request(LOOP_ACTION, this.loopBeats);
+  }
+
+  halve(): void {
+    if (this.mode !== 'loop') {
+      this.loopBeats = Math.max(SHORTEST_LOOP, this.loopBeats / 2);
+      return;
+    }
+    if (this.loopBeats > SHORTEST_LOOP) this.pendingResize = -1;
+  }
+
+  double(): void {
+    if (this.mode !== 'loop') {
+      this.loopBeats = Math.min(LONGEST_LOOP, this.loopBeats * 2);
+      return;
+    }
+    if (this.loopBeats < LONGEST_LOOP) this.pendingResize = 1;
+  }
+
+  rollDown(beats: number): void {
+    if (this.mode === 'brake' || this.mode === 'stopped') return;
+    this.request(ROLL_ACTION, beats);
+  }
+
+  rollUp(beats: number): void {
+    if (this.pending === ROLL_ACTION && this.pendingBeats === beats) {
+      this.pending = NO_ACTION;
+      return;
+    }
+    if (this.mode === 'roll' && this.rollBeats === beats) this.exiting = true;
+  }
+
+  /** Lets go of a held roll as its key's release would. */
+  releaseAll(): void {
+    if (this.pending === ROLL_ACTION) this.pending = NO_ACTION;
+    if (this.mode === 'roll' && this.rollBeats !== null) this.rollUp(this.rollBeats);
+  }
+
+  catchUp(): void {
+    if (this.mode === 'delayed') this.request(CATCH_UP_ACTION, 0);
+  }
+
+  brakeToggle(): void {
+    // The brake comes with its own task.
+  }
+
+  state(): LoopDeckState {
+    const delay = this.mode === 'delayed' ? this.cur.delay : this.mode === 'loop' || this.mode === 'roll' ? this.loopDelay : 0;
+    return { loopBeats: this.loopBeats, mode: this.mode, rollBeats: this.rollBeats, exiting: this.exiting, behindMs: (delay / this.sampleRate) * 1000 };
+  }
+
+  process(l: Float32Array, r: Float32Array, frames: number): void {
+    let squares = 0;
+    for (let i = 0; i < frames; i++) squares += l[i]! * l[i]! + r[i]! * r[i]!;
+    this.tape.write(l, r, frames);
+    if (!this.fading && this.pending !== NO_ACTION) this.runPending();
+    this.fill(this.cur.copy);
+    if (this.fading) this.fill(this.old.copy);
+    if (this.pendingResize !== 0) this.tryResize();
+
+    const cur = this.cur, old = this.old;
+    for (let i = 0; i < frames; i++) {
+      const t = this.now + i;
+      if (cur.kind === LOOP_HEAD) this.atLoopEdges(t);
+      if (this.fading && old.kind === LOOP_HEAD && old.position >= old.copy!.end) old.position = old.copy!.start;
+      this.read(cur, t);
+      let yl = this.readL, yr = this.readR;
+      if (this.fading) {
+        const w = raisedCosine(this.fadePos + 1, this.fadeLen);
+        this.read(old, t);
+        yl = this.readL + w * (yl - this.readL);
+        yr = this.readR + w * (yr - this.readR);
+        if (old.kind === LOOP_HEAD) old.position++;
+        if (++this.fadePos >= this.fadeLen) { this.fading = false; old.copy = null; }
+      }
+      if (cur.kind === LOOP_HEAD) cur.position++;
+      l[i] = yl;
+      r[i] = yr;
+    }
+    this.now += frames;
+
+    // A quiet stretch of the live input catches a delayed deck up, landing in the quiet.
+    if (this.mode === 'delayed' && !this.fading) {
+      const quiet = squares / (2 * frames) < 10 ** (GAP_DB / 10);
+      this.quietFrames = quiet ? this.quietFrames + frames : 0;
+      if (this.quietFrames >= GAP_SECONDS * this.sampleRate) this.toLive(Math.round(GAP_CATCH_UP_SECONDS * this.sampleRate));
+    } else {
+      this.quietFrames = 0;
+    }
+  }
+
+  /** Runs an action now, or once the crossfade in progress has ended. */
+  private request(action: number, beats: number): void {
+    this.pending = action;
+    this.pendingBeats = beats;
+    if (!this.fading) this.runPending();
+  }
+
+  private runPending(): void {
+    const action = this.pending;
+    this.pending = NO_ACTION;
+    if (action === LOOP_ACTION) this.startLoop(this.pendingBeats, false);
+    else if (action === ROLL_ACTION) this.startLoop(this.pendingBeats, true);
+    else if (action === CATCH_UP_ACTION && this.mode === 'delayed') this.toLive(Math.round(CATCH_UP_SECONDS * this.sampleRate));
+  }
+
+  /** Where the playing head is on the tape now. */
+  private position(): number {
+    return this.cur.kind === LOOP_HEAD ? this.cur.position : this.now - this.cur.delay;
+  }
+
+  /**
+   * A loop (or roll) of `beats` from where the head is: it ends at the nearest grid point (or where the
+   * key was pressed, without a confident tempo), and the head moves to the place in it that matches
+   * where it was, crossfading from what played.
+   */
+  private startLoop(beats: number, roll: boolean): void {
+    const p = this.position();
+    const length = Math.min(this.maxLoopFrames, Math.round(beatFrames(this.grid, beats, this.sampleRate)));
+    const spacing = Math.min(beatFrames(this.grid, 1, this.sampleRate), length);
+    const end = this.grid !== null && this.grid.confident ? nearestPoint(this.grid, p, spacing) : p;
+    const copy = this.cur.copy === this.copies[0] ? this.copies[1] : this.copies[0];
+    copy.start = end - length;
+    copy.end = end;
+    copy.len = length;
+    copy.copied = copy.start - this.seam;
+    copy.seamOn = true;
+    if (this.cur.kind === TAPE_HEAD) this.loopDelay = this.cur.delay;
+    this.fadeTo(LOOP_HEAD, 0, copy, copy.start + mod(p - end, length), this.switchFrames);
+    this.fill(copy);
+    this.mode = roll ? 'roll' : 'loop';
+    this.rollBeats = roll ? beats : null;
+    this.exiting = false;
+    this.carryOn = false;
+    this.pendingResize = 0;
+  }
+
+  /** Crossfades to live over `frames`. */
+  private toLive(frames: number): void {
+    this.fadeTo(TAPE_HEAD, 0, null, 0, frames);
+    this.mode = 'live';
+    this.rollBeats = null;
+    this.exiting = false;
+    this.carryOn = false;
+    this.loopDelay = 0;
+    this.quietFrames = 0;
+  }
+
+  private fadeTo(kind: number, delay: number, copy: LoopCopy | null, position: number, frames: number): void {
+    this.old.set(this.cur);
+    this.cur.kind = kind;
+    this.cur.delay = delay;
+    this.cur.copy = copy;
+    this.cur.position = position;
+    this.fading = true;
+    this.fadePos = 0;
+    this.fadeLen = frames;
+  }
+
+  /** What happens as the loop head comes to its exit point and its end. */
+  private atLoopEdges(t: number): void {
+    const cur = this.cur;
+    const copy = cur.copy!;
+    if (this.exiting && !this.carryOn && !this.fading && cur.position === copy.end - this.switchFrames) {
+      const delay = t + this.switchFrames - copy.end;
+      const tapeFrom = this.tape.written - this.tape.capacity;
+      const canCarryOn = this.mode === 'loop' && this.loopEnd === 'continue' && delay <= MAX_BEHIND_SECONDS * this.sampleRate && copy.end - tapeFrom > 2 * this.switchFrames + 256;
+      if (canCarryOn) {
+        this.carryOn = true;
+        copy.seamOn = false;
+      } else {
+        this.toLive(this.switchFrames);
+        return;
+      }
+    }
+    if (cur.position >= copy.end) {
+      if (this.carryOn) {
+        // Carry on from the loop's end: the tape, as far behind as the loop has made it.
+        cur.kind = TAPE_HEAD;
+        cur.delay = t - copy.end;
+        cur.copy = null;
+        this.mode = 'delayed';
+        this.exiting = false;
+        this.carryOn = false;
+        this.rollBeats = null;
+      } else {
+        cur.position = copy.start + (cur.position - copy.end);
+      }
+    }
+  }
+
+  /** The sample of `head` at output frame `t`, into readL and readR. */
+  private read(head: Head, t: number): void {
+    if (head.kind === TAPE_HEAD) {
+      this.tape.read(t - head.delay, this.oneL, this.oneR, 1);
+      this.readL = this.oneL[0]!;
+      this.readR = this.oneR[0]!;
+      return;
+    }
+    const copy = head.copy!;
+    const q = head.position;
+    const i = copy.index(q);
+    let yl = copy.l[i]!, yr = copy.r[i]!;
+    const fromSeam = q - (copy.end - this.seam);
+    if (copy.seamOn && fromSeam >= 0) {
+      // The cycle's last frames blend into what came just before the loop's start, so its first frame follows on.
+      const j = copy.index(q - copy.len);
+      const w = raisedCosine(fromSeam, this.seam);
+      yl += w * (copy.l[j]! - yl);
+      yr += w * (copy.r[j]! - yr);
+    }
+    this.readL = yl;
+    this.readR = yr;
+  }
+
+  /** Copies what the tape now holds of the loop's stretch into its own copy. */
+  private fill(copy: LoopCopy | null): void {
+    if (!copy) return;
+    const upTo = Math.min(copy.end, this.tape.written);
+    this.copyFromTape(copy, copy.copied, upTo);
+    if (upTo > copy.copied) copy.copied = upTo;
+  }
+
+  private copyFromTape(copy: LoopCopy, from: number, to: number): void {
+    for (let f = from; f < to; f += COPY_CHUNK) {
+      const n = Math.min(COPY_CHUNK, to - f);
+      this.tape.read(f, this.scratchL, this.scratchR, n);
+      for (let i = 0; i < n; i++) {
+        const k = copy.index(f + i);
+        copy.l[k] = this.scratchL[i]!;
+        copy.r[k] = this.scratchR[i]!;
+      }
+    }
+  }
+
+  /** Halves or doubles the running loop once the head is clear of the loop's last frames, so it never jumps. */
+  private tryResize(): void {
+    const copy = this.cur.copy;
+    if (this.mode !== 'loop' || this.cur.kind !== LOOP_HEAD || !copy) {
+      this.pendingResize = 0;
+      return;
+    }
+    const q = this.cur.position;
+    const clear = (end: number) => q < end - this.switchFrames - 128;
+    if (this.pendingResize < 0) {
+      const half = Math.round(copy.len / 2);
+      const firstHalf = q < copy.start + half;
+      const end = firstHalf ? copy.start + half : copy.end;
+      if (!clear(end) || !clear(copy.end)) return;
+      if (firstHalf) copy.end = copy.start + half;
+      else copy.start = copy.end - half;
+      copy.len = half;
+      this.loopBeats /= 2;
+    } else {
+      const longer = 2 * copy.len;
+      const start = copy.end - longer;
+      if (longer > this.maxLoopFrames || !this.tape.has(Math.max(0, start - this.seam), copy.start - this.seam - Math.max(0, start - this.seam))) {
+        this.pendingResize = 0;
+        return;
+      }
+      if (!clear(copy.end)) return;
+      this.copyFromTape(copy, start - this.seam, copy.start - this.seam);
+      copy.start = start;
+      copy.len = longer;
+      this.loopBeats *= 2;
+    }
+    this.pendingResize = 0;
+  }
+}

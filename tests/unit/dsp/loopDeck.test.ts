@@ -1,0 +1,174 @@
+import { expect, test } from 'vitest';
+import { LoopDeck, type LoopEnd } from '../../../src/dsp/loopDeck';
+import { maxDelta, rmsDb, sine } from '../../support/measure';
+import { clickTrack } from '../../support/rhythm';
+
+const B = 24000; // a beat at 120 BPM
+const grid = { periodFrames: B, anchorFrame: 0, confident: true };
+/** Runs `process` in 128-frame blocks over input [from, to) and returns the output, indexed from `from`. */
+function feed(d: LoopDeck, l: Float32Array, r: Float32Array, from: number, to: number) {
+  const ol = l.slice(from, to), or = r.slice(from, to);
+  for (let i = 0; i < ol.length; i += 128) { const n = Math.min(128, ol.length - i); d.process(ol.subarray(i, i + n), or.subarray(i, i + n), n); }
+  return { l: ol, r: or };
+}
+/** [absolute position, height] of every output sample above 0.1. */
+function clicksIn(out: { l: Float32Array }, from: number): [number, number][] {
+  const c: [number, number][] = []; out.l.forEach((v, i) => { if (v > 0.1) c.push([from + i, v]); }); return c;
+}
+/** [output beat, input beat] of each click: a click's height says which input beat it was. */
+const beatsOf = (clicks: [number, number][]) => clicks.map(([pos, h]) => [Math.round(pos / B), Math.round((h - 0.2) * 1000)]);
+/** A click track plus a 220 Hz tone at 0.05 on both channels: a click track alone is quieter than a gap. */
+function music(frames: number) {
+  const c = clickTrack({ frames, periodFrames: B }); const t = sine(220, 0.05, frames);
+  for (let i = 0; i < frames; i++) { c.l[i]! += t[i]!; c.r[i]! += t[i]!; }
+  return c;
+}
+
+const deck = (end: LoopEnd = 'rejoin') => { const d = new LoopDeck({ sampleRate: 48000 }); d.setGrid(grid); d.setLoopEnd(end); return d; };
+const at = (beats: number) => Math.round(beats * B);
+test('a loop repeats the four beats that ended at the nearest beat, beat for beat', () => {
+  const d = deck(); const c = clickTrack({ frames: at(31), periodFrames: B });
+  feed(d, c.l, c.r, 0, at(20.1)); d.loopToggle();
+  const out = feed(d, c.l, c.r, at(20.1), at(30));
+  expect(beatsOf(clicksIn(out, at(20.1)))).toEqual([[21, 17], [22, 18], [23, 19], [24, 16], [25, 17], [26, 18], [27, 19], [28, 16], [29, 17]]);
+  for (const [pos] of clicksIn(out, at(20.1))) expect(pos % B).toBe(0);
+  expect(d.state()).toMatchObject({ mode: 'loop', loopBeats: 4, exiting: false, behindMs: 0 });
+});
+test('a loop pressed just before a beat waits for it', () => {
+  const d = deck(); const c = clickTrack({ frames: at(27), periodFrames: B });
+  feed(d, c.l, c.r, 0, at(19.9)); d.loopToggle();
+  expect(beatsOf(clicksIn(feed(d, c.l, c.r, at(19.9), at(26)), at(19.9)))).toEqual([[20, 16], [21, 17], [22, 18], [23, 19], [24, 16], [25, 17]]);
+});
+test('every seam is click-free, even when the loop is not a whole number of cycles of a tone', () => {
+  const d = deck(); const l = sine(437.3, 0.5, at(24)), r = l.slice();
+  feed(d, l, r, 0, at(8.1)); d.loopToggle(); const out = feed(d, l, r, at(8.1), at(24));
+  expect(maxDelta(out.l)).toBeLessThan(maxDelta(l) * 1.3);
+});
+test('loop off rejoins live at the end of the cycle, on the beat', () => {
+  const d = deck(); const c = clickTrack({ frames: at(27), periodFrames: B });
+  feed(d, c.l, c.r, 0, at(20.1)); d.loopToggle(); feed(d, c.l, c.r, at(20.1), at(21.5)); d.loopToggle();
+  expect(d.state()).toMatchObject({ mode: 'loop', exiting: true });
+  const out = feed(d, c.l, c.r, at(21.5), at(26));
+  expect(beatsOf(clicksIn(out, at(21.5)))).toEqual([[22, 18], [23, 19], [24, 24], [25, 25]]);
+  expect(out.l.subarray(at(24) - at(21.5))).toEqual(c.l.subarray(at(24), at(26)));
+  expect(d.state()).toMatchObject({ mode: 'live', exiting: false, behindMs: 0 });
+});
+test('a second press before the cycle ends keeps the loop', () => {
+  const d = deck(); const c = clickTrack({ frames: at(31), periodFrames: B });
+  feed(d, c.l, c.r, 0, at(20.1)); d.loopToggle(); feed(d, c.l, c.r, at(20.1), at(21.5)); d.loopToggle(); d.loopToggle();
+  expect(beatsOf(clicksIn(feed(d, c.l, c.r, at(21.5), at(26)), at(21.5)))).toEqual([[22, 18], [23, 19], [24, 16], [25, 17]]);
+});
+test('continue plays on from the loop end and says how far behind it is', () => {
+  const d = deck('continue'); const m = music(at(40));
+  feed(d, m.l, m.r, 0, at(20.1)); d.loopToggle(); feed(d, m.l, m.r, at(20.1), at(25)); d.loopToggle();
+  const out = feed(d, m.l, m.r, at(25), at(32));
+  // The cycle that held beat 25 ends at beat 28; from there it plays the input from beat 20 on, 8 beats late.
+  expect(out.l.subarray(at(28) - at(25))).toEqual(m.l.subarray(at(20), at(24)));
+  expect(d.state()).toMatchObject({ mode: 'delayed', behindMs: 4000, exiting: false });
+});
+test('catch-up jumps to live at once', () => {
+  const d = deck('continue'); const m = music(at(40));
+  feed(d, m.l, m.r, 0, at(20.1)); d.loopToggle(); feed(d, m.l, m.r, at(20.1), at(25)); d.loopToggle(); feed(d, m.l, m.r, at(25), at(30));
+  d.catchUp(); const out = feed(d, m.l, m.r, at(30), at(34));
+  expect(out.l.subarray(3840)).toEqual(m.l.subarray(at(30) + 3840, at(34)));
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+});
+test('a gap in the live input catches up by itself, landing in silence', () => {
+  const d = deck('continue'); const m = music(at(48)); m.l.fill(0, at(32), at(34)); m.r.fill(0, at(32), at(34)); // one second of silence from beat 32
+  feed(d, m.l, m.r, 0, at(20.1)); d.loopToggle(); feed(d, m.l, m.r, at(20.1), at(25)); d.loopToggle();
+  const out = feed(d, m.l, m.r, at(25), at(40));
+  expect(rmsDb(out.l.subarray(at(33.8) - at(25), at(34) - at(25)))).toBeLessThan(-90);
+  expect(out.l.subarray(at(34) - at(25))).toEqual(m.l.subarray(at(34), at(40)));
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+});
+test('continue never falls more than a minute behind: past it, the loop end rejoins', () => {
+  const d = deck('continue'); d.double(); const m = music(at(170)); // 8-beat loops
+  feed(d, m.l, m.r, 0, at(20.1)); d.loopToggle();
+  feed(d, m.l, m.r, at(20.1), at(149)); d.loopToggle(); // the cycle ending at beat 156 would leave it 136 beats (68 s) behind
+  const out = feed(d, m.l, m.r, at(149), at(160));
+  expect(out.l.subarray(at(156) - at(149))).toEqual(m.l.subarray(at(156), at(160)));
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+});
+test('halve keeps the half that is playing, double reaches back, and lengths stay between 1/8 and 8 beats', () => {
+  const d = deck(); for (let i = 0; i < 6; i++) d.halve(); expect(d.state().loopBeats).toBe(0.125);
+  for (let i = 0; i < 7; i++) d.double(); expect(d.state().loopBeats).toBe(8); for (let i = 0; i < 2; i++) d.halve(); expect(d.state().loopBeats).toBe(2);
+  d.double(); const c = clickTrack({ frames: at(31), periodFrames: B });
+  feed(d, c.l, c.r, 0, at(20.1)); d.loopToggle(); feed(d, c.l, c.r, at(20.1), at(21.5)); d.halve(); // playing input beat 17.5: the first half [16, 18)
+  expect(beatsOf(clicksIn(feed(d, c.l, c.r, at(21.5), at(26)), at(21.5)))).toEqual([[22, 16], [23, 17], [24, 16], [25, 17]]);
+  expect(d.state().loopBeats).toBe(2);
+  const e = deck(); feed(e, c.l, c.r, 0, at(20.1)); e.loopToggle(); feed(e, c.l, c.r, at(20.1), at(21.5)); e.double(); // [12, 20), still at 17.5
+  expect(beatsOf(clicksIn(feed(e, c.l, c.r, at(21.5), at(27)), at(21.5)))).toEqual([[22, 18], [23, 19], [24, 12], [25, 13], [26, 14]]);
+  expect(e.state().loopBeats).toBe(8);
+});
+test('a roll held loops a quarter beat on the quarter-beat grid, and its release rejoins live at the end of the roll cycle, in continue mode too', () => {
+  const d = deck('continue'); const q = clickTrack({ frames: at(24), periodFrames: B / 4 }); // a click every quarter beat; height says which
+  feed(d, q.l, q.r, 0, 483400); d.rollDown(0.25);
+  expect(d.state()).toMatchObject({ mode: 'roll', rollBeats: 0.25 });
+  const held = feed(d, q.l, q.r, 483400, 500000); d.rollUp(0.25);
+  // The nearest quarter beat is 486000 (quarter 81): from there the quarter that ended at it, quarter 80, again and again.
+  expect(clicksIn(held, 483400).map(([pos, h]) => [pos, Math.round((h - 0.2) * 1000)])).toEqual([[486000, 80], [492000, 80], [498000, 80]]);
+  const after = feed(d, q.l, q.r, 500000, 516000);
+  expect(clicksIn(after, 500000).map(([pos, h]) => [pos, Math.round((h - 0.2) * 1000)])).toEqual([[504000, 84], [510000, 85]]);
+  expect(d.state()).toMatchObject({ mode: 'live', rollBeats: null, behindMs: 0 });
+});
+test('without a confident tempo a loop is two seconds long and ends where the key was pressed', () => {
+  const d = new LoopDeck({ sampleRate: 48000 }); d.setGrid({ ...grid, confident: false }); const c = clickTrack({ frames: at(30), periodFrames: B });
+  feed(d, c.l, c.r, 0, 482400); d.loopToggle(); // plays [386400, 482400) from its start
+  expect(clicksIn(feed(d, c.l, c.r, 482400, 620000), 482400).map(([pos, h]) => [pos, Math.round((h - 0.2) * 1000)])).toEqual([[504000, 17], [528000, 18], [552000, 19], [576000, 20], [600000, 17]]);
+});
+test('a tempo change while a loop runs leaves it as it was; the next loop uses the new grid', () => { // Review Focus 1
+  const d = deck(); const m = music(at(60));
+  feed(d, m.l, m.r, 0, at(20.1)); d.loopToggle(); feed(d, m.l, m.r, at(20.1), at(21)); d.setGrid({ periodFrames: 23000, anchorFrame: 0, confident: true });
+  const looping = feed(d, m.l, m.r, at(21), at(33));
+  expect(looping.l.subarray(at(24) - at(21), at(28) - at(21))).toEqual(looping.l.subarray(at(28) - at(21), at(32) - at(21))); // still 4 beats of 24000
+  d.loopToggle(); feed(d, m.l, m.r, at(33), at(37)); expect(d.state().mode).toBe('live'); // rejoined at beat 36, the old loop's cycle end
+  feed(d, m.l, m.r, at(37), 897000); d.loopToggle(); // the new grid: 897000 = 39 × 23000 is a grid point; 4 beats = 92000
+  const next = feed(d, m.l, m.r, 897000, 897000 + 3 * 92000);
+  expect(next.l.subarray(92000, 184000)).toEqual(next.l.subarray(184000, 276000));
+});
+test('a loop keeps its length and content when a new grid and then no grid arrive while it runs; only the next loop follows', () => { // Review Focus 1
+  const d = deck(); const m = music(at(60));
+  feed(d, m.l, m.r, 0, at(20.1)); d.loopToggle(); // the loop [at(16), at(20)): 4 beats of 24000 frames
+  feed(d, m.l, m.r, at(20.1), at(21)); d.setGrid({ periodFrames: 23000, anchorFrame: 0, confident: true });
+  feed(d, m.l, m.r, at(21), at(22)); d.setGrid(null);
+  const looping = feed(d, m.l, m.r, at(22), at(33));
+  const cycle = (k: number) => looping.l.subarray(at(24 + 4 * k) - at(22), at(28 + 4 * k) - at(22)); // the cycles that start at beats 24 and 28
+  expect(cycle(0)).toEqual(cycle(1));
+  expect(cycle(0).subarray(0, at(4) - 240)).toEqual(m.l.subarray(at(16), at(20) - 240)); // the same four beats; only the last 5 ms seam blends
+  expect(d.state()).toMatchObject({ mode: 'loop', loopBeats: 4, exiting: false });
+  d.loopToggle(); feed(d, m.l, m.r, at(33), at(37)); expect(d.state().mode).toBe('live'); // rejoined at beat 36, the cycle's end
+  feed(d, m.l, m.r, at(37), at(41.3)); d.loopToggle(); // no grid now: 4 x 0.5 s = 96000 frames, ending where the key was pressed (991200, not a beat)
+  const next = feed(d, m.l, m.r, at(41.3), at(53.3));
+  expect(next.l.subarray(96000, 192000)).toEqual(next.l.subarray(192000, 288000));
+  expect(next.l.subarray(96000, 192000 - 240)).toEqual(m.l.subarray(at(41.3) - 96000, at(41.3) - 240));
+});
+test('a loop held for two minutes keeps playing its own copy, and in continue mode its end rejoins', () => { // Review Focus 3
+  const d = deck('continue'); const c = clickTrack({ frames: at(270), periodFrames: B });
+  feed(d, c.l, c.r, 0, at(20.1)); d.loopToggle();
+  feed(d, c.l, c.r, at(20.1), at(260)); // 120 s on: beats 16 to 19 have left the 90 s tape
+  expect(beatsOf(clicksIn(feed(d, c.l, c.r, at(260), at(264)), at(260)))).toEqual([[260, 16], [261, 17], [262, 18], [263, 19]]);
+  d.loopToggle(); const out = feed(d, c.l, c.r, at(264), at(270));
+  expect(out.l.subarray(at(268) - at(264))).toEqual(c.l.subarray(at(268), at(270)));
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+});
+test('no transition puts a discontinuity in the sound', () => {
+  for (let phase = 0; phase < 16; phase++) {
+    const d = deck('continue'); const l = sine(437.3, 0.5, at(40)), r = l.slice(); const s = (beats: number) => at(beats + phase / 64);
+    const steps: [number, () => void][] = [[s(8.1), () => d.loopToggle()], [s(10.6), () => d.halve()], [s(12.2), () => d.double()], [s(14), () => d.loopToggle()],
+      [s(20.4), () => d.catchUp()], [s(22.14), () => d.rollDown(0.5)], [s(24.8), () => d.rollUp(0.5)], [s(26.3), () => d.rollDown(1)], [s(27.1), () => d.rollDown(0.25)], [s(29.9), () => d.rollUp(0.25)]];
+    let from = 0; const out = new Float32Array(at(40));
+    for (const [t, act] of steps) { out.set(feed(d, l, r, from, t).l, from); act(); from = t; }
+    out.set(feed(d, l, r, from, at(40)).l, from);
+    expect(maxDelta(out)).toBeLessThan(maxDelta(l) * 1.3);
+  }
+});
+test('releaseAll lets go of a held roll as its release would, and leaves a loop alone', () => {
+  const d = deck('continue'); const q = clickTrack({ frames: at(24), periodFrames: B / 4 });
+  feed(d, q.l, q.r, 0, 483400); d.rollDown(0.25); feed(d, q.l, q.r, 483400, 500000); d.releaseAll();
+  const after = feed(d, q.l, q.r, 500000, 516000); // as in the roll test: out at the end of the roll cycle, then live, in continue mode too
+  expect(clicksIn(after, 500000).map(([pos, h]) => [pos, Math.round((h - 0.2) * 1000)])).toEqual([[504000, 84], [510000, 85]]);
+  expect(d.state()).toMatchObject({ mode: 'live', rollBeats: null, behindMs: 0 });
+  const e = deck(); const c = clickTrack({ frames: at(27), periodFrames: B });
+  feed(e, c.l, c.r, 0, at(20.1)); e.loopToggle(); feed(e, c.l, c.r, at(20.1), at(21)); e.releaseAll();
+  feed(e, c.l, c.r, at(21), at(26)); expect(e.state()).toMatchObject({ mode: 'loop', exiting: false });
+});
