@@ -10,12 +10,14 @@ test('a release pairs with its press after settings change', () => { const t = m
 test('Enter acts on a quick release', () => { const t = make(); expect(t.handle(ev('kp:enter', true, 1000))).toEqual([]); expect(t.handle(ev('kp:enter', false, 1200))).toEqual([{ id: 'filter_toggle', phase: 'down' }, { id: 'filter_toggle', phase: 'up' }]); });
 test('Enter held too long does nothing', () => { const t = make(); t.handle(ev('kp:enter', true, 1000)); expect(t.handle(ev('kp:enter', false, 1600))).toEqual([]); });
 test('a key pressed under Enter cancels the tap; one with nothing on the layer does nothing itself', () => { const t = new PressTracker({ ...DEFAULT_SETTINGS, musicEnterKeys: { ...DEFAULT_SETTINGS.musicEnterKeys, '8': 'none' } }); t.handle(ev('kp:enter', true, 1000)); expect(t.handle(ev('kp:8', true, 1050))).toEqual([]); expect(t.handle(ev('kp:8', false, 1100))).toEqual([]); expect(t.handle(ev('kp:enter', false, 1150))).toEqual([]); });
-test('Ctrl is an alias only with macro keys on', () => { expect(make().handle(ev('kp:8', true, 0, MOD_CTRL))).toEqual([]); expect(make(true).handle(ev('kp:8', true, 0, MOD_CTRL))).toEqual([{ id: 'high_down', phase: 'down' }]); });
-test('Alt with a keypad key does nothing', () => { expect(make(true).handle(ev('kp:8', true, 0, MOD_ALT))).toEqual([]); });
+// K1 changed the next two: Ctrl counted only with macro keys on, and Alt not at all.
+test('Ctrl with a keypad key is the key alone, with or without macro keys', () => { expect(make().handle(ev('kp:8', true, 0, MOD_CTRL))).toEqual([{ id: 'high_down', phase: 'down' }]); expect(make(true).handle(ev('kp:8', true, 0, MOD_CTRL))).toEqual([{ id: 'high_down', phase: 'down' }]); });
+test('Alt with a keypad key is the key alone', () => { expect(make(true).handle(ev('kp:8', true, 0, MOD_ALT))).toEqual([{ id: 'high_down', phase: 'down' }]); });
 test('releaseAll lifts everything that is down', () => { const t = make(); t.handle(ev('kp:8', true)); t.handle(ev('kp:2', true)); expect(t.releaseAll()).toEqual([{ id: 'high_down', phase: 'up' }, { id: 'low_down', phase: 'up' }]); expect(t.releaseAll()).toEqual([]); expect(t.handle(ev('kp:8', false))).toEqual([]); });
 
-test('Shift, Win and Ctrl together with another modifier do nothing, and the release stays silent', () => {
-  for (const mods of [MOD_SHIFT, MOD_WIN, MOD_CTRL | MOD_ALT, MOD_CTRL | MOD_SHIFT]) {
+// K1 changed this one: it was "Shift, Win and Ctrl together with another modifier do nothing"; only Win is left.
+test('Win, alone or with other modifiers, does nothing, and the release stays silent', () => {
+  for (const mods of [MOD_WIN, MOD_WIN | MOD_SHIFT, MOD_WIN | MOD_CTRL | MOD_ALT]) {
     const t = make(true);
     expect(t.handle(ev('kp:8', true, 0, mods))).toEqual([]);
     expect(t.handle(ev('kp:8', true, 0, 0))).toEqual([]);
@@ -113,19 +115,27 @@ test('with the * layer emptied and no action of its own, * is an ordinary unassi
   const t = new PressTracker({ ...DEFAULT_SETTINGS, musicStarKeys: empty });
   expect(t.handle(ev('kp:*', true, 0))).toEqual([]); expect(t.handle(ev('kp:9', true, 10))).toEqual([{ id: 'high_up', phase: 'down' }]);
 });
-test('with macro keys, Ctrl with * and then Ctrl with a key use the layer; Alt with the key does nothing', () => {
-  const t = make(true); t.handle(ev('kp:*', true, 0, MOD_CTRL)); expect(t.handle(ev('kp:9', true, 10, MOD_CTRL))).toEqual([{ id: 'high_up_big', phase: 'down' }]);
-  expect(t.handle(ev('kp:3', true, 20, MOD_ALT))).toEqual([]); const plain = make(); expect(plain.handle(ev('kp:*', true, 0, MOD_CTRL))).toEqual([]);
-  expect(plain.handle(ev('kp:9', true, 10))).toEqual([{ id: 'high_up', phase: 'down' }]); // no layer without macro keys
+// K1 changed this one: Alt with the key did nothing, and without macro keys Ctrl with * started no layer.
+test('Ctrl with * and then Ctrl or Alt with a key use the layer, with or without macro keys', () => {
+  for (const macroKeys of [true, false]) {
+    const t = make(macroKeys); t.handle(ev('kp:*', true, 0, MOD_CTRL)); expect(t.handle(ev('kp:9', true, 10, MOD_CTRL)), `${macroKeys}`).toEqual([{ id: 'high_up_big', phase: 'down' }]);
+    expect(t.handle(ev('kp:3', true, 20, MOD_ALT)), `${macroKeys}`).toEqual([{ id: 'low_up_big', phase: 'down' }]);
+  }
 });
 test('releaseAll lifts a held * layer action and forgets *', () => { // Review Focus 2
   const t = make(); t.handle(ev('kp:*', true, 0)); t.handle(ev('kp:9', true, 10));
   expect(t.releaseAll()).toEqual([{ id: 'high_up_big', phase: 'up' }]); expect(t.handle(ev('kp:9', false, 20))).toEqual([]); expect(t.handle(ev('kp:*', false, 30))).toEqual([]);
   expect(t.handle(ev('kp:9', true, 40))).toEqual([{ id: 'high_up', phase: 'down' }]);
 });
-test('a layer key pressed with Alt is silent and starts no layer', () => { // F7
-  const t = make(); expect(t.handle(ev('kp:*', true, 0, MOD_ALT))).toEqual([]);
+// K1 changed this one (F7): a layer key pressed with Alt was silent and started no layer; with Win it still is.
+test('a layer key pressed with Win is silent and starts no layer', () => {
+  const t = make(); expect(t.handle(ev('kp:*', true, 0, MOD_WIN))).toEqual([]);
   expect(t.handle(ev('kp:9', true, 10))).toEqual([{ id: 'high_up', phase: 'down' }]); expect(t.handle(ev('kp:*', false, 20))).toEqual([]);
+});
+test('a layer key pressed with Alt starts its layer, and taps as itself', () => {
+  const t = make(); expect(t.handle(ev('kp:*', true, 0, MOD_ALT))).toEqual([]);
+  expect(t.handle(ev('kp:9', true, 10))).toEqual([{ id: 'high_up_big', phase: 'down' }]); t.handle(ev('kp:9', false, 20)); expect(t.handle(ev('kp:*', false, 30))).toEqual([]);
+  t.handle(ev('kp:enter', true, 1000, MOD_ALT)); expect(t.handle(ev('kp:enter', false, 1100, MOD_ALT))).toEqual([{ id: 'filter_toggle', phase: 'down' }, { id: 'filter_toggle', phase: 'up' }]);
 });
 test('a layer bit does not count while its own key is held here and started no layer', () => {
   const t = make(); t.handle(ev('kp:*', true, 0)); t.handle(ev('kp:enter', true, 10)); t.handle(ev('kp:*', false, 20));
@@ -207,4 +217,51 @@ test('a layer bit on Ctrl+Home is no modifier, the Windows key is, and a repeat 
   expect(t.handle(ev('home', true, 0, MOD_CTRL | MOD_ENTER))).toEqual([{ id: 'clutch', phase: 'down' }]); expect(t.handle(ev('home', true, 5, MOD_CTRL))).toEqual([]);
   expect(t.handle(ev('home', false, 10))).toEqual([{ id: 'clutch', phase: 'up' }]);
   expect(t.handle(ev('f13', true, 20, MOD_WIN))).toEqual([]); expect(t.handle(ev('f13', false, 30))).toEqual([]);
+});
+
+// Keys held together: the keypad with Ctrl, Alt or Shift held (K1, K2), and two keypad keys at once (K5).
+test('Ctrl, Alt and Shift in any mix count as the key alone, with or without macro keys, and the release pairs whatever is held then', () => {
+  for (const macroKeys of [false, true]) {
+    for (const mods of [MOD_CTRL, MOD_ALT, MOD_SHIFT, MOD_CTRL | MOD_ALT, MOD_CTRL | MOD_SHIFT, MOD_ALT | MOD_SHIFT, MOD_CTRL | MOD_ALT | MOD_SHIFT]) {
+      const t = make(macroKeys);
+      expect(t.handle(ev('kp:9', true, 0, mods)), `${macroKeys} ${mods}`).toEqual([{ id: 'high_up', phase: 'down' }]);
+      expect(t.handle(ev('kp:9', false, 10, MOD_WIN)), `${macroKeys} ${mods}`).toEqual([{ id: 'high_up', phase: 'up' }]);
+    }
+  }
+});
+test('with Win held a key does nothing under a held layer key either, and the layer goes on for the next key', () => {
+  for (const [layer, id] of [['*', 'high_up_big'], ['enter', 'sweep_hp']] as const) {
+    const t = make(); t.handle(ev(`kp:${layer}`, true, 0));
+    expect(t.handle(ev('kp:9', true, 10, MOD_WIN)), layer).toEqual([]); expect(t.handle(ev('kp:9', false, 20)), layer).toEqual([]);
+    expect(t.handle(ev('kp:9', true, 30, MOD_SHIFT)), layer).toEqual([{ id, phase: 'down' }]);
+  }
+});
+test("a key pressed with Win while a layer key is held spoils no tap: the hook leaves it to Windows and never reports it", () => {
+  for (const [layer, id] of [['enter', 'filter_toggle'], ['*', 'clutch']] as const) {
+    const t = new PressTracker({ ...DEFAULT_SETTINGS, musicKeys: { ...DEFAULT_SETTINGS.musicKeys, '*': 'clutch' } });
+    t.handle(ev(`kp:${layer}`, true, 0)); expect(t.handle(ev('kp:9', true, 10, MOD_WIN)), layer).toEqual([]); expect(t.handle(ev('kp:9', false, 20)), layer).toEqual([]);
+    expect(t.handle(ev(`kp:${layer}`, false, 100)), layer).toEqual([{ id, phase: 'down' }, { id, phase: 'up' }]);
+  }
+});
+test('two keys held together each act on their own, whichever comes up first', () => {
+  const t = make();
+  expect(t.handle(ev('kp:9', true, 0))).toEqual([{ id: 'high_up', phase: 'down' }]); expect(t.handle(ev('kp:3', true, 10))).toEqual([{ id: 'low_up', phase: 'down' }]);
+  expect(t.handle(ev('kp:9', false, 900))).toEqual([{ id: 'high_up', phase: 'up' }]); expect(t.handle(ev('kp:3', false, 1000))).toEqual([{ id: 'low_up', phase: 'up' }]);
+  expect(t.handle(ev('kp:9', true, 2000))).toEqual([{ id: 'high_up', phase: 'down' }]); expect(t.handle(ev('kp:3', true, 2010))).toEqual([{ id: 'low_up', phase: 'down' }]);
+  expect(t.handle(ev('kp:3', false, 2900))).toEqual([{ id: 'low_up', phase: 'up' }]); expect(t.handle(ev('kp:9', false, 3000))).toEqual([{ id: 'high_up', phase: 'up' }]);
+  expect(t.releaseAll()).toEqual([]);
+});
+test('a tap while another key is held is a tap, a repeat of either acts not again, and both directions of one control each send their own', () => {
+  const t = make();
+  expect(t.handle(ev('kp:9', true, 0))).toEqual([{ id: 'high_up', phase: 'down' }]);
+  expect(t.handle(ev('kp:3', true, 300))).toEqual([{ id: 'low_up', phase: 'down' }]); expect(t.handle(ev('kp:9', true, 320))).toEqual([]);
+  expect(t.handle(ev('kp:3', false, 340))).toEqual([{ id: 'low_up', phase: 'up' }]);
+  expect(t.handle(ev('kp:8', true, 400))).toEqual([{ id: 'high_down', phase: 'down' }]); expect(t.handle(ev('kp:8', true, 420))).toEqual([]);
+  expect(t.handle(ev('kp:8', false, 500))).toEqual([{ id: 'high_down', phase: 'up' }]);
+  expect(t.releaseAll()).toEqual([{ id: 'high_up', phase: 'up' }]);
+});
+test('under a held layer key two keys held together each send their layer action', () => {
+  const t = make(); t.handle(ev('kp:*', true, 0));
+  expect(t.handle(ev('kp:9', true, 10))).toEqual([{ id: 'high_up_big', phase: 'down' }]); expect(t.handle(ev('kp:3', true, 20, MOD_CTRL))).toEqual([{ id: 'low_up_big', phase: 'down' }]);
+  expect(t.handle(ev('kp:9', false, 30))).toEqual([{ id: 'high_up_big', phase: 'up' }]); expect(t.handle(ev('kp:3', false, 40))).toEqual([{ id: 'low_up_big', phase: 'up' }]);
 });

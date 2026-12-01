@@ -222,7 +222,7 @@ jobs:
         if: matrix.cable != 'declined'
         timeout-minutes: 3
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckDefaults -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'defaults with the cable on'
-      # Above the sum of the tests' own time limits (about 26 minutes in the fresh leg), so that a hung
+      # Above the sum of the tests' own time limits (about 28 minutes in the fresh leg), so that a hung
       # test ends by its own limit and the results are still written.
       - name: Test the installed app
         id: spec
@@ -285,7 +285,7 @@ jobs:
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckUninstalled -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'uninstall checks'
       # A spec that skipped what it should have run would still be green: the results must list exactly
       # the tests expected to pass in this leg, and every other test skipped. The keypad needs no cable,
-      # so its test runs in every leg; the microphone switch is checked in one managed leg; the upgrade
+      # so its tests run in every leg; the microphone switch is checked in one managed leg; the upgrade
       # and the uninstall with MiniDJ running run in their own steps, in the managed legs.
       - name: Check which tests ran
         if: always() && steps.install.outcome != 'skipped'
@@ -298,6 +298,7 @@ jobs:
           $crash = 'after MiniDJ is killed, the next MiniDJ takes the routed app back with only a short silence'
           $sleep = 'Windows going to sleep lets go of the cable, and waking takes the routed app back'
           $keypad = 'keypad keys work with another window in front, and only when armed'
+          $keysTogether = 'keypad keys work with Shift held and two at once, with another window in front'
           $quit = 'quitting normally also switches the cable off'
           $declined = 'the declined leg: the app leaves the cable alone'
           $mic = 'with the microphone blocked for desktop apps the app never switches the cable on'
@@ -305,9 +306,9 @@ jobs:
           $upgradeRunning = 'Setup run again while MiniDJ plays gives the music back within five seconds'
           $uninstallRunning = 'the silent uninstall while MiniDJ plays gives the music back within five seconds'
           switch ($env:MINIDJ_E2E_CABLE) {
-            'fresh' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $keypad, $quit, $mic, $micMidRun); $skipped = 3 }
-            'preinstalled' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $keypad, $quit); $skipped = 5 }
-            'declined' { $passed = @($first, $keypad, $declined); $skipped = 10 }
+            'fresh' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $keypad, $keysTogether, $quit, $mic, $micMidRun); $skipped = 3 }
+            'preinstalled' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $keypad, $keysTogether, $quit); $skipped = 5 }
+            'declined' { $passed = @($first, $keypad, $keysTogether, $declined); $skipped = 10 }
           }
           $passed = $passed -join '|'
           $failed = 0

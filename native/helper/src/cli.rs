@@ -1,5 +1,6 @@
 //! Hand-rolled command-line parser.
 
+use crate::decider::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
 use std::collections::{HashMap, HashSet};
 
 pub const DEFAULT_MATCH: &str = "VB-Audio Virtual Cable";
@@ -48,12 +49,13 @@ pub enum Command {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendKey { Kp(u8), KpDot, KpDiv, KpMul, KpSub, KpAdd, KpEnter, NumLock, Letter(char), Home, F(u8) }
 
-/// One step of `test sendkeys`.
+/// One step of `test sendkeys`. `mods` are the keys held around it, as the hook's bits
+/// (`MOD_CTRL`, `MOD_ALT`, `MOD_SHIFT`, `MOD_WIN`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyStep {
-    Press { key: SendKey, ctrl: bool },
-    Down { key: SendKey, ctrl: bool },
-    Up { key: SendKey, ctrl: bool },
+    Press { key: SendKey, mods: u8 },
+    Down { key: SendKey, mods: u8 },
+    Up { key: SendKey, mods: u8 },
     Sleep(u64),
 }
 
@@ -62,6 +64,24 @@ pub enum KeyStep {
 pub struct KeyCodes { pub vk: u16, pub scan: u16, pub extended: bool }
 
 pub const CTRL_CODES: KeyCodes = KeyCodes { vk: 0x11, scan: 0x1D, extended: false };
+// The left Alt, Shift and Windows keys.
+pub const ALT_CODES: KeyCodes = KeyCodes { vk: 0x12, scan: 0x38, extended: false };
+pub const SHIFT_CODES: KeyCodes = KeyCodes { vk: 0x10, scan: 0x2A, extended: false };
+pub const WIN_CODES: KeyCodes = KeyCodes { vk: 0x5B, scan: 0x5B, extended: true };
+
+/// The keys `test sendkeys` can hold around a key: the prefix that asks for each, its bit, its codes.
+/// They go down in this order.
+const HELD: [(&str, u8, KeyCodes); 4] = [
+    ("ctrl+", MOD_CTRL, CTRL_CODES),
+    ("alt+", MOD_ALT, ALT_CODES),
+    ("shift+", MOD_SHIFT, SHIFT_CODES),
+    ("win+", MOD_WIN, WIN_CODES),
+];
+
+/// The codes of the keys `mods` holds, in the order they go down.
+pub fn held_codes(mods: u8) -> Vec<KeyCodes> {
+    HELD.iter().filter(|(_, bit, _)| mods & bit != 0).map(|&(_, _, codes)| codes).collect()
+}
 
 /// Scan codes of the keypad digits 0 to 9.
 const KP_SCAN: [u16; 10] = [0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49];
@@ -120,7 +140,8 @@ fn parse_send_key(name: &str) -> Option<SendKey> {
     })
 }
 
-/// Parses `test sendkeys` tokens: `[ctrl+]<key>[:down|:up]` or `sleep:<ms>`.
+/// Parses `test sendkeys` tokens: `<held>+…<key>[:down|:up]` or `sleep:<ms>`, where each `<held>` is
+/// `ctrl`, `alt`, `shift` or `win`, in any order and each at most once.
 pub fn parse_sendkeys(tokens: &[&str]) -> Result<Vec<KeyStep>, String> {
     tokens
         .iter()
@@ -128,19 +149,24 @@ pub fn parse_sendkeys(tokens: &[&str]) -> Result<Vec<KeyStep>, String> {
             if let Some(ms) = token.strip_prefix("sleep:") {
                 return ms.parse().map(KeyStep::Sleep).map_err(|_| format!("sendkeys: bad sleep {token}"));
             }
-            let (ctrl, rest) = match token.strip_prefix("ctrl+") {
-                Some(rest) => (true, rest),
-                None => (false, token),
-            };
+            let mut mods = 0;
+            let mut rest = token;
+            while let Some((bit, after)) = HELD.iter().find_map(|&(prefix, bit, _)| rest.strip_prefix(prefix).map(|after| (bit, after))) {
+                if mods & bit != 0 {
+                    return Err(format!("sendkeys: a key held twice in {token}"));
+                }
+                mods |= bit;
+                rest = after;
+            }
             let (name, half) = match rest.split_once(':') {
                 Some((name, half)) => (name, Some(half)),
                 None => (rest, None),
             };
             let key = parse_send_key(name).ok_or_else(|| format!("sendkeys: unknown key in {token}"))?;
             match half {
-                None => Ok(KeyStep::Press { key, ctrl }),
-                Some("down") => Ok(KeyStep::Down { key, ctrl }),
-                Some("up") => Ok(KeyStep::Up { key, ctrl }),
+                None => Ok(KeyStep::Press { key, mods }),
+                Some("down") => Ok(KeyStep::Down { key, mods }),
+                Some("up") => Ok(KeyStep::Up { key, mods }),
                 Some(_) => Err(format!("sendkeys: unknown suffix in {token}")),
             }
         })
@@ -368,9 +394,25 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
   }
   #[test] fn parses_sendkeys_tokens() {
     let s = parse_sendkeys(&["kp8", "ctrl+kp9", "kpenter:down", "sleep:200", "kpenter:up", "numlock", "a"]).unwrap();
-    assert_eq!(s.len(), 7); assert_eq!(s[0], KeyStep::Press { key: SendKey::Kp(8), ctrl: false }); assert_eq!(s[1], KeyStep::Press { key: SendKey::Kp(9), ctrl: true });
-    assert_eq!(s[2], KeyStep::Down { key: SendKey::KpEnter, ctrl: false }); assert_eq!(s[3], KeyStep::Sleep(200)); assert_eq!(s[5], KeyStep::Press { key: SendKey::NumLock, ctrl: false }); assert_eq!(s[6], KeyStep::Press { key: SendKey::Letter('a'), ctrl: false });
+    assert_eq!(s.len(), 7); assert_eq!(s[0], KeyStep::Press { key: SendKey::Kp(8), mods: 0 }); assert_eq!(s[1], KeyStep::Press { key: SendKey::Kp(9), mods: MOD_CTRL });
+    assert_eq!(s[2], KeyStep::Down { key: SendKey::KpEnter, mods: 0 }); assert_eq!(s[3], KeyStep::Sleep(200)); assert_eq!(s[5], KeyStep::Press { key: SendKey::NumLock, mods: 0 }); assert_eq!(s[6], KeyStep::Press { key: SendKey::Letter('a'), mods: 0 });
     assert!(parse_sendkeys(&["kp12"]).is_err()); assert!(parse_sendkeys(&["sleep:x"]).is_err());
+  }
+  #[test] fn sendkeys_holds_ctrl_alt_shift_and_win_around_a_key() {
+    assert_eq!(parse_sendkeys(&["shift+kp9", "ctrl+alt+kp9", "win+kp9", "alt+ctrl+shift+win+kp8:down", "shift+kp8:up"]), Ok(vec![
+      KeyStep::Press { key: SendKey::Kp(9), mods: MOD_SHIFT }, KeyStep::Press { key: SendKey::Kp(9), mods: MOD_CTRL | MOD_ALT }, KeyStep::Press { key: SendKey::Kp(9), mods: MOD_WIN },
+      KeyStep::Down { key: SendKey::Kp(8), mods: MOD_CTRL | MOD_ALT | MOD_SHIFT | MOD_WIN }, KeyStep::Up { key: SendKey::Kp(8), mods: MOD_SHIFT },
+    ]));
+    for bad in ["shift+shift+kp9", "ctrl+alt+ctrl+kp9", "shift+", "win+", "meta+kp9", "shift+sleep:5", "kp9+shift"] { assert!(parse_sendkeys(&[bad]).is_err(), "{bad}"); }
+    // They go down as Ctrl, Alt, Shift, Win (and come up the other way round).
+    assert_eq!(held_codes(MOD_WIN | MOD_SHIFT | MOD_ALT | MOD_CTRL), vec![CTRL_CODES, ALT_CODES, SHIFT_CODES, WIN_CODES]);
+    assert_eq!(held_codes(MOD_SHIFT | MOD_WIN), vec![SHIFT_CODES, WIN_CODES]); assert_eq!(held_codes(0), vec![]);
+    // The left keys' codes: none is a key MiniDJ takes, and the hook counts this Shift as one really held.
+    assert_eq!(SHIFT_CODES, KeyCodes { vk: 0x10, scan: 0x2A, extended: false }); assert_eq!(ALT_CODES, KeyCodes { vk: 0x12, scan: 0x38, extended: false });
+    assert_eq!(WIN_CODES, KeyCodes { vk: 0x5B, scan: 0x5B, extended: true });
+    for c in [CTRL_CODES, ALT_CODES, SHIFT_CODES, WIN_CODES] { assert_eq!(crate::keyid::identify(c.vk.into(), c.scan.into(), c.extended as u32), None, "{c:?}"); }
+    let mut shift = crate::keyid::ShiftTracker::new(); shift.event(SHIFT_CODES.vk.into(), SHIFT_CODES.scan.into(), 0, 1000, true);
+    let kp9 = SendKey::Kp(9).codes(false); assert!(shift.event(kp9.vk.into(), kp9.scan.into(), 0, 1100, true).shifted);
   }
   #[test] fn hz_and_seconds_must_be_positive_and_finite() {
     assert_eq!(parse(&["test", "tone", "--hz", "440", "--seconds", "0.5"]), Ok(Command::Tone { hz: 440.0, seconds: 0.5 }));
@@ -398,14 +440,14 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
     let c = SendKey::Home.codes(true); assert_eq!(c, KeyCodes { vk: 0x24, scan: 0x47, extended: true }); assert_eq!(identify(c.vk.into(), c.scan.into(), c.extended as u32), Some(KeyId::Home));
     for n in 13..=24u8 { let c = SendKey::F(n).codes(false); assert_eq!(identify(c.vk.into(), c.scan.into(), c.extended as u32), Some(KeyId::F(n)), "F{n}"); }
     assert_eq!(SendKey::F(24).codes(true), KeyCodes { vk: 0x87, scan: 0x76, extended: false });
-    assert_eq!(parse_sendkeys(&["ctrl+home", "f13", "f24:down"]), Ok(vec![KeyStep::Press { key: SendKey::Home, ctrl: true }, KeyStep::Press { key: SendKey::F(13), ctrl: false }, KeyStep::Down { key: SendKey::F(24), ctrl: false }]));
+    assert_eq!(parse_sendkeys(&["ctrl+home", "f13", "f24:down"]), Ok(vec![KeyStep::Press { key: SendKey::Home, mods: MOD_CTRL }, KeyStep::Press { key: SendKey::F(13), mods: 0 }, KeyStep::Down { key: SendKey::F(24), mods: 0 }]));
     for bad in ["f12", "f25", "end"] { assert!(parse_sendkeys(&[bad]).is_err(), "{bad}"); }
   }
   #[test] fn sendkeys_halves_and_bad_tokens() {
-    assert_eq!(parse_sendkeys(&["ctrl+kpdot:up", "kp0:down"]), Ok(vec![KeyStep::Up { key: SendKey::KpDot, ctrl: true }, KeyStep::Down { key: SendKey::Kp(0), ctrl: false }]));
+    assert_eq!(parse_sendkeys(&["ctrl+kpdot:up", "kp0:down"]), Ok(vec![KeyStep::Up { key: SendKey::KpDot, mods: MOD_CTRL }, KeyStep::Down { key: SendKey::Kp(0), mods: 0 }]));
     for bad in ["b", "kp", "kpx", "kp8:sideways", "ctrl+sleep:5", "sleep:-1", "ctrl+", "kp8:down:up"] { assert!(parse_sendkeys(&[bad]).is_err(), "{bad}"); }
     assert!(parse(&["test", "sendkeys", "kp1", "nope"]).is_err());
-    assert_eq!(parse(&["test", "sendkeys", "kp1"]), Ok(Command::SendKeys { steps: vec![KeyStep::Press { key: SendKey::Kp(1), ctrl: false }] }));
+    assert_eq!(parse(&["test", "sendkeys", "kp1"]), Ok(Command::SendKeys { steps: vec![KeyStep::Press { key: SendKey::Kp(1), mods: 0 }] }));
   }
   #[test] fn parses_test_gaps() {
     assert_eq!(parse(&["test", "gaps", "--loopback", "Scream", "--hz", "440", "--seconds", "45"]), Ok(Command::Gaps { source: Source::Loopback("Scream".into()), hz: 440.0, seconds: 45.0, window_ms: 20 }));

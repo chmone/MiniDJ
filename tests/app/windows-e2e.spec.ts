@@ -330,6 +330,8 @@ const guardEvents = (log: string) => log.split(/\r?\n/).filter((l) => l.trim()).
 type WitnessEvent = { vk: number; scan: number; flags: number };
 /** Keypad 9, with Num Lock on or off: its scan code, and not the extended key (Page Up) that shares it. */
 const isKp9 = (e: WitnessEvent) => e.scan === 0x49 && (e.flags & 1) === 0;
+/** Keypad 3, likewise (not Page Down). */
+const isKp3 = (e: WitnessEvent) => e.scan === 0x51 && (e.flags & 1) === 0;
 /** Keypad * (not Print Screen, the extended key that shares its scan code) and keypad / (the extended one). */
 const isKpMul = (e: WitnessEvent) => e.scan === 0x37 && (e.flags & 1) === 0;
 const isKpDiv = (e: WitnessEvent) => e.scan === 0x35 && (e.flags & 1) === 1;
@@ -774,6 +776,53 @@ test('keypad keys work with another window in front, and only when armed', async
     say(`the witness saw, with Num Lock on: ${keysText(withNumLock)}`);
     expect(withNumLock.filter(isKp9).length).toBeGreaterThan(0);
     sendKeys('numlock'); pad.kill(); h = null; await app.close();
+  } finally {
+    pad?.kill();
+    witness.stop();
+    await closeLeftOpen(h);
+  }
+});
+
+// Keys held together, in every leg: the keypad needs no cable. As in the test above, the witness stands in
+// for notepad, which is in front. Keypad 9 and 3 are held from the bottom of both bands until both have
+// turned past the step a tap gives (about 0.3 s): a hold nobody let go of would then need over 3 s more
+// to come within 1 dB of the top.
+test('keypad keys work with Shift held and two at once, with another window in front', async () => {
+  const witness = startWitness(110);
+  let h: AppHandle | null = null;
+  let pad: ChildProcess | null = null;
+  try {
+    expect(await witness.ready(10000)).toBe(true);
+    h = await launchApp({ executablePath: exe }); const app = h;
+    const keypad = async () => { const k = (await app.main<AppState>('__minidj.bus.appState')).keypad; say(`keypad: ${JSON.stringify(k)}`); return k; };
+    const bands = async () => { const m = (await app.engineState())!.music; say(`eqHighDb: ${m.eqHighDb}; eqLowDb: ${m.eqLowDb}`); return [m.eqHighDb, m.eqLowDb]; };
+    await expect.poll(async () => (await keypad()).available, { timeout: 15000 }).toBe(true);
+    pad = spawn('notepad.exe'); pad.once('error', (e) => say(`notepad.exe could not run: ${e.message}`)); await sleep(2000);
+    await expect.poll(() => inFront().split(':')[0]!.toLowerCase(), { timeout: 15000 }).toBe('notepad');
+    if (!(await keypad()).numLockOff) sendKeys('numlock');
+    const from = witness.events.length;
+    // Shift held with keypad 9: the treble rises one step.
+    sendKeys('shift+kp9'); await expect.poll(async () => (await bands())[0]).toBeCloseTo(1.92, 1);
+    // Both bands to the bottom, then keypad 9 and 3 held together: treble and bass both turn up at once.
+    for (let i = 0; i < 8; i++) for (const id of ['high_down', 'low_down'] as const) { await app.dispatch({ id, phase: 'down' }); await app.dispatch({ id, phase: 'up' }); }
+    await expect.poll(bands, { timeout: 5000 }).toEqual([-12, -12]);
+    try {
+      sendKeys('kp9:down', 'kp3:down');
+      await expect.poll(async () => Math.min(...(await bands())), { timeout: 10000, intervals: [50] }).toBeGreaterThan(-12 + 1.92 + 0.3);
+    } finally {
+      sendKeys('kp9:up', 'kp3:up');
+    }
+    // Let go: both stop well short of the top and stay where they stopped.
+    const movement = async () => { const a = await bands(); await sleep(300); const b = await bands(); return Math.max(Math.abs(b[0]! - a[0]!), Math.abs(b[1]! - a[1]!)); };
+    await expect.poll(movement, { timeout: 10000 }).toBeLessThan(0.01);
+    const v = await bands(); await sleep(2000); const w = await bands();
+    expect(Math.abs(w[0]! - v[0]!)).toBeLessThan(0.05); expect(Math.abs(w[1]! - v[1]!)).toBeLessThan(0.05);
+    expect(Math.max(...v)).toBeLessThan(11);
+    // None of these keypad keys reached the window in front.
+    const seen = witness.events.slice(from);
+    say(`the witness saw: ${keysText(seen)}`);
+    expect(seen.filter((e) => isKp9(e) || isKp3(e))).toEqual([]);
+    pad.kill(); h = null; await app.close();
   } finally {
     pad?.kill();
     witness.stop();
