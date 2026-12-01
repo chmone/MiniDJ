@@ -5,10 +5,11 @@
 // lines) and is written nowhere; its home folder is its own, so a user's own .cloudflared set-up is never read,
 // and no TUNNEL_* variable reaches it (R-p12). While its link is up, cloudflared's own readiness answer (on a
 // loopback port of its own) is asked every second whether it still has a connection to Cloudflare. No Electron import.
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { get as httpGet, type ClientRequest } from 'node:http';
+import { win32 } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { LiveProblem } from '../../shared/stream';
 import { scrubTunnelLine } from './scrub';
@@ -27,6 +28,8 @@ export interface TunnelOptions {
   readyMs?: number;
   /** The environment to start from (this process's by default). */
   env?: NodeJS.ProcessEnv;
+  /** Waited for before the first start: the clean-up of a program left from an earlier run. */
+  waitFor?: Promise<unknown>;
 }
 
 /** The program's lines kept in memory. */
@@ -87,18 +90,33 @@ export function parseMetricsPort(line: string): number | null {
   return port >= 1 && port <= 65535 ? port : null;
 }
 
-/** Whether `pid` is still running as the tunnel program: on Windows by its image name, elsewhere by its command line. */
-export function isTunnelProcess(pid: number, programName: string): boolean {
-  if (process.platform === 'win32') {
-    const r = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
-    const image = /^"([^"]+)"/m.exec(r.stdout ?? '')?.[1];
-    return image !== undefined && image.toLowerCase() === programName.toLowerCase();
+/**
+ * Whether `pid` is still running as the tunnel program at `program` (its full path), so a cloudflared the owner runs
+ * themselves from anywhere else, under a process id reused since, is never taken for it: on Windows by the path
+ * Windows gives for the process's program (asked without waiting on the main thread), elsewhere by its command line.
+ * Any doubt (no answer, no access, another path) is a no.
+ */
+export async function isTunnelProcess(pid: number, program: string, o: { platform?: NodeJS.Platform; imagePath?: (pid: number) => Promise<string | null> } = {}): Promise<boolean> {
+  if ((o.platform ?? process.platform) === 'win32') {
+    const path = await (o.imagePath ?? windowsImagePath)(pid);
+    return path !== null && win32.normalize(path).toLowerCase() === win32.normalize(program).toLowerCase();
   }
   try {
-    return readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(programName);
+    return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').includes(program);
   } catch {
     return false;
   }
+}
+
+/** The full path of the program process `pid` runs, as Windows gives it (PowerShell, answering in UTF-8), or null. */
+function windowsImagePath(pid: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    const command = `[Console]::OutputEncoding = [Text.Encoding]::UTF8; (Get-Process -Id ${pid} -ErrorAction SilentlyContinue).Path`;
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true, timeout: 10000, encoding: 'utf8' }, (err, stdout) => {
+      const path = err ? '' : stdout.trim();
+      resolve(path === '' ? null : path);
+    });
+  });
 }
 
 function alive(pid: number): boolean {
@@ -111,10 +129,10 @@ function alive(pid: number): boolean {
 }
 
 /**
- * At start: a process named in `pidFile` that is still running as the tunnel program is ended; the file is
- * removed either way. True when one was ended.
+ * At start: a process named in `pidFile` that is still running as the tunnel program at `program` (its full path)
+ * is ended; the file is removed either way. Resolves true when one was ended.
  */
-export function cleanUpLeftoverTunnel(pidFile: string, programName: string, deps: { isTunnel?: (pid: number, name: string) => boolean; kill?: (pid: number) => void } = {}): boolean {
+export async function cleanUpLeftoverTunnel(pidFile: string, program: string, deps: { isTunnel?: (pid: number, program: string) => Promise<boolean>; kill?: (pid: number) => void } = {}): Promise<boolean> {
   let text: string;
   try {
     text = readFileSync(pidFile, 'utf8');
@@ -128,7 +146,7 @@ export function cleanUpLeftoverTunnel(pidFile: string, programName: string, deps
   }
   const pid = Number(text.trim());
   if (!Number.isInteger(pid) || pid <= 0 || !alive(pid)) return false;
-  if (!(deps.isTunnel ?? isTunnelProcess)(pid, programName)) return false;
+  if (!(await (deps.isTunnel ?? isTunnelProcess)(pid, program))) return false;
   try {
     (deps.kill ?? ((p: number) => process.kill(p)))(pid);
     return true;
@@ -166,6 +184,7 @@ export class Tunnel extends EventEmitter {
 
   /** Starts the program for `localUrl` (a running one is stopped first) and resolves once it has a link that works, or why not. */
   async start(localUrl: string): Promise<TunnelStart> {
+    if (this.o.waitFor) await this.o.waitFor.catch(() => {});
     await this.stop();
     const program = this.o.program;
     if (program === null || !existsSync(program)) return { ok: false, problem: 'tunnel-missing', detail: null };

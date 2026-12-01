@@ -81,7 +81,7 @@ test('the commands and the stream settings reach Go Live', async () => {
   }
 });
 
-test('a tunnel program left running by an earlier run is ended at start, and the log says so', async () => {
+test('a tunnel program left running by an earlier run is ended once start-up is done, without holding it up, and the log says so', async () => {
   const userData = mkdtempSync(join(tmpdir(), 'minidj-wiring-left-'));
   const left = spawn(process.execPath, [FAKE, 'tunnel', '--no-autoupdate', '--url', 'http://127.0.0.1:1'], { env: { ...process.env, FAKE_CLOUDFLARED: 'silent' }, stdio: 'ignore' });
   const exited = new Promise<void>((r) => left.once('exit', () => r()));
@@ -95,7 +95,9 @@ test('a tunnel program left running by an earlier run is ended at start, and the
       bus: new Bus(settings), settings, userData, appPath: userData, resourcesPath: userData, packaged: false,
       env: { MINIDJ_TEST: '1', MINIDJ_TUNNEL_PROGRAM: FAKE }, testMode: true, showPanel: () => {}, log: (t) => logged.push(t),
     });
-    expect(logged).toEqual(['Go Live: ended a link program left from an earlier run']);
+    // Not while start-up runs: once it is done.
+    expect(logged).toEqual([]);
+    await expect.poll(() => logged, { timeout: 3000 }).toEqual(['Go Live: ended a link program left from an earlier run']);
     await exited;
   } finally {
     left.kill('SIGKILL');

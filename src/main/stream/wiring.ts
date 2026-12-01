@@ -2,7 +2,7 @@
 // the segment store, the engine, the Wi-Fi address, the clipboard and the panel — and connects it to the bus.
 // Every listener catches its own faults: a streaming fault never reaches the music, the keys or quitting.
 import { clipboard } from 'electron';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import type { Settings } from '../../shared/settings';
 import type { EngineState } from '../../shared/state';
 import type { StreamKbps, StreamSettings } from '../../shared/stream';
@@ -41,15 +41,14 @@ export function attachStreaming(o: StreamingOptions): Streaming {
   const warn = (what: string, e: unknown) => console.warn(`Go Live: ${what} failed:`, e);
   const program = tunnelProgram({ env: o.env, resourcesPath: o.resourcesPath, packaged: o.packaged, platform: process.platform });
   const pidFile = join(o.userData, 'tunnel.pid');
-  // A tunnel program a crashed or killed MiniDJ left running is ended before anything else.
-  if (program) {
-    try {
-      if (cleanUpLeftoverTunnel(pidFile, basename(program))) o.log('Go Live: ended a link program left from an earlier run');
-    } catch (e) {
-      warn('ending a link program left from an earlier run', e);
-    }
-  }
-  const tunnel = new Tunnel({ program, homeDir: join(o.userData, 'tunnel-home'), pidFile, readyMs: tunnelReadyMs(o.env), env: o.env });
+  // A tunnel program a crashed or killed MiniDJ left running (the same program, by its full path) is ended. It is
+  // looked for once start-up's own work is done (routing first), never holding up the main process meanwhile; the
+  // first tunnel waits for it.
+  const leftover = program === null ? Promise.resolve() : new Promise<void>((resolve) => setTimeout(resolve, 0))
+    .then(() => cleanUpLeftoverTunnel(pidFile, program))
+    .then((ended) => { if (ended) o.log('Go Live: ended a link program left from an earlier run'); })
+    .catch((e: unknown) => warn('ending a link program left from an earlier run', e));
+  const tunnel = new Tunnel({ program, homeDir: join(o.userData, 'tunnel-home'), pidFile, readyMs: tunnelReadyMs(o.env), env: o.env, waitFor: leftover });
   const pageDir = join(o.appPath, 'out', 'listen');
   const goLive = new GoLive({
     makeStore: () => new SegmentStore(),

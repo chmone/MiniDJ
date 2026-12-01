@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { cleanUpLeftoverTunnel, endTunnelsForExit, isBusyLine, isRegisteredLine, parseMetricsPort, parseTunnelUrl, Tunnel, type TunnelOptions } from '../../../../src/main/stream/tunnel';
+import { cleanUpLeftoverTunnel, endTunnelsForExit, isBusyLine, isRegisteredLine, isTunnelProcess, parseMetricsPort, parseTunnelUrl, Tunnel, type TunnelOptions } from '../../../../src/main/stream/tunnel';
 
 const FAKE = resolve(import.meta.dirname, '../../../support/fake-cloudflared.mjs');
 const LINK = /^https:\/\/test-[a-z0-9]{8}\.trycloudflare\.com$/;
@@ -176,17 +176,40 @@ test('endTunnelsForExit kills every tunnel still running', async () => {
   for (const pid of pids) expect(await endsWithin(pid, 3000)).toBe(true);
 });
 
-test('a leftover from an earlier run is ended at start; anything else named in the file is left alone', async () => {
+test('a leftover from an earlier run is ended at start; anything else named in the file is left alone, the same program from another folder too', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'minidj-tunnel-')); const pidFile = join(dir, 'tunnel.pid');
   const env = { ...process.env }; delete env.FAKE_CLOUDFLARED;
   const fake = spawn(process.execPath, [FAKE, 'tunnel'], { env, stdio: 'ignore' }); strays.push(fake.pid!);
   writeFileSync(pidFile, String(fake.pid));
-  expect(cleanUpLeftoverTunnel(pidFile, 'fake-cloudflared.mjs')).toBe(true);
+  expect(await cleanUpLeftoverTunnel(pidFile, FAKE)).toBe(true);
   expect(await endsWithin(fake.pid!, 3000)).toBe(true); expect(existsSync(pidFile)).toBe(false);
   const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); strays.push(other.pid!);
   writeFileSync(pidFile, String(other.pid));
-  expect(cleanUpLeftoverTunnel(pidFile, 'fake-cloudflared.mjs')).toBe(false);
+  expect(await cleanUpLeftoverTunnel(pidFile, FAKE)).toBe(false);
   await sleep(200); expect(alive(other.pid!)).toBe(true); expect(existsSync(pidFile)).toBe(false);
-  writeFileSync(pidFile, String(fake.pid)); expect(cleanUpLeftoverTunnel(pidFile, 'fake-cloudflared.mjs')).toBe(false); expect(existsSync(pidFile)).toBe(false);
-  expect(cleanUpLeftoverTunnel(pidFile, 'fake-cloudflared.mjs')).toBe(false);
+  // A program of the same name run from elsewhere (the owner's own cloudflared under a reused process id) is not ours.
+  const elsewhere = join(mkdtempSync(join(tmpdir(), 'minidj-own-')), 'fake-cloudflared.mjs'); writeFileSync(elsewhere, readFileSync(FAKE));
+  const own = spawn(process.execPath, [elsewhere, 'tunnel'], { env, stdio: 'ignore' }); strays.push(own.pid!);
+  await sleep(200); writeFileSync(pidFile, String(own.pid));
+  expect(await cleanUpLeftoverTunnel(pidFile, FAKE)).toBe(false);
+  await sleep(200); expect(alive(own.pid!)).toBe(true);
+  writeFileSync(pidFile, String(fake.pid)); expect(await cleanUpLeftoverTunnel(pidFile, FAKE)).toBe(false); expect(existsSync(pidFile)).toBe(false);
+  expect(await cleanUpLeftoverTunnel(pidFile, FAKE)).toBe(false);
+});
+
+test('on Windows a leftover is ours only when Windows gives our program’s full path for it (in any case); another path, or none, is not', async () => {
+  const program = 'C:\\Users\\Kat\\AppData\\Local\\Programs\\MiniDJ\\resources\\bin\\cloudflared.exe';
+  const win = (path: string | null) => ({ platform: 'win32' as const, imagePath: async () => path });
+  expect(await isTunnelProcess(4242, program, win('c:\\users\\kat\\appdata\\local\\programs\\minidj\\resources\\bin\\CLOUDFLARED.EXE'))).toBe(true);
+  expect(await isTunnelProcess(4242, program, win('C:\\Program Files (x86)\\cloudflared\\cloudflared.exe'))).toBe(false);
+  expect(await isTunnelProcess(4242, program, win('C:\\Users\\Kat\\Downloads\\cloudflared.exe'))).toBe(false);
+  expect(await isTunnelProcess(4242, program, win(null))).toBe(false);
+});
+
+test('the first start waits for the clean-up of a program left from an earlier run', async () => {
+  let cleaned!: () => void; const waitFor = new Promise<void>((r) => { cleaned = r; });
+  const { t, log } = setUp('', {}, { waitFor });
+  const starting = t.start('http://127.0.0.1:1234');
+  await sleep(700); expect(events(log)).toEqual([]);
+  cleaned(); expect((await starting).ok).toBe(true); expect(events(log).filter((e) => e.event === 'start')).toHaveLength(1);
 });
