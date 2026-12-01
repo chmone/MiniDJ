@@ -41,7 +41,7 @@ pub enum Command {
 
 /// A key `test sendkeys` can send.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SendKey { Kp(u8), KpDot, KpDiv, KpMul, KpSub, KpAdd, KpEnter, NumLock, Letter(char) }
+pub enum SendKey { Kp(u8), KpDot, KpDiv, KpMul, KpSub, KpAdd, KpEnter, NumLock, Letter(char), Home, F(u8) }
 
 /// One step of `test sendkeys`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +62,8 @@ pub const CTRL_CODES: KeyCodes = KeyCodes { vk: 0x11, scan: 0x1D, extended: fals
 const KP_SCAN: [u16; 10] = [0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49];
 /// Virtual keys of the keypad digits 0 to 9 with Num Lock off (their navigation form).
 const KP_NAV_VK: [u16; 10] = [0x2D, 0x23, 0x28, 0x22, 0x25, 0x0C, 0x27, 0x24, 0x26, 0x21];
+/// Scan codes of F13 to F24.
+const F_SCAN: [u16; 12] = [0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x76];
 
 impl SendKey {
     /// The codes a keyboard sends for this key; keypad digits and the dot depend on Num Lock.
@@ -80,16 +82,30 @@ impl SendKey {
             SendKey::KpEnter => KeyCodes { vk: 0x0D, scan: 0x1C, extended: true },
             SendKey::NumLock => KeyCodes { vk: 0x90, scan: 0x45, extended: true },
             SendKey::Letter(_) => plain(0x41, 0x1E),
+            SendKey::Home => KeyCodes { vk: 0x24, scan: 0x47, extended: true },
+            SendKey::F(n) => {
+                let i = usize::from(n.clamp(13, 24) - 13);
+                plain(0x7C + i as u16, F_SCAN[i])
+            }
         }
     }
+}
+
+/// The number of an F key named exactly `f13` … `f24`.
+fn f_number(name: &str) -> Option<u8> {
+    let digits = name.strip_prefix('f').filter(|d| d.len() == 2 && d.bytes().all(|b| b.is_ascii_digit()))?;
+    digits.parse().ok().filter(|n| (13..=24).contains(n))
 }
 
 fn parse_send_key(name: &str) -> Option<SendKey> {
     Some(match name {
         "kpdot" => SendKey::KpDot, "kpdiv" => SendKey::KpDiv, "kpmul" => SendKey::KpMul,
         "kpsub" => SendKey::KpSub, "kpadd" => SendKey::KpAdd, "kpenter" => SendKey::KpEnter,
-        "numlock" => SendKey::NumLock, "a" => SendKey::Letter('a'),
+        "numlock" => SendKey::NumLock, "a" => SendKey::Letter('a'), "home" => SendKey::Home,
         _ => {
+            if let Some(n) = f_number(name) {
+                return Some(SendKey::F(n));
+            }
             let d = name.strip_prefix("kp")?;
             if d.len() != 1 || !d.as_bytes()[0].is_ascii_digit() {
                 return None;
@@ -357,6 +373,14 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
     assert_eq!(SendKey::NumLock.codes(true), KeyCodes { vk: 0x90, scan: 0x45, extended: true });
     assert_eq!(SendKey::Letter('a').codes(false), KeyCodes { vk: 0x41, scan: 0x1E, extended: false });
     assert_eq!(identify(0x41, 0x1E, 0), None);
+  }
+  #[test] fn sent_macro_keys_are_what_the_hook_identifies() {
+    use crate::keyid::{identify, KeyId};
+    let c = SendKey::Home.codes(true); assert_eq!(c, KeyCodes { vk: 0x24, scan: 0x47, extended: true }); assert_eq!(identify(c.vk.into(), c.scan.into(), c.extended as u32), Some(KeyId::Home));
+    for n in 13..=24u8 { let c = SendKey::F(n).codes(false); assert_eq!(identify(c.vk.into(), c.scan.into(), c.extended as u32), Some(KeyId::F(n)), "F{n}"); }
+    assert_eq!(SendKey::F(24).codes(true), KeyCodes { vk: 0x87, scan: 0x76, extended: false });
+    assert_eq!(parse_sendkeys(&["ctrl+home", "f13", "f24:down"]), Ok(vec![KeyStep::Press { key: SendKey::Home, ctrl: true }, KeyStep::Press { key: SendKey::F(13), ctrl: false }, KeyStep::Down { key: SendKey::F(24), ctrl: false }]));
+    for bad in ["f12", "f25", "end"] { assert!(parse_sendkeys(&[bad]).is_err(), "{bad}"); }
   }
   #[test] fn sendkeys_halves_and_bad_tokens() {
     assert_eq!(parse_sendkeys(&["ctrl+kpdot:up", "kp0:down"]), Ok(vec![KeyStep::Up { key: SendKey::KpDot, ctrl: true }, KeyStep::Down { key: SendKey::Kp(0), ctrl: false }]));
