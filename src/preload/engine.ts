@@ -1,6 +1,7 @@
 // Preload for the hidden engine window: the bridge between the main process and the engine host.
 import { contextBridge, ipcRenderer } from 'electron';
 import type { ProbeResult } from '../dsp/probe';
+import type { LoopEnd } from '../dsp/loopDeck';
 import type { ActionEvent, Feel } from '../shared/actions';
 import type { EngineState } from '../shared/state';
 import { ENGINE_CONFIG_ARG, parseEngineConfig, type EngineConfig } from '../engine/protocol';
@@ -12,7 +13,9 @@ export type EngineCommand =
   | { cmd: 'probe'; id: number; freqs: number[]; frames: number }
   | { cmd: 'resume' }
   | { cmd: 'test:dropInput' }
-  | { cmd: 'test:restoreInput' };
+  | { cmd: 'test:restoreInput' }
+  // What a loop's end does and whether hold effects latch, when they change.
+  | { cmd: 'tape'; loopEnd: LoopEnd; holdLatch: boolean };
 
 export interface EngineBridge {
   onAction(cb: (ev: ActionEvent) => void): void;

@@ -34,3 +34,10 @@ test('the extra effect is chosen and held through the engine: the gate chops the
     expect(Math.abs((await h.probe([1000], 1)).toneDb[0]![0]! - base)).toBeLessThan(1);
   } finally { await h.close(); }
 });
+test('a 120 BPM rhythm is followed: the engine reports 120 BPM', async () => {
+  const rhythm = join(mkdtempSync(join(tmpdir(), 'minidj-')), 'rhythm.wav'); rhythmWav(rhythm, 120, 8);
+  const h = await launchApp({ fakeCapture: rhythm });
+  try {
+    await expect.poll(async () => { const t = (await h.engineState())?.tempo ?? null; return t !== null && Math.abs(t - 120) < 1; }, { timeout: 30000 }).toBe(true);
+  } finally { await h.close(); }
+});
