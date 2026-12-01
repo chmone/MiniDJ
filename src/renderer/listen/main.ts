@@ -57,6 +57,8 @@ let seenPlaying = false;
 /** The current player has played: only then does a stall count (until then its start allowance runs). */
 let playerPlayed = false;
 let stalls = 0;
+/** Counts every stop of the player, and so every start: a start overtaken while it waited for hls.js knows it. */
+let playerTry = 0;
 let attempt = 0;
 let retryTimer = 0;
 let stallTimer = 0;
@@ -159,6 +161,7 @@ async function join(): Promise<void> {
 async function startPlayer(): Promise<void> {
   stopPlayer();
   if (!wanted || session === null) return;
+  const thisTry = playerTry;
   // A new player has its own allowance to start, longer on each try since the stream last played: a start that is
   // only slow still plays, and one that never does is made again.
   startTimer = window.setTimeout(() => { if (wanted && !playerPlayed) lost(); }, startAllowanceMs(attempt));
@@ -167,7 +170,9 @@ async function startPlayer(): Promise<void> {
     audio.src = url;
   } else {
     const { default: HlsLight } = await import('hls.js/light');
-    if (!wanted) return;
+    // While hls.js was on its way (the first time, a download), the allowance may have run out and a newer try begun,
+    // or the listener stopped and played again: then this try is over, so two players never run at once.
+    if (!wanted || thisTry !== playerTry) return;
     const h = new HlsLight({ enableWorker: false, liveSyncDurationCount: 3, liveMaxLatencyDurationCount: 10, manifestLoadingMaxRetry: 2, levelLoadingMaxRetry: 2, fragLoadingMaxRetry: 4 });
     hls = h;
     h.on(HlsLight.Events.FRAG_LOADED, (_e, data) => {
@@ -189,6 +194,7 @@ async function startPlayer(): Promise<void> {
 }
 
 function stopPlayer(): void {
+  playerTry++;
   window.clearTimeout(retryTimer);
   window.clearTimeout(stallTimer);
   window.clearTimeout(startTimer);

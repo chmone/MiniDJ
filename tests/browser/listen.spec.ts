@@ -193,6 +193,34 @@ for (const lateMs of [3500, 8000]) {
   });
 }
 
+// hls.js is fetched when the first player needs it, and a slow first load may outlast the start allowance (a new try
+// then waits for the same fetch), or a listener may stop and play again meanwhile: only the newest try makes a player,
+// so two never run at once.
+for (const meanwhile of ['the start allowance runs out', 'the listener stops and plays again'] as const) {
+  test(`hls.js arriving after ${meanwhile} makes one player, not two`, async ({ page }) => {
+    const feed = await startLiveFeed({ kbps: 128 });
+    try {
+      await countPlayers(page);
+      const allowance = meanwhile === 'the start allowance runs out';
+      await page.route('**/assets/hls.light-*.js', async (route) => {
+        await new Promise((r) => setTimeout(r, allowance ? 12500 : 3000));
+        await route.continue().catch(() => {});
+      });
+      await page.goto(`${feed.url}?player=hlsjs`); await page.getByTestId('listen-play').click();
+      if (allowance) {
+        await expect(status(page)).toHaveText('Reconnecting…', { timeout: 12000 }); // 10 s, and hls.js still on its way
+      } else {
+        await page.waitForTimeout(500);
+        await page.getByTestId('listen-play').click(); await page.getByTestId('listen-play').click(); // stop, play
+      }
+      await playing(page, 20000);
+      await page.waitForTimeout(3000);
+      expect(await players(page)).toBe(1);
+      await expect(status(page)).toHaveText('Playing');
+    } finally { await feed.close(); }
+  });
+}
+
 test('a discontinuity plays through', async ({ page }) => {
   const feed = await startLiveFeed({ kbps: 128 });
   try {
