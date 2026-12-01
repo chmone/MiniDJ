@@ -119,17 +119,23 @@ export class Recorder extends EventEmitter {
 
   /**
    * Stops the recording; resolves once every file still closing is closed (this one's, and one stopped just before, as by
-   * "Stop recording" right before quitting), or after STOP_WAIT_MS at the most.
+   * "Stop recording" right before quitting), or STOP_WAIT_MS after the call at the most: a start still waiting on a slow disk,
+   * or a slow close, goes on in the background, and quitting goes on to give the music back.
    */
   stop(): Promise<void> {
-    return this.inTurn(async () => { this.end(); }).then(() => this.closed());
+    return this.within(this.inTurn(async () => { this.end(); }).then(() => this.closed()));
   }
 
   toggle(): Promise<void> {
-    return this.inTurn(async () => {
+    return this.within(this.inTurn(async () => {
       if (this.current.on) this.end();
       else await this.begin();
-    }).then(() => this.closed());
+    }).then(() => this.closed()));
+  }
+
+  /** `p`, or STOP_WAIT_MS from now, whichever comes first. */
+  private within(p: Promise<void>): Promise<void> {
+    return Promise.race([p, new Promise<void>((resolve) => { this.setTimer(resolve, STOP_WAIT_MS); })]);
   }
 
   /** Keeps a file's close until it is done, for `closed()`. */
@@ -138,10 +144,9 @@ export class Recorder extends EventEmitter {
     void p.finally(() => this.closing.delete(p));
   }
 
-  /** Resolves once every file still closing is closed, or after STOP_WAIT_MS at the most (a slow disk goes on in the background). */
+  /** Resolves once every file still closing is closed. */
   private closed(): Promise<void> {
-    if (this.closing.size === 0) return Promise.resolve();
-    return Promise.race([Promise.all([...this.closing]).then(() => undefined), new Promise<void>((resolve) => { this.setTimer(resolve, STOP_WAIT_MS); })]);
+    return Promise.all([...this.closing]).then(() => undefined);
   }
 
   private async begin(): Promise<boolean> {

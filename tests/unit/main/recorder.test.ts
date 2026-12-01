@@ -132,6 +132,9 @@ test('starts and stops run in the order asked, and a stop waits at most a second
   expect(t.engine).toEqual([1, null, 2, null]); expect(t.r.state.on).toBe(false);
   let timers = 0; let closing = false;
   const stuck: RecordWriter = { files: ['/m/x.wav'], frames: 0, failed: new Promise(() => {}), append: () => {}, close: () => { closing = true; return new Promise(() => {}); }, endNow: () => {} };
-  const r = new Recorder({ musicDir: mkdtempSync(join(tmpdir(), 'minidj-music-')), engine: () => {}, log: () => {}, open: async () => stuck, setTimer: (fn, ms) => { timers++; expect(ms).toBe(STOP_WAIT_MS); fn(); } });
+  const r = new Recorder({ musicDir: mkdtempSync(join(tmpdir(), 'minidj-music-')), engine: () => {}, log: () => {}, open: async () => stuck, setTimer: (fn, ms) => { timers++; expect(ms).toBe(STOP_WAIT_MS); setTimeout(fn, 0); } });
   await r.start(); await r.stop(); expect(closing).toBe(true); expect(timers).toBe(1); expect(r.state.on).toBe(false);
+  // A start still waiting on a disk that does not answer: a stop asked meanwhile still comes back within its second.
+  const hung = new Recorder({ musicDir: mkdtempSync(join(tmpdir(), 'minidj-music-')), engine: () => {}, log: () => {}, mkdir: () => new Promise(() => {}), setTimer: (fn) => setTimeout(fn, 0) });
+  void hung.start(); await hung.stop(); expect(hung.state.on).toBe(false);
 });
