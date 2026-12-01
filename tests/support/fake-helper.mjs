@@ -4,7 +4,7 @@
 //   { "cable": "on" | "off" | "absent", "sessions": [{ pid, exe, device, deviceId, active }],
 //     "calls": [[...args]], "defaultIsCable": false, "fallback"?: string | null,
 //     "guardFails"?: boolean, "guardStuck"?: boolean, "guards"?: [pid], "guardEnds"?: ['stopped' | 'parent' | 'heartbeat'],
-//     "keyPids"?: [pid], "keyConfigs"?: [{ switchOn, entries: [{ k, m, nl }] }] }
+//     "keyPids"?: [pid], "keyConfigs"?: [{ switchOn, entries: [{ k, m, nl }] }], "cornerHud"?: boolean }
 // Every run appends its arguments to `calls`; each watching guard adds its process id to `guards`,
 // and how it ended to `guardEnds`; each `keys` adds its process id to `keyPids`, and every
 // configuration it accepts to `keyConfigs`. `keys` prints whatever is appended to the file named by
@@ -208,6 +208,7 @@ const commands = {
     place(state);
     return [EXIT_OK, { pids }];
   },
+  'corner-hud undefined': (state) => [EXIT_OK, { running: state.cornerHud === true }],
   'audio defaults': (state) => {
     if (args[2] !== 'avoid-cable') return [EXIT_FAILED, { error: 'not implemented' }];
     // As the real one: a default that is the cable moves to the fallback, which is reported either way.

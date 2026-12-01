@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs the Windows proofs (P1 to P21) against a built helper:
+// Runs the Windows proofs (P1 to P22) against a built helper:
 //
 //   node tests/windows/proofs.mjs [--this-machine-is-throwaway] <path-to-minidj-helper.exe>
 //
@@ -635,6 +635,8 @@ async function guardScene(ctx) {
 
 const NUMLOCK_READ = '[console]::NumberLock';
 const NUMLOCK_TOGGLE = "(New-Object -ComObject WScript.Shell).SendKeys('{NUMLOCK}')";
+/** Holds the Corner HUD's single-instance mutex, as the Corner HUD does while it runs, until it is ended. */
+const HOLD_CORNER_HUD = "$m = [System.Threading.Mutex]::new($true, 'Local\\VoicemeeterCornerHUD_OneInstance'); 'held'; Start-Sleep -Seconds 60";
 
 /** Num Lock as PowerShell sees it, in a fresh process: the source the helper is checked against. */
 async function readNumLock(ctx) {
@@ -1185,6 +1187,25 @@ const PROOFS = [
       return {
         pass: numLockOn && out.code === 0 && keysOk && witnessOk,
         detail: `ready numLockOff ${s.ready.numLockOff} (PowerShell: Num Lock ${s.independent ? 'on' : 'off'}); keys printed: ${keysText(out.keys)}; witness saw: ${witnessText(out.witness)}`,
+      };
+    },
+  },
+  {
+    id: 'P22',
+    name: "corner-hud sees the Corner HUD's single-instance mutex, and only while it is held",
+    required: true,
+    limitS: 60,
+    async run(ctx) {
+      const before = await ctx.helper(['corner-hud']);
+      const holder = ctx.spawn('pwsh holding the mutex', 'pwsh', ['-NoProfile', '-NonInteractive', '-Command', HOLD_CORNER_HUD]);
+      if (!(await holder.waitFor((l) => l.text.trim() === 'held', 15000))) throw new Precondition(`PowerShell did not take the mutex: ${holder.summary()}`);
+      const during = await ctx.helper(['corner-hud']);
+      holder.kill(); await Promise.race([holder.done, ctx.sleep(5000)]);
+      const after = await ctx.helper(['corner-hud']);
+      const says = (r, running) => r.code === 0 && r.json?.running === running;
+      return {
+        pass: says(before, false) && says(during, true) && says(after, false),
+        detail: `before: ${resultText(before)}; while PowerShell held it: ${resultText(during)}; after: ${resultText(after)}`,
       };
     },
   },
