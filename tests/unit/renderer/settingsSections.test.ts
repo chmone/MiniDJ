@@ -1,7 +1,9 @@
 import { expect, test } from 'vitest';
 import { SettingsPage } from '../../../src/renderer/settings/SettingsPage';
 import { SECTIONS, type SectionProps } from '../../../src/renderer/settings/sections';
-import { sanitizeSettings } from '../../../src/shared/settings';
+import { KeyInspector, KeyPicture, MacroKeys } from '../../../src/renderer/settings/sections/keys';
+import { MUSIC_ACTIONS } from '../../../src/shared/actions';
+import { DEFAULT_SETTINGS, KEYPAD_KEYS, MACRO_KEYS, sanitizeSettings } from '../../../src/shared/settings';
 import type { SettingsInfo } from '../../../src/shared/settingsInfo';
 import type { AppState } from '../../../src/shared/state';
 import { markup, options, selected, tag, text } from './markup';
@@ -14,10 +16,10 @@ const props = (o: Partial<SectionProps> = {}): SectionProps => ({ settings: sani
 const render = (id: string, o?: Partial<SectionProps>) => markup(SECTIONS.find((s) => s.id === id)!.Component, props(o));
 
 test('the page: its sections down the left in order, the first one open', () => {
-  expect(SECTIONS.map((s) => [s.id, s.title])).toEqual([['feel', 'Feel'], ['sound', 'Sound'], ['apps', 'Apps'], ['recording', 'Recording'], ['general', 'General'], ['about', 'About']]);
+  expect(SECTIONS.map((s) => [s.id, s.title])).toEqual([['keys', 'Keys'], ['feel', 'Feel'], ['sound', 'Sound'], ['apps', 'Apps'], ['recording', 'Recording'], ['general', 'General'], ['about', 'About']]);
   const html = markup(SettingsPage, props());
-  expect(tag(html, 'settings-root')).not.toBe(''); expect(tag(html, 'section-feel')).toContain('class="on"'); expect(text(html, 'section-sound')).toBe('Sound');
-  expect(html).toContain('<h1>Feel</h1>');
+  expect(tag(html, 'settings-root')).not.toBe(''); expect(tag(html, 'section-keys')).toContain('class="on"'); expect(text(html, 'section-sound')).toBe('Sound');
+  expect(html).toContain('<h1>Keys</h1>');
 });
 test('Feel: each slider shows its value, and its range lets every default be set', () => {
   const html = render('feel');
@@ -68,4 +70,32 @@ test('About: the version, VB-CABLE as donationware with its address, and where t
   const html = render('about');
   expect(text(html, 'about-version')).toBe('MiniDJ 0.2.0'); expect(html).toContain('VB-CABLE is made by VB-Audio. It is donationware: '); expect(text(html, 'about-vb-cable')).toBe('www.vb-cable.com');
   expect(text(html, 'about-log')).toBe("MiniDJ's log is %APPDATA%\\MiniDJ\\minidj.log.");
+});
+test('Keys: the keypad as the guide draws it, each key with its action, its * line, and the layer key with its hold line', () => {
+  const html = markup(KeyPicture, { settings: sanitizeSettings(null), selected: '9', onSelect: () => {} });
+  expect([...html.matchAll(/data-testid="cap-([^"]+)"/g)].map((m) => m[1]).sort()).toEqual([...KEYPAD_KEYS].sort());
+  expect(text(html, 'cap-9')).toContain('Highs +1.92 dB'); expect(text(html, 'capline-9-*')).toBe('* Highs +6 dB'); expect(text(html, 'capline-/-*')).toBe('* —');
+  expect(text(html, 'caphold-*')).toBe('Hold: * line'); expect(tag(html, 'capline-*-*')).toBe('');
+  expect(tag(html, 'cap-9')).toMatch(/class="cap selected"/); expect(html).toContain('Off arms the keys');
+});
+test("Keys: the chosen key's dropdowns, a layer key's note, and every action in each list", () => {
+  const s = sanitizeSettings(null);
+  let html = markup(KeyInspector, { settings: s, keyId: '9', patch: () => {} });
+  expect(html).toContain('<h2>Key 9</h2>'); expect(selected(html, 'key-press')).toBe('high_up'); expect(selected(html, 'key-layer-*')).toBe('high_up_big');
+  expect(options(html, 'key-press')[0]).toEqual(['none', 'No assignment']); expect(options(html, 'key-press')).toHaveLength(1 + MUSIC_ACTIONS.length);
+  html = markup(KeyInspector, { settings: s, keyId: '*', patch: () => {} });
+  expect(text(html, 'key-layer-*-note')).toBe('Held, it gives the other keys their * line.'); expect(tag(html, 'key-layer-*')).toBe('');
+});
+test('Keys: a key given twice is marked on both caps and named in the inspector', () => {
+  const s = sanitizeSettings({ musicKeys: { ...DEFAULT_SETTINGS.musicKeys, '8': 'clutch' } });
+  const pic = markup(KeyPicture, { settings: s, selected: '8', onSelect: () => {} });
+  expect(tag(pic, 'cap-8')).toMatch(/\bdup\b/); expect(tag(pic, 'cap-+')).toMatch(/\bdup\b/); expect(tag(pic, 'cap-5')).not.toMatch(/\bdup\b/);
+  expect(text(markup(KeyInspector, { settings: s, keyId: '8', patch: () => {} }), 'key-press-dups')).toBe('Also on +');
+});
+test('Keys: the macro keys, dimmed while they are off, each with its dropdown', () => {
+  let html = markup(MacroKeys, { settings: sanitizeSettings(null), patch: () => {} });
+  expect(tag(html, 'macro-switch')).toContain('aria-checked="false"'); expect(text(html, 'macro-switch')).toContain('Ctrl + keypad, Ctrl+Home and F13 to F24');
+  expect([...html.matchAll(/<select[^>]*data-testid="macro-([^"]+)"/g)].map((m) => m[1])).toEqual([...MACRO_KEYS]); expect(tag(html, 'macros')).toMatch(/\bdim\b/);
+  html = markup(MacroKeys, { settings: sanitizeSettings({ macroKeys: true, musicMacroKeys: { f13: 'clutch' } }), patch: () => {} });
+  expect(tag(html, 'macros')).not.toMatch(/\bdim\b/); expect(selected(html, 'macro-f13')).toBe('clutch'); expect(text(html, 'macro-f13-dups')).toBe('Also on +');
 });

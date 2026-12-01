@@ -8,6 +8,7 @@ import { aboutSection } from './sections/about';
 import { appsSection } from './sections/apps';
 import { feelSection } from './sections/feel';
 import { generalSection } from './sections/general';
+import { keysSection } from './sections/keys';
 import { recordingSection } from './sections/recording';
 import { soundSection } from './sections/sound';
 
@@ -36,6 +37,7 @@ export interface SettingsSection {
  * here; its fields need nothing more than `patch` once `sanitizeSettings` keeps them.
  */
 export const SECTIONS: readonly SettingsSection[] = [
+  keysSection,
   feelSection,
   soundSection,
   appsSection,
