@@ -40,6 +40,14 @@ test('Sound: the cable offered by its short name, other inputs by theirs, the ou
   html = render('sound', { state: { ...STATE, routing: { ...STATE.routing, problem: 'not-set-up' } } });
   expect(text(html, 'sound-no-cable')).toBe('MiniDJ is not using VB-CABLE on this PC. Run MiniDJ Setup again to use it.');
 });
+test('Sound: another input than the cable says that Spotify then plays straight to the speakers; the cable says nothing', () => { // the whole-step review, I-3
+  const note = 'With this input, Spotify plays straight to your speakers, not through MiniDJ, and MiniDJ plays what comes from this input. Choose VB-CABLE to send Spotify through MiniDJ again.';
+  let html = render('sound', { settings: sanitizeSettings({ musicInputMatch: 'Microphone (USB Mic)' }) });
+  expect(selected(html, 'sound-input')).toBe('Microphone (USB Mic)'); expect(text(html, 'sound-input-note')).toBe(note); expect(tag(html, 'sound-input-note')).toContain('warning');
+  // A setting typed into settings.json that is not offered is still another input.
+  html = render('sound', { settings: sanitizeSettings({ musicInputMatch: 'Line In' }) }); expect(text(html, 'sound-input-note')).toBe(note);
+  for (const match of ['CABLE Output', 'CABLE Output (VB-Audio Virtual Cable)']) expect(text(render('sound', { settings: sanitizeSettings({ musicInputMatch: match }) }), 'sound-input-note'), match).toBeNull();
+});
 test('Apps: the apps making sound, then the chosen ones not running, never MiniDJ itself', () => {
   let html = render('apps', { settings: sanitizeSettings({ routedApps: ['Spotify.exe', 'Old.exe'] }) });
   expect(tag(html, 'apps-routing')).toContain('aria-checked="true"');

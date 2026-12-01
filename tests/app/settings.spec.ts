@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join, resolve } from 'node:path';
 import type { Settings } from '../../src/shared/settings';
+import type { AppState } from '../../src/shared/state';
 import { launchApp, type AppHandle } from '../support/launch';
 
 const LONG = { timeout: 15000 };
@@ -127,5 +128,27 @@ test("the other steps' sections change their settings as their own controls do",
     const p = await open(h);
     await p.getByTestId('section-loops').click(); await p.getByTestId('loops-end').selectOption('continue'); await expect.poll(async () => (await settingsOf(h)).loopEnd, LONG).toBe('continue');
     await p.getByTestId('section-streaming').click(); await p.getByTestId('stream-kbps').selectOption('320'); await expect.poll(async () => (await settingsOf(h)).stream.kbps, LONG).toBe(320);
+  } finally { await h.close(); }
+});
+
+// The whole-step review, I-3: an input other than VB-CABLE left Spotify sent into a cable nothing listened to. (In a test
+// run the engine hears the fake device whatever the setting says; routing follows the setting, as in a real run.)
+test('another input than the cable gives Spotify back to the speakers and says so; choosing the cable again sends it through MiniDJ', async () => {
+  const f = fake([{ pid: 10, exe: 'Spotify.exe', active: true }]); const h = await launchApp({ env: f.env });
+  const calls = () => (f.read().calls as string[][]).map((c) => c.join(' '));
+  try {
+    await expect.poll(() => calls().includes('audio route set --pid 10'), LONG).toBe(true);
+    const p = await open(h); await p.getByTestId('section-sound').click(); await expect(p.getByTestId('sound-input-note')).toHaveCount(0);
+    let from = calls().length;
+    await p.getByTestId('sound-input').selectOption('Fake Audio Input 1');
+    await expect.poll(async () => (await settingsOf(h)).musicInputMatch, LONG).toBe('Fake Audio Input 1');
+    await expect.poll(() => f.read().cable, LONG).toBe('off'); expect(calls().slice(from)).toContain('audio route clear --pid 10');
+    await expect(p.getByTestId('sound-input-note')).toHaveText('With this input, Spotify plays straight to your speakers, not through MiniDJ, and MiniDJ plays what comes from this input. Choose VB-CABLE to send Spotify through MiniDJ again.');
+    expect((await h.main<AppState>('__minidj.bus.appState')).routing).toMatchObject({ holding: false, apps: [], problem: null });
+    // Nothing takes the cable again while the other input is chosen (routing decides every 0.5 s: 2.5 s is five decisions).
+    from = calls().length; await new Promise((r) => setTimeout(r, 2500)); expect(calls().slice(from).filter((c) => c.startsWith('audio cable on') || c.startsWith('audio route set'))).toEqual([]);
+    from = calls().length; await p.getByTestId('sound-input').selectOption('CABLE Output');
+    await expect.poll(() => calls().slice(from).includes('audio route set --pid 10'), LONG).toBe(true); expect(f.read().cable).toBe('on');
+    await expect(p.getByTestId('sound-input-note')).toHaveCount(0);
   } finally { await h.close(); }
 });

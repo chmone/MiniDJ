@@ -1,14 +1,19 @@
+import { listensToCable } from '../../../shared/settings';
 import { Choice } from '../controls';
 import type { SectionProps, SettingsSection } from '../sections';
 
 /** The input setting that finds the cable's recording side, whatever Windows numbers it. */
 const CABLE_MATCH = 'CABLE Output';
 
-/** Where the music comes from and where it plays; the cable is offered as an input only, by its short name. */
+/**
+ * Where the music comes from and where it plays; the cable is offered as an input only, by its short name. With
+ * another input, MiniDJ sends nothing into the cable (src/main/routing.ts), and the page says what that means.
+ */
 function SoundSection({ settings, info, state, patch }: SectionProps) {
   const inputs = [{ value: CABLE_MATCH, label: 'VB-CABLE (CABLE Output)' }];
-  for (const name of info?.inputs ?? []) if (!name.toLowerCase().includes('cable output')) inputs.push({ value: name, label: name });
+  for (const name of info?.inputs ?? []) if (!listensToCable(name)) inputs.push({ value: name, label: name });
   if (!inputs.some((o) => o.value === settings.musicInputMatch)) inputs.push({ value: settings.musicInputMatch, label: settings.musicInputMatch });
+  const otherInput = !listensToCable(settings.musicInputMatch);
 
   // A chosen output that is not there is still offered, as itself; it is said to be missing only once the
   // window knows the devices.
@@ -29,6 +34,11 @@ function SoundSection({ settings, info, state, patch }: SectionProps) {
       <div className="group devices">
         <Choice label="Music comes from" note="Normally VB-CABLE: it brings your apps' sound to MiniDJ." value={settings.musicInputMatch} options={inputs} testId="sound-input"
           onChange={(v) => patch({ musicInputMatch: v })} />
+        {otherInput && (
+          <p className="status warning" data-testid="sound-input-note">
+            With this input, Spotify plays straight to your speakers, not through MiniDJ, and MiniDJ plays what comes from this input. Choose VB-CABLE to send Spotify through MiniDJ again.
+          </p>
+        )}
         <p className="status" data-testid="sound-in-use">Now in use: {inUse ? <span className="value">{inUse}</span> : 'nothing yet'}</p>
         <Choice label="Play on" note="Where you hear MiniDJ." value={chosen ?? ''} options={outputs} testId="sound-output" onChange={(v) => patch({ outputDevice: v === '' ? null : v })} />
         {missing && <p className="status warning" data-testid="sound-output-note">Playing on the Windows default until it is back.</p>}

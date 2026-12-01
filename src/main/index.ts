@@ -3,7 +3,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { homedir, release } from 'node:os';
 import { dirname, join } from 'node:path';
 import { handleAppProtocol, registerAppScheme } from './appProtocol';
-import type { Settings } from '../shared/settings';
+import { listensToCable, type Settings } from '../shared/settings';
 import type { EngineState } from '../shared/state';
 import type { AppCommand } from './bus';
 import { Bus } from './bus';
@@ -87,11 +87,11 @@ function musicFolder(): string {
  * no guard, and no routing either. Returns the shutdown step that gives the music back to the
  * speakers, and whether the cable may be on at this moment (for the end of the Windows session).
  */
-function routeThroughCable(bus: Bus, helper: HelperCommand | null, o: { routedApps: () => string[]; enabled: () => boolean; beatFile: string; events: (text: string) => void }): { giveBack: () => Promise<void>; cableMayBeOn: () => boolean } {
+function routeThroughCable(bus: Bus, helper: HelperCommand | null, o: { routedApps: () => string[]; enabled: () => boolean; cableInput: () => boolean; beatFile: string; events: (text: string) => void }): { giveBack: () => Promise<void>; cableMayBeOn: () => boolean } {
   const ctl: AudioCtl = helper ? new HelperAudioCtl(helper) : new NullAudioCtl();
   // The guard is fed beats that are bad only while the cable may be on and no audio has flowed for a while.
   let guard: GuardClient | null = null;
-  const routing = new RoutingManager(ctl, { routedApps: o.routedApps, enabled: o.enabled, guarded: () => guard?.guarded ?? true, micAccess: microphoneAccess, events: o.events });
+  const routing = new RoutingManager(ctl, { routedApps: o.routedApps, enabled: o.enabled, cableInput: o.cableInput, guarded: () => guard?.guarded ?? true, micAccess: microphoneAccess, events: o.events });
   const audio = new AudioClock();
   bus.on('engine', (s: EngineState | null, stale: boolean) => audio.onEngine(!!s?.audioFlowing && !stale));
   let guardTimer: ReturnType<typeof setInterval> | null = null;
@@ -418,8 +418,10 @@ function start(): void {
     // MiniDJ may use the cable. Setup is the only thing that installs the cable.
     const testApps = testMode ? process.env.MINIDJ_ROUTED_APPS : undefined;
     const routedApps = () => (testApps !== undefined ? testApps.split(',').map((a) => a.trim()).filter((a) => a !== '') : current.routedApps);
+    // Only while the input setting is the cable are apps sent into it: with another input chosen, Spotify plays
+    // straight to the speakers (in a test run the engine hears MINIDJ_INPUT_MATCH, standing in for the cable).
     const routed = cableAllowed
-      ? routeThroughCable(bus, helper, { routedApps, enabled: () => current.routingOn, beatFile: join(app.getPath('userData'), 'guard.beat'), events: (text) => log.write('info', `Routing: ${text}`) })
+      ? routeThroughCable(bus, helper, { routedApps, enabled: () => current.routingOn, cableInput: () => listensToCable(current.musicInputMatch), beatFile: join(app.getPath('userData'), 'guard.beat'), events: (text) => log.write('info', `Routing: ${text}`) })
       : null;
     if (routed) cableMayBeOn = routed.cableMayBeOn;
     bus.on('command', (c: AppCommand) => {
@@ -492,7 +494,8 @@ function start(): void {
       const prev = current;
       current = next;
       if (JSON.stringify(next.feel) !== JSON.stringify(prev.feel)) bus.engineCommand({ cmd: 'feel', feel: next.feel });
-      if (next.musicInputMatch !== prev.musicInputMatch) bus.engineCommand({ cmd: 'inputMatch', match: engineInputMatch(next.musicInputMatch, cableAllowed) });
+      // As at start: in a test run the engine goes on hearing MINIDJ_INPUT_MATCH (the stand-in for the cable).
+      if (next.musicInputMatch !== prev.musicInputMatch) bus.engineCommand({ cmd: 'inputMatch', match: inputMatch() });
       // The tape's choices reach the engine at once (and each new engine starts with them, above).
       if (next.loopEnd !== prev.loopEnd || next.holdLatch !== prev.holdLatch) bus.engineCommand({ cmd: 'tape', loopEnd: next.loopEnd, holdLatch: next.holdLatch });
       // The step sizes and the output device reach the engine at once (and each new engine starts with them, above).

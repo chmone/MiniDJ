@@ -805,3 +805,43 @@ test('a take-hold after a wake that works on a quick retry is told as the wake',
   for (; t <= 3000; t += 500) { m.onEngine(eng(true)); await m.tick(); }
   expect(m.state.holding).toBe(true); expect(events[events.length - 1]).toBe('took hold of the cable: Windows has woken up');
 });
+
+// The whole-step review of recording and settings, I-3: an input other than VB-CABLE chosen under "Music comes from"
+// left Spotify sent into a cable nothing listened to. Routing sends nothing into the cable while the engine listens to
+// another input, and takes the cable again once it listens to the cable.
+
+test('an input other than the cable lets go (routes cleared, then the cable off) and takes nothing; back on the cable it takes hold once the engine flows', async () => {
+  const f = new Fake(); f.sessionsNow = [spotify()]; let cable = true; const clock = { t: 0 }; const events: string[] = [];
+  const m = new RoutingManager(f, { routedApps: () => ['spotify.exe'], enabled: () => true, cableInput: () => cable, now: () => clock.t, log: () => {}, events: (e) => events.push(e) });
+  await m.start(); m.onEngine(eng(true)); await m.tick(); expect(f.calls).toContain('set 10');
+  f.calls.length = 0; cable = false; clock.t = 500; await m.tick();
+  expect(f.calls).toEqual(['clear 10', 'off']); expect(m.state).toEqual({ cable: 'off', holding: false, apps: [], problem: null });
+  f.sessionsNow = [spotify()]; // its route cleared, Spotify plays on the speakers again
+  // Not even the thirty-second retry takes the cable while another input is heard, and nothing is named a problem.
+  for (clock.t = 1000; clock.t <= 70000; clock.t += 500) { m.onEngine(eng(true)); await m.tick(); }
+  expect(f.calls).toEqual(['clear 10', 'off']); expect(m.state.problem).toBeNull();
+  cable = true; clock.t = 70500; await m.tick();
+  expect(f.cable).toBe('on'); expect(m.state).toMatchObject({ holding: true, problem: null });
+  clock.t = 72500; await m.tick(); expect(f.calls).toContain('set 10');
+  expect(events.filter((e) => !e.startsWith('cleared'))).toEqual([
+    'took hold of the cable: MiniDJ started', 'let go of the cable: MiniDJ listens to another input than the cable', 'took hold of the cable: MiniDJ listens to the cable again',
+  ]);
+});
+
+test('started while the engine listens to another input, routing never switches the cable on, and switches off a cable it finds on', async () => {
+  const f = new Fake(); f.cable = 'on'; f.sessionsNow = [spotify()]; const clock = { t: 0 };
+  const m = new RoutingManager(f, { routedApps: () => ['spotify.exe'], enabled: () => true, cableInput: () => false, now: () => clock.t, log: () => {} });
+  await m.start(); expect(f.calls).toEqual(['off']);
+  for (clock.t = 500; clock.t <= 40000; clock.t += 500) { m.onEngine(eng(true)); await m.tick(); }
+  expect(f.calls).toEqual(['off']); expect(m.state).toEqual({ cable: 'off', holding: false, apps: [], problem: null });
+});
+
+test('another input chosen while the engine has stopped takes nothing when the engine flows again', async () => {
+  const f = new Fake(); let cable = true; const clock = { t: 0 };
+  const m = new RoutingManager(f, { routedApps: () => ['spotify.exe'], enabled: () => true, cableInput: () => cable, now: () => clock.t, log: () => {} });
+  await m.start(); m.onEngine(eng(true)); await m.tick();
+  clock.t = 500; m.onEngine(null); await m.tick(); expect(f.cable).toBe('off');
+  cable = false; f.calls.length = 0;
+  for (clock.t = 1000; clock.t <= 10000; clock.t += 500) { m.onEngine(eng(true)); await m.tick(); }
+  expect(f.calls).toEqual([]); expect(m.state.holding).toBe(false);
+});
