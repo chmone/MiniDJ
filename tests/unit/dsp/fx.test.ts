@@ -69,6 +69,43 @@ test('a held high-pass sweep thins steadily, and released it comes back', () => 
   expect(Math.abs(toneDb(win(l, 0.9, 1.0), 5000, SR) - toneDb(win(dry, 0.9, 1.0), 5000, SR))).toBeLessThan(0.5);
   expect(s.active).toBe(false);
 });
+/** The sweep as it was before m-6: the cutoff worked out on every frame, for each channel. */
+class SweepEveryFrame {
+  private readonly fl = new Svf(); private readonly fr = new Svf(); private held = false; private at = 0;
+  constructor(private readonly lowPass: boolean) {}
+  setHeld(held: boolean) { if (held && !this.held && this.at === 0) { this.fl.reset(); this.fr.reset(); } this.held = held; }
+  process(l: Float32Array, r: Float32Array, frames: number) {
+    if (!this.held && this.at === 0) return;
+    const open = this.lowPass ? 20000 : 20, ratio = (this.lowPass ? 300 : 3000) / open;
+    for (let i = 0; i < frames; i++) {
+      this.at = this.held ? Math.min(1, this.at + 1 / (2 * SR)) : Math.max(0, this.at - 1 / (0.5 * SR));
+      const hz = open * ratio ** this.at;
+      if (this.lowPass) { this.fl.setLowpass(hz, 1.2, SR); this.fr.setLowpass(hz, 1.2, SR); } else { this.fl.setHighpass(hz, 1.2, SR); this.fr.setHighpass(hz, 1.2, SR); }
+      const wet = Math.min(1, this.at / 0.05), xl = l[i]!, xr = r[i]!;
+      l[i] = xl + wet * (this.fl.process(xl) - xl); r[i] = xr + wet * (this.fr.process(xr) - xr);
+    }
+    this.fl.flushDenormals(); this.fr.flushDenormals();
+    if (!this.held && this.at === 0) { this.fl.reset(); this.fr.reset(); }
+  }
+}
+test('each sweep works out its cutoff once every 16 frames for both channels, and sounds as it did working it out twice a frame', () => { // m-6
+  let seed = 7; const noise = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 2 ** 31 - 1; };
+  const x = Float32Array.from({ length: 4 * SR }, () => 0.25 * noise()), y = Float32Array.from({ length: 4 * SR }, () => 0.25 * noise());
+  for (const kind of ['lp', 'hp'] as const) {
+    const now = new Sweep(SR, kind), then = new SweepEveryFrame(kind === 'lp');
+    const a = { l: x.slice(), r: y.slice() }, b = { l: x.slice(), r: y.slice() };
+    for (const [fx, o] of [[now, a], [then, b]] as const) {
+      fx.setHeld(true); run(fx, o.l, o.r, 0, 2.5 * SR); fx.setHeld(false); run(fx, o.l, o.r, 2.5 * SR, 3 * SR); // down, held at the far end, back
+      fx.setHeld(true); run(fx, o.l, o.r, 3 * SR, 3.2 * SR); fx.setHeld(false); run(fx, o.l, o.r, 3.2 * SR, 4 * SR); // pressed again on the way back
+    }
+    for (const ch of ['l', 'r'] as const) {
+      const diff = a[ch].map((v, i) => v - b[ch][i]!);
+      expect(rmsDb(diff) - rmsDb(b[ch]), `${kind} ${ch}`).toBeLessThan(-62); // the difference over 60 dB below the sound
+      expect(diff.reduce((m, v) => Math.max(m, Math.abs(v)), 0), `${kind} ${ch}`).toBeLessThan(0.002);
+    }
+    expect(a.l.subarray(3.9 * SR)).toEqual(x.subarray(3.9 * SR)); // back at open, untouched
+  }
+});
 test('the bass kill removes 50 Hz by 30 dB within 50 ms and leaves 1 kHz alone, and lets it back within 50 ms', () => {
   const k = new BassKill(SR); const a = sine(50, 0.25, SR), b = sine(1000, 0.25, SR); const l = a.map((x, i) => x + b[i]!), r = l.slice(); const dry = l.slice();
   k.setHeld(true); run(k, l, r, 0, 0.25 * SR); k.setHeld(false); run(k, l, r, 0.25 * SR, SR);
