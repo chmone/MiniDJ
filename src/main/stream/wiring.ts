@@ -10,7 +10,7 @@ import { SegmentStore } from '../../stream/hls';
 import type { AppCommand, Bus } from '../bus';
 import type { SettingsStore } from '../settingsStore';
 import { GoLive } from './goLive';
-import { lanAddressNow, tunnelProgram, tunnelReadyMs } from './hooks';
+import { lanAddressNow, tunnelLauncher, tunnelProgram, tunnelReadyMs } from './hooks';
 import { StreamServer } from './server';
 import { cleanUpLeftoverTunnel, Tunnel } from './tunnel';
 
@@ -48,7 +48,10 @@ export function attachStreaming(o: StreamingOptions): Streaming {
     .then(() => cleanUpLeftoverTunnel(pidFile, program))
     .then((ended) => { if (ended) o.log('Go Live: ended a link program left from an earlier run'); })
     .catch((e: unknown) => warn('ending a link program left from an earlier run', e));
-  const tunnel = new Tunnel({ program, homeDir: join(o.userData, 'tunnel-home'), pidFile, readyMs: tunnelReadyMs(o.env), env: o.env, waitFor: leftover });
+  // R-s7's fallback: a packaged MiniDJ on Windows starts cloudflared through the helper, in a Windows job that ends it
+  // with MiniDJ however MiniDJ ends; elsewhere it starts directly.
+  const launcher = tunnelLauncher({ program, resourcesPath: o.resourcesPath, packaged: o.packaged, platform: process.platform });
+  const tunnel = new Tunnel({ program, homeDir: join(o.userData, 'tunnel-home'), pidFile, readyMs: tunnelReadyMs(o.env), env: o.env, waitFor: leftover, launcher });
   const pageDir = join(o.appPath, 'out', 'listen');
   const goLive = new GoLive({
     makeStore: () => new SegmentStore(),

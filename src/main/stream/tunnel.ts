@@ -1,6 +1,8 @@
 // Runs cloudflared as a Cloudflare quick tunnel to the stream's loopback socket, reads its link, and ends it.
 // It runs as an ordinary child of MiniDJ's main process (not detached), so Windows ends it with MiniDJ through
-// the job Node puts its children in (R-s7); its process id waits in a file while it runs, so the next start can
+// the job Node puts its children in (R-s7); a packaged MiniDJ on Windows starts it through the helper instead, in a
+// job of the helper's own that ends it when MiniDJ ends however it ends (R-s7's fallback, after the runner saw
+// cloudflared outlive a killed MiniDJ). Its process id waits in a file while it runs, so the next start can
 // end one left over, and the app's last moment ends any still running. Its output stays in memory (the last 50
 // lines) and is written nowhere; its home folder is its own, so a user's own .cloudflared set-up is never read,
 // and no TUNNEL_* variable reaches it (R-p12). While its link is up, cloudflared's own readiness answer (on a
@@ -30,6 +32,27 @@ export interface TunnelOptions {
   env?: NodeJS.ProcessEnv;
   /** Waited for before the first start: the clean-up of a program left from an earlier run. */
   waitFor?: Promise<unknown>;
+  /**
+   * R-s7's fallback (a packaged MiniDJ on Windows): the helper that starts the program in a Windows job of its own,
+   * which ends it when MiniDJ ends however it ends (`tunnel run`; a .mjs stand-in runs with this executable as Node).
+   * Absent or null: the program is started directly.
+   */
+  launcher?: string | null;
+}
+
+/** The launcher's first line: the program's process id, or why the program could not start; null for anything else. */
+export function parseLaunchReport(line: string): { pid: number } | { error: string; missing: boolean } | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const r = value as Record<string, unknown>;
+  if (typeof r.pid === 'number' && Number.isInteger(r.pid) && r.pid > 0) return { pid: r.pid };
+  if (typeof r.error === 'string') return { error: r.error, missing: r.missing === true };
+  return null;
 }
 
 /** The program's lines kept in memory. */
@@ -199,8 +222,12 @@ export class Tunnel extends EventEmitter {
     env.HOME = this.o.homeDir;
     env.USERPROFILE = this.o.homeDir;
     const args = ['tunnel', '--no-autoupdate', '--metrics', METRICS_AT, '--url', localUrl];
-    const script = program.toLowerCase().endsWith('.mjs');
-    if (script) env.ELECTRON_RUN_AS_NODE = '1';
+    // Through the launcher (R-s7's fallback) the program runs in a Windows job of its own that ends it when MiniDJ,
+    // the launcher's parent, ends; the launcher gives it this environment, its arguments and its own output as they are.
+    const launcher = this.o.launcher ?? null;
+    const [file, fileArgs] = launcher === null ? [program, args] : [launcher, ['tunnel', 'run', '--parent', String(process.pid), '--program', program, '--', ...args]];
+    const isScript = (p: string) => p.toLowerCase().endsWith('.mjs');
+    if (isScript(program) || isScript(file)) env.ELECTRON_RUN_AS_NODE = '1';
     this.lines = [];
     const t0 = performance.now();
 
@@ -220,7 +247,7 @@ export class Tunnel extends EventEmitter {
       };
       let child: ChildProcess;
       try {
-        child = spawn(script ? process.execPath : program, script ? [program, ...args] : args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        child = spawn(isScript(file) ? process.execPath : file, isScript(file) ? [file, ...fileArgs] : fileArgs, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
       } catch (e) {
         finish(spawnProblem(e));
         return;
@@ -232,11 +259,9 @@ export class Tunnel extends EventEmitter {
       if (child.pid === undefined) return;
       runningChildren.add(child);
       this.child = child;
-      try {
-        writeFileSync(this.o.pidFile, String(child.pid));
-      } catch {
-        // The app's own end still ends it.
-      }
+      // The pid file holds the program's own process id: started directly, the child's; through the launcher, the
+      // one it reports first.
+      if (launcher === null) this.writePidFile(child.pid);
       const onLine = (line: string) => {
         this.lines.push(line);
         if (this.lines.length > TUNNEL_LINES_KEPT) this.lines.splice(0, this.lines.length - TUNNEL_LINES_KEPT);
@@ -250,7 +275,20 @@ export class Tunnel extends EventEmitter {
         // Once its link is up (and its metrics port known), its connection to Cloudflare is watched.
         if (ready && metricsPort !== null) this.watchConnection(child, metricsPort);
       };
-      createInterface({ input: child.stdout! }).on('line', onLine);
+      // Through the launcher, its own first line comes before anything of the program's: the program's process id, or
+      // why the program could not start (missing, or blocked).
+      let reported = launcher === null;
+      createInterface({ input: child.stdout! }).on('line', (line) => {
+        if (reported) {
+          onLine(line);
+          return;
+        }
+        reported = true;
+        const report = parseLaunchReport(line);
+        if (report === null) onLine(line);
+        else if ('pid' in report) this.writePidFile(report.pid);
+        else finish({ ok: false, problem: report.missing ? 'tunnel-missing' : 'tunnel-blocked', detail: scrubTunnelLine(report.error) });
+      });
       createInterface({ input: child.stderr! }).on('line', onLine);
       child.once('exit', (code) => {
         runningChildren.delete(child);
@@ -390,6 +428,14 @@ export class Tunnel extends EventEmitter {
       if (/\bERR\b|error=/i.test(line)) return scrubTunnelLine(line.trim());
     }
     return null;
+  }
+
+  private writePidFile(pid: number): void {
+    try {
+      writeFileSync(this.o.pidFile, String(pid));
+    } catch {
+      // The app's own end still ends it.
+    }
   }
 
   private removePidFile(): void {

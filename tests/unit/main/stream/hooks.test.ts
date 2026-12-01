@@ -1,6 +1,15 @@
 import { expect, test } from 'vitest';
-import { lanAddressNow, tunnelProgram, tunnelReadyMs } from '../../../../src/main/stream/hooks';
+import { lanAddressNow, tunnelLauncher, tunnelProgram, tunnelReadyMs } from '../../../../src/main/stream/hooks';
 const test1 = { MINIDJ_TEST: '1' };
+test('R-s7’s fallback: a packaged MiniDJ on Windows starts cloudflared through the helper, when it is there; elsewhere, or a stand-in, directly', () => {
+  const base = { program: 'C:\\MiniDJ\\resources\\bin\\cloudflared.exe', resourcesPath: 'C:\\MiniDJ\\resources', packaged: true, platform: 'win32' as const, exists: () => true };
+  expect(tunnelLauncher(base)).toMatch(/resources[\\/]bin[\\/]minidj-helper\.exe$/);
+  expect(tunnelLauncher({ ...base, exists: () => false })).toBeNull();
+  expect(tunnelLauncher({ ...base, packaged: false })).toBeNull();
+  expect(tunnelLauncher({ ...base, platform: 'linux' })).toBeNull();
+  expect(tunnelLauncher({ ...base, program: 'C:\\x\\fake-cloudflared.mjs' })).toBeNull();
+  expect(tunnelLauncher({ ...base, program: null })).toBeNull();
+});
 test('the tunnel program: the stand-in only in a test run, else the installed app’s own, else none', () => {
   const base = { resourcesPath: 'C:\\MiniDJ\\resources', packaged: true, platform: 'win32' as const };
   expect(tunnelProgram({ ...base, env: { ...test1, MINIDJ_TUNNEL_PROGRAM: '/x/fake.mjs' } })).toBe('/x/fake.mjs');

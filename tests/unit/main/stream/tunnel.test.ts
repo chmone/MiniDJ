@@ -3,9 +3,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { cleanUpLeftoverTunnel, endTunnelsForExit, isBusyLine, isRegisteredLine, isTunnelProcess, parseMetricsPort, parseTunnelUrl, Tunnel, type TunnelOptions } from '../../../../src/main/stream/tunnel';
+import { cleanUpLeftoverTunnel, endTunnelsForExit, isBusyLine, isRegisteredLine, isTunnelProcess, parseLaunchReport, parseMetricsPort, parseTunnelUrl, Tunnel, type TunnelOptions } from '../../../../src/main/stream/tunnel';
 
 const FAKE = resolve(import.meta.dirname, '../../../support/fake-cloudflared.mjs');
+const LAUNCHER = resolve(import.meta.dirname, '../../../support/fake-tunnel-launcher.mjs');
 const LINK = /^https:\/\/test-[a-z0-9]{8}\.trycloudflare\.com$/;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -137,6 +138,39 @@ test("a ready tunnel's connection to Cloudflare is watched through its readiness
   writeFileSync(connection, 'up'); await until(2, 4000); expect(seen).toEqual([false, true]);
   await t.stop();
   writeFileSync(connection, 'down'); await sleep(2500); expect(seen).toEqual([false, true]);
+});
+
+// R-s7's fallback: through the launcher (the helper's `tunnel run`, here its stand-in), as a packaged MiniDJ on Windows.
+test('through the launcher: ready as before, the program gets its arguments, its home and no TUNNEL_ variable, and the pid file holds its own process id', async () => {
+  const { t, log, homeDir, pidFile } = setUp('', {}, { launcher: LAUNCHER });
+  const r = await t.start('http://127.0.0.1:1234');
+  expect(r.ok).toBe(true); if (!r.ok) return;
+  expect(r.url).toMatch(LINK);
+  const start = events(log).find((e) => e.event === 'start')!;
+  expect(start.args).toEqual(['tunnel', '--no-autoupdate', '--metrics', '127.0.0.1:0', '--url', 'http://127.0.0.1:1234']);
+  expect(start.home).toEqual({ HOME: homeDir, USERPROFILE: homeDir }); expect(start.tunnelVars).toEqual([]);
+  expect(Number(readFileSync(pidFile, 'utf8'))).toBe(start.pid);
+  expect(t.lastLines.some((l) => parseLaunchReport(l) !== null)).toBe(false); expect(t.lastLines.some(isRegisteredLine)).toBe(true);
+  await t.stop();
+  expect(await endsWithin(start.pid, 3000)).toBe(true); expect(existsSync(pidFile)).toBe(false);
+});
+
+test('through the launcher: a program that ends by itself is said once, with its exit code; Windows refusing it is told apart', async () => {
+  const { t } = setUp('die-later', { FAKE_CLOUDFLARED_DIE_MS: '500' }, { launcher: LAUNCHER });
+  const exits: (number | null)[] = []; t.on('exit', (code: number | null) => exits.push(code));
+  expect((await t.start('http://127.0.0.1:1234')).ok).toBe(true);
+  const until = Date.now() + 3000; while (exits.length === 0 && Date.now() < until) await sleep(50);
+  expect(exits).toEqual([1]); expect(t.running).toBe(false);
+  const refused = setUp('', { FAKE_LAUNCHER_REFUSE: '1' }, { launcher: LAUNCHER });
+  expect(await refused.t.start('http://127.0.0.1:1234')).toEqual({ ok: false, problem: 'tunnel-blocked', detail: 'AssignProcessToJobObject: Access is denied. (0x80070005)' });
+  expect(existsSync(refused.pidFile)).toBe(false);
+});
+
+test("the launcher's first line: the program's process id, or why it could not start (missing or not)", () => {
+  expect(parseLaunchReport('{"pid":4242}')).toEqual({ pid: 4242 });
+  expect(parseLaunchReport('{"error":"CreateProcessW: The system cannot find the file specified. (0x80070002)","missing":true}')).toEqual({ error: 'CreateProcessW: The system cannot find the file specified. (0x80070002)', missing: true });
+  expect(parseLaunchReport('{"error":"unknown command tunnel"}')).toEqual({ error: 'unknown command tunnel', missing: false });
+  for (const line of ['', 'INF Starting tunnel', '{"pid":0}', '{"pid":-3}', '{"pid":1.5}', '{"pid":"7"}', '[1]', 'null', '{}']) expect(parseLaunchReport(line), line).toBeNull();
 });
 
 test('stop ends it, says nothing, and removes the pid file', async () => {
