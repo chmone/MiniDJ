@@ -170,9 +170,10 @@ body,
   padding: 12px 16px;
 }
 
-/* Dropdowns and sliders take the same width, so that they line up down a section. */
+/* Dropdowns, sliders and text boxes take the same width, so that they line up down a section. */
 .settings .choice,
-.settings .slider {
+.settings .slider,
+.settings .text-row {
   grid-template-columns: minmax(0, 1fr) clamp(228px, 48%, 300px);
 }
 
@@ -299,8 +300,15 @@ body,
   cursor: pointer;
 }
 
+/* A switch's focus ring goes round its whole row, the note under it included, so that it never crosses the note. */
 .settings .toggle:focus-visible {
+  outline: none;
+}
+
+.settings .toggle-row:has(> .toggle:focus-visible) {
+  outline: 2px solid var(--legend);
   outline-offset: -2px;
+  border-radius: 6px;
 }
 
 .settings .toggle-row > .note {
@@ -448,6 +456,26 @@ body,
 .settings select option {
   background: var(--panel);
   color: var(--ivory);
+}
+
+/* A text box (Go Live's DJ name), drawn as the dropdowns are; its text can be selected. */
+.settings input[type='text'] {
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  margin: 0;
+  padding: 0 10px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ivory);
+  font: inherit;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.settings input[type='text']:hover {
+  border-color: var(--legend);
 }
 
 /* A button that opens a web address, written as one. */
@@ -733,6 +761,11 @@ body,
   min-width: 0;
   color: var(--legend);
   overflow-wrap: anywhere;
+}
+
+/* Go Live: the listener limit's value keeps the width of `100 listeners`, so that the slider stays put under the hand. */
+.settings .go-live output {
+  min-width: 6.5em;
 }
 
 /* General: the Corner HUD's confirmation, in place of its button. */

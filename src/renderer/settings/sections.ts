@@ -9,8 +9,10 @@ import { appsSection } from './sections/apps';
 import { feelSection } from './sections/feel';
 import { generalSection } from './sections/general';
 import { keysSection } from './sections/keys';
+import { loopsSection } from './sections/loops';
 import { recordingSection } from './sections/recording';
 import { soundSection } from './sections/sound';
+import { streamingSection } from './sections/streaming';
 
 /**
  * What every section is given: the stored settings, what the window is told beyond them (null until it
@@ -42,6 +44,8 @@ export const SECTIONS: readonly SettingsSection[] = [
   soundSection,
   appsSection,
   recordingSection,
+  loopsSection,
+  streamingSection,
   generalSection,
   aboutSection,
 ];
