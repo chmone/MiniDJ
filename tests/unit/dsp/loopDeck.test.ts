@@ -240,18 +240,25 @@ test("a brake from a loop that has left the tape slows the loop's own copy", () 
   for (let k = 1; k < 9; k++) expect(zc[k]).toBeLessThan(zc[k - 1]!);
   expect(maxDelta(out.l)).toBeLessThan(maxDelta(l) * 1.05); expect(d.state().mode).toBe('stopped');
 });
-test('loop off pressed at any frame of a cycle\'s last 12 ms leaves at that cycle\'s end, crossfading over what remains, without a click', () => { // m-2
+test('loop off pressed at any frame of a cycle\'s last 12 ms leaves at that cycle\'s end, crossfading over what remains but never less than a seam, without a click', () => { // m-2; re-review, New Breakage 3
   // The loop [16, 20) pressed at 482432 plays its first full cycle from 480000 to 576000; its exit point is 575520.
-  const l = sine(1000, 0.5, 700000), r = l.slice();
+  // Two tones that do not repeat with the loop: the loop, live and the tape a loop behind are all out of step,
+  // so a crossfade too short to hide the step between them is heard (and measured) as a click.
+  const l = twoTones(700000), r = l.slice();
+  const offs = [575420, 575497, 575519, 575520, 575521, 575600, 575700, 575759, 575760, 575761, 575800, 575900, 575950, 575980, 575990];
+  for (let left = 1; left <= 5; left++) offs.push(576000 - left);
   for (const end of ['rejoin', 'continue'] as const) {
-    for (let off = 575420; off < 576000; off += 23) {
+    for (const off of offs) {
       const d = deck(end); feed(d, l, r, 0, 482432); d.loopToggle(); feed(d, l, r, 482432, off); d.loopToggle();
       const out = feed(d, l, r, off, 600000);
       const label = `${end}, off at ${off}`;
       expect(d.state().mode, label).toBe(end === 'rejoin' ? 'live' : 'delayed');
-      // From the cycle's end: live, or the tape from the loop's end on (one loop behind).
-      expect(out.l.subarray(576000 - off), label).toEqual(l.subarray(576000 - (end === 'rejoin' ? 0 : 96000), 600000 - (end === 'rejoin' ? 0 : 96000)));
-      expect(maxDelta(out.l), label).toBeLessThan(maxDelta(l) * 1.3);
+      // From the cycle's end, or a seam after the press if fewer frames were left: live, or the tape from the
+      // loop's end on (one loop behind).
+      const from = Math.max(576000, off + 240), behind = end === 'rejoin' ? 0 : 96000;
+      expect(out.l.subarray(from - off), label).toEqual(l.subarray(from - behind, 600000 - behind));
+      // The steps around the exit are no larger than the music's own.
+      expect(maxDelta(out.l), label).toBeLessThan(maxDelta(l) * 1.15);
     }
   }
 });

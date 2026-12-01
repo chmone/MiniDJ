@@ -528,8 +528,10 @@ export class LoopDeck {
         // One crossfade at a time: an exit point passed during one is used as soon as it has ended.
         if (atExit) this.lateExit = true;
       } else if (atExit || this.lateExit) {
-        // The way out takes the cycle's last `switchFrames`, or what remains of them when late. A head that a
-        // crossfade carried past the cycle's end leaves at once, for the tape where that end carried on.
+        // The way out takes the cycle's last `switchFrames`, or what remains of them when late, but never less
+        // than a seam: with fewer frames left it runs on a little into the next cycle, which follows on through
+        // the seam. A head that a crossfade carried past the cycle's end leaves at once, for the tape where that
+        // end carried on.
         const left = copy.end - cur.position;
         const inCycle = left <= this.switchFrames;
         const delay = inCycle ? t + left - copy.end : t - cur.position - copy.len;
@@ -541,7 +543,7 @@ export class LoopDeck {
           this.carryOn = true;
           copy.seamOn = false;
         } else {
-          this.toTape(canCarryOn ? delay : 0, inCycle ? left : this.switchFrames);
+          this.toTape(canCarryOn ? delay : 0, inCycle ? Math.max(left, this.seam) : this.switchFrames);
         }
       }
     }
