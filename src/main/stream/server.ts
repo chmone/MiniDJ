@@ -136,11 +136,11 @@ export class StreamServer extends EventEmitter {
     this.info = { dj: info.dj, cap: info.cap };
   }
 
-  /** Listens on 127.0.0.1, on a free port, and resolves with it. */
-  async startLoopback(): Promise<number> {
+  /** Listens on 127.0.0.1, on a free port (or `port`, which the tests use to serve again where they were), and resolves with it. */
+  async startLoopback(port = 0): Promise<number> {
     if (!this.loopback) {
       const server = this.makeServer();
-      await this.listen(server, 0, '127.0.0.1');
+      await this.listen(server, port, '127.0.0.1');
       this.loopback = server;
     }
     return this.loopbackPort!;
