@@ -30,3 +30,8 @@ test('the base is left as it was, and the result shares nothing with the patch',
   const b = base(); const p = { routedApps: ['A.exe'], hud: { opacity: 0.5 } }; const s = applySettingsPatch(b, p)!;
   expect(b).toEqual(DEFAULT_SETTINGS); s.routedApps.push('B.exe'); s.hud.opacity = 1; expect(p).toEqual({ routedApps: ['A.exe'], hud: { opacity: 0.5 } });
 });
+
+test("the new fields take patches too, and MiniDJ in the apps spoils one", () => { // Review Focus 2
+  expect(applySettingsPatch(base(), { steps: { eqDb: 3 }, musicMacroKeys: { f13: 'clutch' }, outputDevice: 'Headphones (USB)' })).toMatchObject({ steps: { eqDb: 3 }, musicMacroKeys: { f13: 'clutch' }, outputDevice: 'Headphones (USB)' });
+  expect(applySettingsPatch(base(), { routedApps: ['Spotify.exe', 'MiniDJ.exe'] })).toBeNull(); expect(applySettingsPatch(base(), { steps: { filter: 1.5 } })).toBeNull();
+});
