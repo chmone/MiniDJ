@@ -1,8 +1,12 @@
 // Preload for the hidden engine window: the bridge between the main process and the engine host.
 import { contextBridge, ipcRenderer } from 'electron';
 import type { ProbeResult } from '../dsp/probe';
-import type { ActionEvent, Feel } from '../shared/actions';
+import type { LoopEnd } from '../dsp/loopDeck';
+import type { ActionEvent, Feel, Steps } from '../shared/actions';
 import type { EngineState } from '../shared/state';
+import type { StreamKbps } from '../shared/stream';
+import type { StreamSegment } from '../stream/segment';
+import type { EngineDevices } from '../engine/devices';
 import { ENGINE_CONFIG_ARG, parseEngineConfig, type EngineConfig } from '../engine/protocol';
 
 export type EngineCommand =
@@ -12,13 +16,31 @@ export type EngineCommand =
   | { cmd: 'probe'; id: number; freqs: number[]; frames: number }
   | { cmd: 'resume' }
   | { cmd: 'test:dropInput' }
-  | { cmd: 'test:restoreInput' };
+  | { cmd: 'test:restoreInput' }
+  // Test mode only: as if the audio device in use reported an error.
+  | { cmd: 'test:outputError' }
+  // What a loop's end does and whether hold effects latch, when they change.
+  | { cmd: 'tape'; loopEnd: LoopEnd; holdLatch: boolean }
+  // Streaming: encode the program bus at this quality, or stop (null).
+  | { cmd: 'stream'; kbps: StreamKbps | null }
+  // How far a tap and a big move go, when they change.
+  | { cmd: 'steps'; steps: Steps }
+  // The name of the output device to play on; null: the Windows default.
+  | { cmd: 'output'; label: string | null }
+  // Record into session `id`; null stops recording.
+  | { cmd: 'record'; id: number | null };
 
 export interface EngineBridge {
   onAction(cb: (ev: ActionEvent) => void): void;
   onCommand(cb: (c: EngineCommand) => void): void;
   sendState(s: EngineState): void;
   sendProbe(r: ProbeResult): void;
+  /** Streaming: one finished MP3 segment for the main process. */
+  sendSegment(s: StreamSegment): void;
+  /** A chunk of recorded sound (16-bit stereo PCM) for recording session `id`. */
+  sendRecord(id: number, bytes: Uint8Array): void;
+  /** The devices the engine sees, by name, and whether the chosen output is missing. */
+  sendDevices(d: EngineDevices): void;
 }
 
 export type ExposedEngineBridge = EngineBridge & { config: EngineConfig };
@@ -34,6 +56,9 @@ const bridge: ExposedEngineBridge = {
   onCommand: (cb) => void ipcRenderer.on('engine:command', (_e, c: EngineCommand) => cb(c)),
   sendState: (s) => ipcRenderer.send('engine:state', s),
   sendProbe: (r) => ipcRenderer.send('engine:probe', r),
+  sendSegment: (s) => ipcRenderer.send('engine:segment', s),
+  sendRecord: (id, bytes) => ipcRenderer.send('engine:record', id, bytes),
+  sendDevices: (d) => ipcRenderer.send('engine:devices', d),
 };
 
 contextBridge.exposeInMainWorld('minidjEngine', bridge);

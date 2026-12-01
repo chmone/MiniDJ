@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex">
+    <meta name="referrer" content="no-referrer" />
+    <title>MiniDJ Live</title>
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  </head>
+  <body>
+    <main class="listen" data-testid="listen-root">
+      <header class="band">
+        <i class="light" data-testid="listen-light" data-on="false"></i>
+        <span class="title" data-testid="listen-title">MINIDJ LIVE</span>
+      </header>
+      <section class="panel">
+        <div class="dj" data-testid="listen-dj"></div>
+        <div class="count" data-testid="listen-count"></div>
+        <button type="button" class="play" data-testid="listen-play">▶ PLAY</button>
+        <label class="volume" data-testid="listen-volume-row">
+          <span class="label">VOLUME</span>
+          <input type="range" min="0" max="100" step="1" value="80" data-testid="listen-volume" aria-label="Volume" />
+        </label>
+        <div class="status" data-testid="listen-status" role="status">Press play</div>
+        <button type="button" class="retry" data-testid="listen-retry" hidden>TRY AGAIN</button>
+        <p class="hint" data-testid="listen-safari" hidden></p>
+      </section>
+    </main>
+    <audio id="player" preload="none"></audio>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

@@ -1,8 +1,6 @@
 export const MUSIC_EQ_LIMIT_DB = 12;
-export const MUSIC_EQ_STEP_DB = 1.92;
 export const MUSIC_GAIN_MIN_DB = -60;
 export const MUSIC_GAIN_MAX_DB = 12;
-export const MUSIC_GAIN_STEP_DB = 2;
 export const CLUTCH_DB = -30;
 export const CLUTCH_DOWN_SECONDS = 0.3;
 export const CLUTCH_UP_SECONDS = 0.4;

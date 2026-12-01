@@ -1,10 +1,11 @@
-import { DEFAULT_FEEL, type ActionEvent, type Feel } from '../shared/actions';
+import { DEFAULT_FEEL, DEFAULT_STEPS, sanitizeSteps, type ActionEvent, type Feel, type Steps } from '../shared/actions';
 import { clamp, dbToGain } from '../shared/math';
 import {
   CLUTCH_DB, CLUTCH_DOWN_SECONDS, CLUTCH_UP_SECONDS, FADE_SECONDS, FILTER_POS_LIMIT, FILTER_SWITCH_SECONDS,
-  MUSIC_EQ_LIMIT_DB, MUSIC_EQ_STEP_DB, MUSIC_GAIN_MAX_DB, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_STEP_DB, MUTE_FADE_SECONDS,
+  MUSIC_EQ_LIMIT_DB, MUSIC_GAIN_MAX_DB, MUSIC_GAIN_MIN_DB, MUTE_FADE_SECONDS,
 } from '../shared/music';
 import type { MusicState } from '../shared/state';
+import type { MusicSettings } from '../engine/protocol';
 import { Glide } from './glide';
 import { MusicEq } from './musicEq';
 import { MusicFilter } from './musicFilter';
@@ -20,6 +21,11 @@ const CLUTCH_FADE_DOWN_SECONDS = 0.3;
 const CLUTCH_FADE_UP_SECONDS = 0.4;
 const BASS_DROP_DB = [-12, 8] as const;
 const BASS_CUT_DB = [-12, 6] as const;
+/** A dial move of more than LONG_DIAL_MOVE_POSITIONS, or an EQ move of more than LONG_BAND_MOVE_DB, eases over at least
+ *  LONG_DIAL_MOVE_SECONDS. The thresholds stay put whatever the step sizes, so a big step still moves without a click. */
+const LONG_DIAL_MOVE_SECONDS = 0.15;
+const LONG_DIAL_MOVE_POSITIONS = 4;
+const LONG_BAND_MOVE_DB = 12;
 const PEAK_FLOOR_DB = -200;
 
 function finiteOr(v: number, fallback: number): number {
@@ -37,6 +43,8 @@ function sanitise(feel: Feel): Feel {
 /** The music channel: EQ, then filter, then fader, steered by key actions. */
 export class MusicChannel {
   private feel: Feel;
+  /** How far a tap and a big move go; holds keep their pace, which comes from the feel. */
+  private steps: Steps;
   private readonly eq: MusicEq;
   private readonly filter: MusicFilter;
 
@@ -62,6 +70,10 @@ export class MusicChannel {
   private filterOn = true;
   private bassDropIndex = 0;
   private bassCutIndex = 0;
+  private killed = false;
+  private killLow = 0;   // what the bands were heading to when the EQ was killed
+  private killMid = 0;
+  private killHigh = 0;
 
   private readonly scratchL = new Float32Array(CHUNK);
   private readonly scratchR = new Float32Array(CHUNK);
@@ -69,29 +81,38 @@ export class MusicChannel {
   private peakL = 0;
   private peakR = 0;
 
-  constructor(private readonly sampleRate: number, feel: Feel) {
+  /** `start`: where every value and switch begins, without a glide; omitted, all at their starting positions. */
+  constructor(private readonly sampleRate: number, feel: Feel, start?: MusicSettings | null, steps: Steps = DEFAULT_STEPS) {
     this.feel = sanitise(feel);
+    this.steps = sanitizeSteps(steps);
     this.eq = new MusicEq(sampleRate);
     this.filter = new MusicFilter(sampleRate);
     const tapSeconds = this.feel.tapSeconds;
     const glide = (value: number, min: number, max: number) => new Glide({ value, min, max, sampleRate, tapSeconds });
-    this.low = glide(0, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB);
-    this.mid = glide(0, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB);
-    this.high = glide(0, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB);
-    this.dial = glide(0, -FILTER_POS_LIMIT, FILTER_POS_LIMIT);
-    this.volume = glide(0, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_MAX_DB);
+    this.low = glide(start?.eqLowDb ?? 0, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB);
+    this.mid = glide(start?.eqMidDb ?? 0, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB);
+    this.high = glide(start?.eqHighDb ?? 0, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB);
+    this.dial = glide(start?.filterPos ?? 0, -FILTER_POS_LIMIT, FILTER_POS_LIMIT);
+    this.volume = glide(start?.gainDb ?? 0, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_MAX_DB);
     const delay = this.feel.holdDelaySeconds;
-    const eqSpec = () => ({ step: MUSIC_EQ_STEP_DB, holdRatePerSecond: 0 });
+    const eqSpec = () => ({ step: this.steps.eqDb, holdRatePerSecond: 0 });
     this.lowStep = new StepControl(this.low, eqSpec(), delay);
     this.midStep = new StepControl(this.mid, eqSpec(), delay);
     this.highStep = new StepControl(this.high, eqSpec(), delay);
-    this.dialStep = new StepControl(this.dial, { step: 1, holdRatePerSecond: 0, detent: 0 }, delay);
-    this.volumeStep = new StepControl(this.volume, { step: MUSIC_GAIN_STEP_DB, holdRatePerSecond: 0 }, delay);
+    this.dialStep = new StepControl(this.dial, { step: this.steps.filter, holdRatePerSecond: 0, detent: 0 }, delay);
+    this.volumeStep = new StepControl(this.volume, { step: this.steps.volumeDb, holdRatePerSecond: 0 }, delay);
     this.applyHoldRates();
-    this.clutchAmount = glide(0, 0, 1);
-    this.fadeOffset = glide(0, CLUTCH_FADE_DB, 0);
-    this.muteGain = glide(1, 0, 1);
-    this.filterMix = glide(1, 0, 1);
+    this.clutched = start?.clutched ?? false;
+    this.fadedOut = start?.fadedOut ?? false;
+    this.muted = start?.muted ?? false;
+    this.filterOn = start?.filterOn ?? true;
+    this.clutchAmount = glide(this.clutched ? 1 : 0, 0, 1);
+    this.fadeOffset = glide(this.fadedOut ? CLUTCH_FADE_DB : 0, CLUTCH_FADE_DB, 0);
+    this.muteGain = glide(this.muted ? 0 : 1, 0, 1);
+    this.filterMix = glide(this.filterOn ? 1 : 0, 0, 1);
+    // process() sets the EQ and filter only while a control is moving, so a channel started from saved settings must set them here.
+    this.eq.set(this.low.value, this.mid.value, this.high.value);
+    this.filter.set(this.dial.value * this.filterMix.value);
     this.faderGain = this.computeFaderGain();
   }
 
@@ -100,6 +121,14 @@ export class MusicChannel {
     for (const g of [this.low, this.mid, this.high, this.dial, this.volume]) g.setTapSeconds(this.feel.tapSeconds);
     for (const c of [this.lowStep, this.midStep, this.highStep, this.dialStep, this.volumeStep]) c.setHoldDelaySeconds(this.feel.holdDelaySeconds);
     this.applyHoldRates();
+  }
+
+  /** New step sizes, each field checked on its own (a bad one is its default); they apply from the next press. */
+  setSteps(steps: Steps): void {
+    this.steps = sanitizeSteps(steps);
+    for (const c of [this.lowStep, this.midStep, this.highStep]) c.setStep(this.steps.eqDb);
+    this.dialStep.setStep(this.steps.filter);
+    this.volumeStep.setStep(this.steps.volumeDb);
   }
 
   handle(ev: ActionEvent): void {
@@ -149,15 +178,75 @@ export class MusicChannel {
         this.bassDropIndex = 0;
         this.bassCutIndex = 0;
         break;
+      case 'high_down_big': this.bigEq(this.highStep, this.high, -this.steps.bigEqDb); break;
+      case 'high_up_big': this.bigEq(this.highStep, this.high, this.steps.bigEqDb); break;
+      case 'mid_down_big': this.bigEq(this.midStep, this.mid, -this.steps.bigEqDb); break;
+      case 'mid_up_big': this.bigEq(this.midStep, this.mid, this.steps.bigEqDb); break;
+      case 'low_down_big': this.bigEq(this.lowStep, this.low, -this.steps.bigEqDb); break;
+      case 'low_up_big': this.bigEq(this.lowStep, this.low, this.steps.bigEqDb); break;
+      case 'filter_down_big': this.bigFilter(-this.steps.bigFilter); break;
+      case 'filter_up_big': this.bigFilter(this.steps.bigFilter); break;
+      case 'music_down_big':
+        this.volumeStep.cancel();
+        this.volume.moveTo(clamp(this.volume.target - this.steps.bigVolumeDb, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_MAX_DB));
+        break;
+      case 'music_up_big':
+        this.volumeStep.cancel();
+        this.volume.moveTo(clamp(this.volume.target + this.steps.bigVolumeDb, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_MAX_DB));
+        break;
+      case 'eq_kill':
+        this.cancelEqHolds();
+        if (this.killed) {
+          this.killed = false;
+          this.moveBands(this.killLow, this.killMid, this.killHigh);
+        } else {
+          this.killed = true;
+          this.killLow = this.low.target;
+          this.killMid = this.mid.target;
+          this.killHigh = this.high.target;
+          this.moveBands(-MUSIC_EQ_LIMIT_DB, -MUSIC_EQ_LIMIT_DB, -MUSIC_EQ_LIMIT_DB);
+        }
+        break;
+      case 'eq_reset': this.resetEq(); break;
+      case 'filter_center': this.centreDial(); break;
+      case 'reset_all':
+        this.resetEq();
+        if (!this.filterOn && this.filterMix.value === 0 && !this.filterMix.moving) {
+          // The filter has no share yet, so the dial can go home at once without being heard; easing it would sweep the filter in while the mix rises.
+          this.dialStep.cancel();
+          this.dial.jump(0);
+        } else {
+          this.centreDial();
+        }
+        this.volumeStep.cancel();
+        this.volume.moveTo(0);
+        if (!this.filterOn) {
+          this.filterOn = true;
+          this.filterMix.moveTo(1, FILTER_SWITCH_SECONDS);
+        }
+        if (this.muted) {
+          this.muted = false;
+          this.muteGain.moveTo(1, MUTE_FADE_SECONDS);
+        }
+        if (this.clutched) {
+          this.clutched = false;
+          this.clutchAmount.moveTo(0, CLUTCH_UP_SECONDS);
+        }
+        if (this.fadedOut) {
+          this.fadedOut = false;
+          this.fadeOffset.moveTo(0, CLUTCH_FADE_UP_SECONDS);
+        }
+        break;
       case 'music_normalize':
+        this.killed = false;
         this.setLow(0);
         this.bassDropIndex = 0;
         this.bassCutIndex = 0;
         this.midStep.cancel();
         this.highStep.cancel();
         this.volumeStep.cancel();
-        this.mid.moveTo(0);
-        this.high.moveTo(0);
+        this.moveBand(this.mid, 0);
+        this.moveBand(this.high, 0);
         this.volume.moveTo(0);
         this.clutched = false;
         this.clutchAmount.moveTo(0, CLUTCH_UP_SECONDS);
@@ -223,6 +312,7 @@ export class MusicChannel {
       gainDb: this.volume.value,
       muted: this.muted,
       clutched: this.clutched,
+      fadedOut: this.fadedOut,
       eqLowDb: this.low.value,
       eqMidDb: this.mid.value,
       eqHighDb: this.high.value,
@@ -233,12 +323,71 @@ export class MusicChannel {
   }
 
   private step(control: StepControl, direction: 1 | -1, up: boolean): void {
+    if (!up && control === this.dialStep) {
+      // A tap that starts while the dial is still far from where it was heading must not sweep it in one tap time.
+      const long = Math.abs(this.dial.target + direction * this.steps.filter - this.dial.value) > LONG_DIAL_MOVE_POSITIONS;
+      this.dial.setTapSeconds(long ? Math.max(this.feel.tapSeconds, LONG_DIAL_MOVE_SECONDS) : this.feel.tapSeconds);
+    }
     if (up) control.up(direction); else control.down(direction);
   }
 
   private setLow(db: number): void {
     this.lowStep.cancel();
-    this.low.moveTo(db);
+    this.moveBand(this.low, db);
+  }
+
+  /** Moves an EQ band, easing over at least 0.15 s when the action moves more than 12 dB in all (`travelDb`, by default this band's own
+   *  travel): with the EQ updated once per block, a faster sweep of the low bass zippers. */
+  private moveBand(band: Glide, to: number, travelDb: number = Math.abs(to - band.value)): void {
+    const long = travelDb > LONG_BAND_MOVE_DB;
+    band.moveTo(to, long ? Math.max(this.feel.tapSeconds, LONG_DIAL_MOVE_SECONDS) : this.feel.tapSeconds);
+  }
+
+  /** A long dial move eases over at least 0.15 s: a sweep of many positions in one tap would click. */
+  private centreDial(): void {
+    this.dialStep.cancel();
+    this.moveDial(0);
+  }
+
+  /** Moves the dial, easing over at least 0.15 s when it has more than four positions to travel from where it is now. */
+  private moveDial(to: number): void {
+    const long = Math.abs(to - this.dial.value) > LONG_DIAL_MOVE_POSITIONS;
+    this.dial.moveTo(to, long ? Math.max(this.feel.tapSeconds, LONG_DIAL_MOVE_SECONDS) : this.feel.tapSeconds);
+  }
+
+  /** Moves all three bands at once; the action counts as one move of the sum of their travels. */
+  private moveBands(low: number, mid: number, high: number): void {
+    const travel = Math.abs(low - this.low.value) + Math.abs(mid - this.mid.value) + Math.abs(high - this.high.value);
+    this.moveBand(this.low, low, travel);
+    this.moveBand(this.mid, mid, travel);
+    this.moveBand(this.high, high, travel);
+  }
+
+  private cancelEqHolds(): void {
+    this.lowStep.cancel();
+    this.midStep.cancel();
+    this.highStep.cancel();
+  }
+
+  private resetEq(): void {
+    this.cancelEqHolds();
+    this.killed = false;
+    this.moveBands(0, 0, 0);
+    this.bassDropIndex = 0;
+    this.bassCutIndex = 0;
+  }
+
+  private bigEq(control: StepControl, band: Glide, deltaDb: number): void {
+    control.cancel();
+    this.moveBand(band, clamp(band.target + deltaDb, -MUSIC_EQ_LIMIT_DB, MUSIC_EQ_LIMIT_DB));
+  }
+
+  /** Like the plain filter keys, a move from off the centre that would reach or cross it stops on it. */
+  private bigFilter(delta: number): void {
+    this.dialStep.cancel();
+    const from = this.dial.target;
+    const to = from + delta;
+    this.moveDial(from !== 0 && from * to <= 0 ? 0 : clamp(to, -FILTER_POS_LIMIT, FILTER_POS_LIMIT));
   }
 
   private fadeVolume(deltaDb: number): void {

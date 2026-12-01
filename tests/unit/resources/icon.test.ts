@@ -17,3 +17,9 @@ test('the Windows icon holds 16, 32, 48 and 256 pixel images', () => {
   for (const e of entries.slice(0, 3)) expect([image(e).readUInt32LE(0), image(e).readInt32LE(4), image(e).readInt32LE(8)]).toEqual([40, e.width, e.height * 2]);
   expect(image(entries[3]!).subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
 });
+test('the icon is the four bars in vermilion on graphite', () => {
+  const ico = readFileSync(new URL('../../../resources/icon.ico', import.meta.url));
+  const at = ico.readUInt32LE(6 + 2 * 16 + 12); // the 48-pixel image: a bitmap, bottom row first, BGRA
+  const px = (x: number, y: number) => { const o = at + 40 + ((47 - y) * 48 + x) * 4; return [ico[o + 2], ico[o + 1], ico[o]]; };
+  expect(px(0, 0)).toEqual([0x14, 0x13, 0x11]); expect(px(41, 30)).toEqual([0xff, 0x5a, 0x1f]); // a corner, and inside the tallest bar
+});

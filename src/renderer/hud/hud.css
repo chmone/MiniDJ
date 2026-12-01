@@ -1,21 +1,23 @@
-/* The look of the corner HUD and the keybind guide, carried over from the old Corner HUD. */
+/*
+ * MiniDJ's own look for the corner HUD and the keybind guide: a hardware mixer's graphite body,
+ * ivory text, warm-grey legends, one vermilion accent for what is live, amber for warnings, red
+ * for faults only, and LED segments in place of bars. Every colour on these pages is one of the
+ * tokens below.
+ */
 :root {
-  --bg: #0d131d;
-  --panel: #17212f;
-  --border: #354457;
-  --text: #e7edf5;
-  --muted: #8e9bad;
-  --track: #273443;
-  --green: #54d7b6;
-  --blue: #6ca7ea;
-  --orange: #eea35b;
-  --red: #ff7474;
-  /* Shades the old HUD used for the centre ticks and a filter that is off. */
-  --tick: #6b788c;
-  --tick-off: #788494;
-  --dim: #536171;
-  /* Segoe UI, else the closest-width sans the system has. */
-  --font: 'Segoe UI', -apple-system, 'Noto Sans', Ubuntu, Cantarell, 'Helvetica Neue', Arial, system-ui, sans-serif;
+  --body: #141311;
+  --panel: #1d1b18;
+  --edge: #3a3631;
+  --rule: #2c2925;
+  --ivory: #f2ecdf;
+  --legend: #a39a8b;
+  --dim: #5f5850;
+  --led-off: #2b2824;
+  --hot: #ff5a1f;
+  --amber: #ffb020;
+  --red: #ff4d5e;
+  /* Bahnschrift, Windows' DIN face, else Segoe UI, else the closest-width sans the system has. */
+  --font: Bahnschrift, 'Segoe UI Variable Text', 'Segoe UI', Arial, system-ui, sans-serif;
 }
 
 html,
@@ -30,7 +32,7 @@ body,
 
 body {
   font-family: var(--font);
-  color: var(--text);
+  color: var(--ivory);
   user-select: none;
   -webkit-user-select: none;
   cursor: default;
@@ -43,8 +45,8 @@ body {
   position: absolute;
   inset: 0;
   box-sizing: border-box;
-  background: var(--bg);
-  border: 1px solid var(--border);
+  background: var(--body);
+  border: 1px solid var(--edge);
   cursor: move;
   overflow: hidden;
 }
@@ -61,20 +63,41 @@ body {
 }
 
 .hud .bold {
-  font-weight: 700;
+  font-weight: 600;
 }
 
-.hud .muted {
-  color: var(--muted);
+.hud .legend {
+  color: var(--legend);
+}
+
+/* HIGH, MID, LOW, FILT and the section line: printed legends. */
+.hud .label {
+  color: var(--legend);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+/* The header band, a raised strip from the top to the first rule. */
+.hud .band {
+  background: var(--panel);
 }
 
 .hud .rule {
   height: 1px;
-  background: var(--border);
+  background: var(--rule);
 }
 
-.hud .dot {
-  border-radius: 3px;
+/* The status light: an LED, lit while music comes through. */
+.hud .light {
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: var(--led-off);
+}
+
+.hud .light[data-live='true'] {
+  background: var(--hot);
+  box-shadow: 0 0 6px var(--hot);
 }
 
 .hud .toggle {
@@ -82,38 +105,148 @@ body {
   width: 18px;
   height: 18px;
   padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: var(--panel);
-  color: var(--text);
+  border: 1px solid var(--edge);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--legend);
   font: 12px/16px 'Segoe UI Symbol', var(--font);
   text-align: center;
   cursor: pointer;
 }
 
 .hud .toggle:hover {
-  border-color: var(--muted);
+  border-color: var(--legend);
+  color: var(--ivory);
 }
 
-.hud .track {
-  background: var(--track);
-  border-radius: 4px;
+/* The large view's footer marks: a row (Go Live's mark while it is not off, then REC), placed by its vertical centre. */
+.hud .marks {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  transform: translateY(-50%);
 }
 
-.hud .fill {
-  border-radius: 3px;
+/* The LIVE mark keeps its own look; in the row, the row places it. */
+.hud .marks > .live-mark {
+  position: static;
+  transform: none;
+}
+
+/* A mark that is a button, printed like a legend: REC, grey at rest and vermilion while recording. */
+.hud .mark {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--legend);
+  font: 600 11px/1 var(--font);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+
+.hud .mark.rec.on {
+  color: var(--hot);
+}
+
+/*
+ * LED ladders: a row of segments around a centre one, lit outward from it. Whole-pixel segments
+ * keep every one the same width; the row sits centred in the old bar's place.
+ */
+.hud .ladder {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 4px;
+  column-gap: 2px;
+  justify-content: center;
+}
+
+.hud[data-view='compact'] .ladder {
+  grid-auto-columns: 3px;
+  column-gap: 1px;
+}
+
+.hud .seg {
+  background: var(--led-off);
+}
+
+.hud .ladder .seg.on {
+  background: var(--hot);
+}
+
+.hud .ladder .seg.mid {
+  background: var(--legend);
+}
+
+/* A filter that is off still shows its position, dimmed. */
+.hud .ladder.off .seg.on {
+  background: var(--dim);
+}
+
+.hud .ladder.centred .seg.mid {
+  background: var(--ivory);
+}
+
+/*
+ * The level meter: a row of unlit segments and, over it, a lit row as wide as the meter, cut to the
+ * level. Equal segments and gaps put the cut for k of 24 in the gap after segment k.
+ */
+.hud .meter-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  column-gap: 2px;
+  height: 100%;
 }
 
 .hud .meter-fill {
-  height: 100%;
-  border-radius: 4px;
-  background: var(--orange);
+  position: absolute;
+  left: 0;
+  top: 0;
   width: 0;
+  height: 100%;
+  overflow: hidden;
 }
 
-.hud .tick {
-  width: 1px;
-  height: 14px;
+.hud .meter-fill .seg {
+  background: var(--hot);
+}
+
+/* ---- Streaming: the LIVE mark (a light and its word; a click opens the Go Live panel) ---- */
+
+.hud .live-mark {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: 600 11px/1 var(--font);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+
+.hud .live-light {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: var(--led-off);
+}
+
+.hud .live-light.hot {
+  background: var(--hot);
+  box-shadow: 0 0 6px var(--hot);
+}
+
+.hud .live-light.amber {
+  background: var(--amber);
+}
+
+.hud .live-light.red {
+  background: var(--red);
 }
 
 /* ---- Keybind guide ---- */
@@ -123,9 +256,9 @@ body {
   inset: 0;
   box-sizing: border-box;
   padding: 0 12px 12px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 12px;
+  background: var(--body);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
   display: flex;
   flex-direction: column;
 }
@@ -139,13 +272,17 @@ body {
 
 .guide-title {
   font-size: 13px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
+/* The keypad badge, set off from the title by a hairline. */
 .guide-sub {
   margin-left: 10px;
+  padding-left: 10px;
+  border-left: 1px solid var(--edge);
   font-size: 11px;
-  color: var(--green);
+  line-height: 14px;
+  color: var(--legend);
 }
 
 .guide-close {
@@ -154,16 +291,16 @@ body {
   height: 22px;
   padding: 0;
   border: none;
-  border-radius: 5px;
+  border-radius: 3px;
   background: transparent;
-  color: var(--muted);
+  color: var(--legend);
   font: 18px/22px var(--font);
   cursor: pointer;
 }
 
 .guide-close:hover {
   background: var(--panel);
-  color: var(--text);
+  color: var(--ivory);
 }
 
 .pad {
@@ -175,51 +312,80 @@ body {
   min-height: 0;
 }
 
+/* A key cap. */
 .key {
   box-sizing: border-box;
   min-width: 0;
-  padding: 6px 7px;
-  border-radius: 6px;
+  padding: 4px 6px;
+  border-radius: 4px;
   background: var(--panel);
-  border: 1px solid transparent;
+  border: 1px solid var(--edge);
   overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
 }
 
 .key-name {
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 1;
-  color: var(--blue);
+  float: left;
+  margin-right: 5px;
+  font-size: 12px;
+  line-height: 12px;
+  font-weight: 600;
+  color: var(--hot);
 }
 
 .key-label {
+  display: block;
   font-size: 10px;
-  line-height: 1.2;
-  color: var(--text);
+  line-height: 12px;
+  color: var(--ivory);
+}
+
+.key-layer {
+  display: block;
+  clear: both;
+  margin-top: 1px;
+  font-size: 9px;
+  line-height: 11px;
+  color: var(--legend);
+}
+
+/* The third line: the key under a held Enter. */
+.key-enter {
+  display: block;
+  clear: both;
+  margin-top: 1px;
+  font-size: 9px;
+  line-height: 11px;
+  color: var(--hot);
+}
+
+/* Under the keypad: which line belongs to which layer key. */
+.guide-foot {
+  flex: none;
+  margin-top: 2px;
+  font-size: 10px;
+  line-height: 14px;
+  color: var(--legend);
+  text-align: center;
 }
 
 .key.unassigned {
   background: transparent;
-  border-color: var(--track);
+  border-color: var(--rule);
 }
 
 .key.unassigned .key-name,
-.key.unassigned .key-label {
+.key.unassigned .key-label,
+.key.unassigned .key-layer,
+.key.unassigned .key-enter {
   color: var(--dim);
 }
 
 .key.numlock {
   background: transparent;
-  border: 1px dashed var(--track);
+  border: 1px dashed var(--rule);
 }
 
-.key.numlock .key-name {
-  color: var(--muted);
-}
-
+.key.numlock .key-name,
 .key.numlock .key-label {
-  color: var(--muted);
+  color: var(--legend);
 }

@@ -16,3 +16,5 @@ windows-e2e-machine.log
 e2e-defaults.json
 e2e-setup
 e2e-helper
+.superpowers/
+test-results-browser

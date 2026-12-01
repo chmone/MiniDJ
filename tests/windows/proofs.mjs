@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs the Windows proofs (P1 to P19) against a built helper:
+// Runs the Windows proofs (P1 to P24) against a built helper:
 //
 //   node tests/windows/proofs.mjs [--this-machine-is-throwaway] <path-to-minidj-helper.exe>
 //
@@ -14,6 +14,10 @@
 //
 // Every proof sets up its own preconditions and ends every process it started, whether it passes,
 // fails or runs out of time. One proof failing never stops the others.
+//
+// The helper's test commands (`test tone`, `test listen`, `test witness`, `test sendkeys`,
+// `test muted-capture`) run only in a test run: each helper started with one of them gets
+// MINIDJ_TEST=1 (helperEnv), and no other helper does.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -92,9 +96,20 @@ class Aborted extends Error {}
 // ---------------------------------------------------------------------------------------------
 // Processes
 
-/** A started process with its standard output split into lines (each parsed as JSON when it is). */
+/**
+ * The environment the helper runs `args` with. Its `test` commands run only in a test run, so a helper given one of
+ * them, and only such a helper, gets MINIDJ_TEST=1; every other command runs without it.
+ */
+function helperEnv(args) {
+  const env = { ...process.env };
+  delete env.MINIDJ_TEST;
+  if (String(args[0]) === 'test') env.MINIDJ_TEST = '1';
+  return env;
+}
+
+/** A started process with its standard output split into lines (each parsed as JSON when it is). `env` is its environment (this process's when not given). */
 class Proc {
-  constructor(label, file, args) {
+  constructor(label, file, args, env) {
     this.label = label;
     this.lines = [];
     this.stderr = '';
@@ -103,7 +118,7 @@ class Proc {
     this.startedAt = now();
     let child;
     try {
-      child = spawn(file, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      child = spawn(file, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, ...(env ? { env } : {}) });
     } catch (e) {
       this.exit = { code: null, error: e.message };
       this.done = Promise.resolve(this.exit);
@@ -285,24 +300,24 @@ function makeCtx(id, transcript = []) {
     ctx.transcript.push(text);
     log(`[${id}] ${text}`);
   };
-  ctx.spawn = (label, file, args, { long = true } = {}) => {
+  ctx.spawn = (label, file, args, { long = true, env } = {}) => {
     ctx.check();
-    const p = new Proc(label, file, args);
+    const p = new Proc(label, file, args, env);
     p.long = long;
     ctx.procs.push(p);
     if (long) ctx.note(`started ${label} (pid ${p.pid ?? 'none'})`);
     return p;
   };
-  ctx.start = (args) => ctx.spawn(`helper ${args.join(' ')}`, helperPath, args.map(String));
-  ctx.exec = async (file, args, { timeoutMs = 30000, label } = {}) => {
+  ctx.start = (args) => ctx.spawn(`helper ${args.join(' ')}`, helperPath, args.map(String), { env: helperEnv(args) });
+  ctx.exec = async (file, args, { timeoutMs = 30000, label, env } = {}) => {
     const name = label ?? [file, ...args].join(' ');
-    const p = ctx.spawn(name, file, args.map(String), { long: false });
+    const p = ctx.spawn(name, file, args.map(String), { long: false, env });
     const r = await finish(p, timeoutMs);
     ctx.note(`$ ${name} -> ${resultText(r)}`);
     ctx.check();
     return r;
   };
-  ctx.helper = (args, opts = {}) => ctx.exec(helperPath, args, { ...opts, label: `helper ${args.join(' ')}` });
+  ctx.helper = (args, opts = {}) => ctx.exec(helperPath, args, { ...opts, label: `helper ${args.join(' ')}`, env: helperEnv(args) });
   ctx.sleep = async (ms) => {
     ctx.check();
     await sleep(ms);
@@ -635,6 +650,8 @@ async function guardScene(ctx) {
 
 const NUMLOCK_READ = '[console]::NumberLock';
 const NUMLOCK_TOGGLE = "(New-Object -ComObject WScript.Shell).SendKeys('{NUMLOCK}')";
+/** Holds the Corner HUD's single-instance mutex, as the Corner HUD does while it runs, until it is ended. */
+const HOLD_CORNER_HUD = "$m = [System.Threading.Mutex]::new($true, 'Local\\VoicemeeterCornerHUD_OneInstance'); 'held'; Start-Sleep -Seconds 60";
 
 /** Num Lock as PowerShell sees it, in a fresh process: the source the helper is checked against. */
 async function readNumLock(ctx) {
@@ -662,7 +679,14 @@ const KEY_EVENTS = {
   kp8: (e) => e.scan === 0x48 && (e.flags & 1) === 0,
   kp9: (e) => e.scan === 0x49 && (e.flags & 1) === 0,
   a: (e) => e.vk === 0x41,
+  kpmul: (e) => e.scan === 0x37 && (e.flags & 1) === 0,
   kpenter: (e) => e.vk === 0x0d && (e.flags & 1) === 1,
+  home: (e) => e.vk === 0x24 && (e.flags & 1) === 1,
+  f13: (e) => e.vk === 0x7c,
+  f14: (e) => e.vk === 0x7d,
+  q: (e) => e.vk === 0x51,
+  g: (e) => e.vk === 0x47,
+  f12: (e) => e.vk === 0x7b,
 };
 const sawKey = (events, name) => events.some((e) => typeof e.vk === 'number' && KEY_EVENTS[name](e));
 const witnessText = (events) =>
@@ -695,8 +719,8 @@ async function keysPreflight() {
   }
 }
 
-/** Num Lock set, a witness, then `keys` with `entries` and the switch on. */
-async function keySession(ctx, numLockOn, entries) {
+/** Num Lock set, a witness, then `keys` with `entries`, the switch on and any `extra` fields of the configuration. */
+async function keySession(ctx, numLockOn, entries, extra = {}) {
   if (keysUnavailable === undefined) keysUnavailable = await keysPreflight();
   if (keysUnavailable) throw new CannotRun(keysUnavailable);
   await setNumLock(ctx, numLockOn);
@@ -711,7 +735,7 @@ async function keySession(ctx, numLockOn, entries) {
   const independent = await readNumLock(ctx);
   ctx.data.ready = ready.json;
   ctx.data.powershellNumLock = independent;
-  K.write(`${JSON.stringify({ switchOn: true, entries })}\n`);
+  K.write(`${JSON.stringify({ switchOn: true, entries, ...extra })}\n`);
   await ctx.sleep(400);
   return { W, K, ready: ready.json, independent };
 }
@@ -736,6 +760,7 @@ const NUMLOCK_OFF_TABLE = [
   { k: 'kp:8', m: 0, nl: true },
   { k: 'kp:enter', m: 0, nl: true },
 ];
+const STAR_TABLE = [{ k: 'kp:*', m: 0, nl: true }];
 
 // ---------------------------------------------------------------------------------------------
 // The proofs
@@ -1140,6 +1165,112 @@ const PROOFS = [
         pass: out.code === 0 && keysOk && witnessOk,
         detail: `keys printed: ${keysText(out.keys)}; witness saw: ${witnessText(out.witness)}`,
       };
+    },
+  },
+  {
+    id: 'P20',
+    name: 'keypad keys under a held keypad *',
+    required: true,
+    limitS: 60,
+    async run(ctx) {
+      const s = await keySession(ctx, false, STAR_TABLE);
+      const out = await sendKeys(ctx, s, ['kpmul:down', 'kp9', 'kpmul:up']);
+      const want = [
+        { k: 'kp:*', m: 0, d: true },
+        { k: 'kp:9', m: 32, d: true },
+        { k: 'kp:9', m: 32, d: false },
+        { k: 'kp:*', m: 0, d: false },
+      ];
+      const keysOk = sameKeys(out.keys, want);
+      const witnessOk = !sawKey(out.witness, 'kpmul') && !sawKey(out.witness, 'kp9');
+      return {
+        pass: out.code === 0 && keysOk && witnessOk,
+        detail: `keys printed: ${keysText(out.keys)}; witness saw: ${witnessText(out.witness)}`,
+      };
+    },
+  },
+  {
+    id: 'P21',
+    name: 'macro keys: Ctrl+Home and F13 through the real hook with Num Lock on, and nothing else',
+    required: true,
+    limitS: 60,
+    async run(ctx) {
+      const s = await keySession(ctx, true, [{ k: 'home', m: 1, nl: false }, { k: 'f13', m: 0, nl: false }]);
+      const out = await sendKeys(ctx, s, ['ctrl+home', 'f13', 'f14', 'ctrl+f13']);
+      const want = [{ k: 'home', m: 1, d: true }, { k: 'home', m: 1, d: false }, { k: 'f13', m: 0, d: true }, { k: 'f13', m: 0, d: false }];
+      const keysOk = sameKeys(out.keys, want);
+      // Ctrl+Home and F13 never reach the window behind the hook; F14 (not in the table) and Ctrl+F13 (other modifiers) do.
+      const witnessOk = !sawKey(out.witness, 'home') && out.witness.filter((e) => typeof e.vk === 'number' && KEY_EVENTS.f13(e)).length === 2 && sawKey(out.witness, 'f14');
+      const numLockOn = s.independent === true && s.ready.numLockOff === false;
+      return {
+        pass: numLockOn && out.code === 0 && keysOk && witnessOk,
+        detail: `ready numLockOff ${s.ready.numLockOff} (PowerShell: Num Lock ${s.independent ? 'on' : 'off'}); keys printed: ${keysText(out.keys)}; witness saw: ${witnessText(out.witness)}`,
+      };
+    },
+  },
+  {
+    id: 'P22',
+    name: "corner-hud sees the Corner HUD's single-instance mutex, and only while it is held",
+    required: true,
+    limitS: 60,
+    async run(ctx) {
+      const before = await ctx.helper(['corner-hud']);
+      const holder = ctx.spawn('pwsh holding the mutex', 'pwsh', ['-NoProfile', '-NonInteractive', '-Command', HOLD_CORNER_HUD]);
+      if (!(await holder.waitFor((l) => l.text.trim() === 'held', 15000))) throw new Precondition(`PowerShell did not take the mutex: ${holder.summary()}`);
+      const during = await ctx.helper(['corner-hud']);
+      holder.kill(); await Promise.race([holder.done, ctx.sleep(5000)]);
+      const after = await ctx.helper(['corner-hud']);
+      const says = (r, running) => r.code === 0 && r.json?.running === running;
+      return {
+        pass: says(before, false) && says(during, true) && says(after, false),
+        detail: `before: ${resultText(before)}; while PowerShell held it: ${resultText(during)}; after: ${resultText(after)}`,
+      };
+    },
+  },
+  {
+    id: 'P23',
+    name: 'the armed keypad with Shift, or Ctrl and Alt, held; Win lets the key through; two keypad keys at once',
+    required: true,
+    limitS: 60,
+    async run(ctx) {
+      const s = await keySession(ctx, false, [{ k: 'kp:8', m: 0, nl: true }, { k: 'kp:9', m: 0, nl: true }]);
+      const out = await sendKeys(ctx, s, ['shift+kp9', 'ctrl+alt+kp9', 'win+kp9', 'kp8:down', 'kp9:down', 'kp8:up', 'kp9:up']);
+      // Shift's mark is 4, Ctrl and Alt's 1 and 2; keypad 9 with Win is not reported.
+      const want = [
+        { k: 'kp:9', m: 4, d: true },
+        { k: 'kp:9', m: 4, d: false },
+        { k: 'kp:9', m: 3, d: true },
+        { k: 'kp:9', m: 3, d: false },
+        { k: 'kp:8', m: 0, d: true },
+        { k: 'kp:9', m: 0, d: true },
+        { k: 'kp:8', m: 0, d: false },
+        { k: 'kp:9', m: 0, d: false },
+      ];
+      const keysOk = sameKeys(out.keys, want);
+      // Only keypad 9 with Win reaches the window behind the hook, down and up; keypad 8 never does.
+      const nines = out.witness.filter((e) => typeof e.vk === 'number' && KEY_EVENTS.kp9(e)).map((e) => (e.flags & 0x80 ? 'up' : 'down'));
+      const witnessOk = JSON.stringify(nines) === JSON.stringify(['down', 'up']) && !sawKey(out.witness, 'kp8');
+      const numLockOff = s.independent === false && s.ready.numLockOff === true;
+      return {
+        pass: numLockOff && out.code === 0 && keysOk && witnessOk,
+        detail: `ready numLockOff ${s.ready.numLockOff} (PowerShell: Num Lock ${s.independent ? 'on' : 'off'}); keys printed: ${keysText(out.keys)}; witness saw: ${witnessText(out.witness)}`,
+      };
+    },
+  },
+  {
+    id: 'P24',
+    name: 'letter chords act as keypad keys once Ctrl+Alt+F12 arms them, and only then',
+    required: true,
+    limitS: 60,
+    async run(ctx) {
+      const s = await keySession(ctx, true, [{ k: 'kp:9', m: 0, nl: true }], { letters: true });
+      const before = await sendKeys(ctx, s, ['ctrl+alt+q']);
+      const arm = await sendKeys(ctx, s, ['ctrl+alt+f12']);
+      const chords = await sendKeys(ctx, s, ['ctrl+alt+q', 'ctrl+alt+g:down', 'ctrl+alt+q', 'ctrl+alt+g:up', 'ctrl+alt+q:down', 'q:up']);
+      const want = [{ k: 'kp:9', m: 64, d: true }, { k: 'kp:9', m: 64, d: false }, { k: 'kp:*', m: 64, d: true }, { k: 'kp:9', m: 64, d: true }, { k: 'kp:9', m: 64, d: false }, { k: 'kp:*', m: 64, d: false }, { k: 'kp:9', m: 64, d: true }, { k: 'kp:9', m: 64, d: false }];
+      const ok = before.code === 0 && keyLines(before.keys).length === 0 && sawKey(before.witness, 'q') && arm.keys.some((l) => l.lettersArmed === true) && !sawKey(arm.witness, 'f12')
+        && sameKeys(chords.keys, want) && !sawKey(chords.witness, 'q') && !sawKey(chords.witness, 'g');
+      return { pass: ok, detail: `unarmed: ${keysText(before.keys)}, witness ${witnessText(before.witness)}; arming printed ${JSON.stringify(arm.keys)}; armed: ${keysText(chords.keys)}, witness ${witnessText(chords.witness)}` };
     },
   },
   {

@@ -6,6 +6,7 @@ on:
       - 'native/**'
       - 'tests/windows/**'
       - 'scripts/fetch-vendor.mjs'
+      - 'scripts/pinned-file.mjs'
       - 'vendor/**'
       - '.github/workflows/windows.yml'
       # What the installer is built from.
@@ -13,6 +14,7 @@ on:
       - 'resources/**'
       - 'installer/**'
       - 'electron-builder.yml'
+      - 'vite.listen.config.ts'
       - 'package.json'
       - 'package-lock.json'
       - 'scripts/make-icon.mjs'
@@ -23,6 +25,11 @@ on:
 # The proofs run third-party driver tools as administrator; nothing here writes to the repository.
 permissions:
   contents: read
+# One run of these proofs at a time per branch: a run that has started finishes, and of the pushes made
+# meanwhile only the newest waits its turn (GitHub drops an older waiting run when a newer one arrives).
+concurrency:
+  group: windows-proofs-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   proofs:
     runs-on: windows-latest
@@ -85,7 +92,7 @@ jobs:
   # app need this one.
   installer:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -98,7 +105,7 @@ jobs:
         run: cargo build --release
         working-directory: native/helper
         timeout-minutes: 12
-      - name: Fetch the VB-CABLE package
+      - name: Fetch the VB-CABLE package and cloudflared
         run: node scripts/fetch-vendor.mjs
         timeout-minutes: 5
       - name: Build the app
@@ -107,23 +114,80 @@ jobs:
       - name: Build the installer
         run: npm run dist
         timeout-minutes: 15
-      # The installer carries Electron, the helper and the cable package: one much smaller than 80 MB
-      # is missing something.
-      - name: Check the installer's size
+      # The runner's update (R8.3, R-u9): the same build packaged again with the next patch version and -e2e, into
+      # dist-next/ with its own latest.yml. Never published: the e2e job serves it from the runner itself.
+      - name: Build the installer of the next version
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($v -notmatch '^(\d+)\.(\d+)\.(\d+)') { Write-Host "::error::cannot read the version '$v' in package.json"; exit 1 }
+          $next = "$($Matches[1]).$($Matches[2]).$([int]$Matches[3] + 1)-e2e"
+          Write-Host "the next version: $next (package.json has $v)"
+          "MINIDJ_NEXT_VERSION=$next" >> $env:GITHUB_ENV
+          npx electron-builder --win nsis --x64 --publish never "-c.extraMetadata.version=$next" "-c.directories.output=dist-next"
+          exit $LASTEXITCODE
+      # Streaming: the installed app must carry cloudflared as pinned, its licence, the notices, and the LAME
+      # .wasm outside the archive.
+      - name: Check what the installer carries for streaming
         timeout-minutes: 1
         shell: pwsh
         run: |
-          $setup = @(Get-ChildItem -Path dist -Filter 'MiniDJ-Setup-*.exe' -File)
-          if ($setup.Count -ne 1) { Write-Host "::error::expected one dist/MiniDJ-Setup-*.exe, found $($setup.Count)"; exit 1 }
-          $mb = [math]::Round($setup[0].Length / 1MB, 1)
-          if ($setup[0].Length -lt 80MB) { Write-Host "::error::$($setup[0].Name) is $mb MB, less than 80 MB"; exit 1 }
-          Write-Host "$($setup[0].Name) is $mb MB"
+          $lock = Get-Content vendor/vendor.lock.json -Raw | ConvertFrom-Json
+          $pin = ($lock.files | Where-Object { $_.name -eq 'cloudflared' }).sha256
+          $exe = 'dist/win-unpacked/resources/bin/cloudflared.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { Write-Host "::error::$exe is missing"; exit 1 }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLower()
+          if ($hash -ne $pin) { Write-Host "::error::$exe has SHA-256 $hash, not the pinned $pin"; exit 1 }
+          $need = @('dist/win-unpacked/resources/bin/cloudflared-LICENSE.txt', 'dist/win-unpacked/resources/licenses/THIRD-PARTY-NOTICES.txt', 'dist/win-unpacked/resources/licenses/LAME-COPYING.txt', 'dist/win-unpacked/resources/licenses/hls.js-LICENSE.txt', 'dist/win-unpacked/resources/licenses/wasm-media-encoders-LICENSE.txt')
+          $missing = $need | Where-Object { -not (Test-Path -LiteralPath $_) }
+          if ($missing) { Write-Host "::error::missing: $($missing -join ', ')"; exit 1 }
+          $wasm = @(Get-ChildItem -Path 'dist/win-unpacked/resources/app.asar.unpacked/out/renderer/assets' -Filter '*.wasm' -File -ErrorAction SilentlyContinue)
+          if ($wasm.Count -lt 1) { Write-Host '::error::no .wasm under app.asar.unpacked/out/renderer/assets'; exit 1 }
+          Write-Host "cloudflared $hash, licences and $($wasm.Count) .wasm present"
+      # Each installer carries Electron, the helper, the cable package and cloudflared: one much smaller than
+      # 95 MB is missing something. Beside each is the latest.yml an update reads, whose first version line must
+      # name that installer: package.json's version in dist (the main build), the next version in dist-next.
+      - name: Check both installers
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          $want = [ordered]@{ 'dist' = (Get-Content package.json -Raw | ConvertFrom-Json).version; 'dist-next' = $env:MINIDJ_NEXT_VERSION }
+          $failed = 0
+          foreach ($dir in $want.Keys) {
+            $setup = @(Get-ChildItem -Path $dir -Filter 'MiniDJ-Setup-*.exe' -File)
+            if ($setup.Count -ne 1) { Write-Host "::error::expected one $dir/MiniDJ-Setup-*.exe, found $($setup.Count)"; $failed++; continue }
+            $mb = [math]::Round($setup[0].Length / 1MB, 1)
+            if ($setup[0].Length -lt 95MB) { Write-Host "::error::$dir/$($setup[0].Name) is $mb MB, less than 95 MB"; $failed++ }
+            $yml = Join-Path $dir 'latest.yml'
+            $line = if (Test-Path -LiteralPath $yml -PathType Leaf) { Get-Content -LiteralPath $yml | Where-Object { $_ -match '^version:' } | Select-Object -First 1 } else { $null }
+            $v = if ($line) { ($line -replace '^version:', '').Trim() -replace '^([''"])(.*)\1$', '$2' } else { '' }
+            if (-not $v) { Write-Host "::error::$yml is missing or has no version line"; $failed++; continue }
+            if ($v -ne $want[$dir]) { Write-Host "::error::$yml names version $v, not $($want[$dir])"; $failed++ }
+            if ($setup[0].Name -ne "MiniDJ-Setup-$v.exe") { Write-Host "::error::$yml names version $v, but the installer is $($setup[0].Name)"; $failed++ }
+            Write-Host "$dir/$($setup[0].Name) is $mb MB; latest.yml names version $v"
+          }
+          if ($failed -ne 0) { exit 1 }
+      # The installer, and the latest.yml the owner attaches to a release beside it.
       - name: Upload the installer
         uses: actions/upload-artifact@v4
         timeout-minutes: 5
         with:
           name: MiniDJ-Setup
-          path: dist/MiniDJ-Setup-*.exe
+          path: |
+            dist/MiniDJ-Setup-*.exe
+            dist/latest.yml
+          retention-days: 14
+          if-no-files-found: error
+      # The runner's update, for the e2e job only: never published.
+      - name: Upload the installer of the next version
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 5
+        with:
+          name: MiniDJ-Setup-next
+          path: |
+            dist-next/MiniDJ-Setup-*.exe
+            dist-next/latest.yml
           retention-days: 14
           if-no-files-found: error
       # The e2e job checks the machine with this copy of the helper, never with the installed one.
@@ -141,7 +205,10 @@ jobs:
   e2e:
     needs: installer
     runs-on: windows-latest
-    timeout-minutes: 60
+    # Above the sum of its steps' own limits (208 minutes in the preinstalled leg, 207 in fresh, 179 in declined),
+    # with room for the job's own setting up: a step that hangs ends by its own limit, and the results are still
+    # uploaded and checked.
+    timeout-minutes: 220
     strategy:
       fail-fast: false
       matrix:
@@ -155,6 +222,8 @@ jobs:
       # The helper built in this job, outside the install folder: the spec uses it where the installed one
       # may be gone (an upgrade or an uninstall with MiniDJ running) and to set up the machine.
       MINIDJ_E2E_HELPER: ${{ github.workspace }}\e2e-helper\minidj-helper.exe
+      # The next version's installer and its latest.yml, which the spec serves as a local copy of a release.
+      MINIDJ_E2E_NEXT: ${{ github.workspace }}\e2e-setup-next
     defaults:
       run:
         shell: pwsh
@@ -168,12 +237,22 @@ jobs:
       - name: Install the dependencies
         run: npm ci
         timeout-minutes: 10
+      # Streaming: the Go Live tests open the listener page in Playwright's Chromium.
+      - name: Install Playwright's Chromium
+        run: npx playwright install chromium
+        timeout-minutes: 5
       - name: Download the installer
         uses: actions/download-artifact@v4
         timeout-minutes: 5
         with:
           name: MiniDJ-Setup
           path: e2e-setup
+      - name: Download the installer of the next version
+        uses: actions/download-artifact@v4
+        timeout-minutes: 5
+        with:
+          name: MiniDJ-Setup-next
+          path: e2e-setup-next
       - name: Download the helper
         uses: actions/download-artifact@v4
         timeout-minutes: 5
@@ -217,12 +296,13 @@ jobs:
         if: matrix.cable != 'declined'
         timeout-minutes: 3
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckDefaults -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'defaults with the cable on'
-      # Above the sum of the tests' own time limits (about 19 minutes in the fresh leg), so that a hung
-      # test ends by its own limit and the results are still written.
+      # Above the sum of the tests' own time limits (about 56 minutes in the fresh leg, of which the two
+      # Go Live tests are 7, the three fail-open tests of quit, kill and freeze 10, and the recording step's
+      # five 10.5), so that a hung test ends by its own limit and the results are still written.
       - name: Test the installed app
         id: spec
         if: always() && steps.install.outcome != 'skipped'
-        timeout-minutes: 25
+        timeout-minutes: 62
         env:
           MINIDJ_E2E_RESULTS: windows-e2e-results.json
         run: npx playwright test --config playwright.e2e.config.ts
@@ -230,15 +310,38 @@ jobs:
         if: always() && steps.install.outcome != 'skipped'
         timeout-minutes: 2
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action Show -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Label 'after the tests' -NoAppRunning
+      # An update from a local copy of a release (R-u9): Restart to update in fresh and declined, the update at quit in
+      # preinstalled. The installed app is pointed at the next version's installer, served by the spec on 127.0.0.1.
+      # Above the leg's update test's own limit (9 minutes for Restart to update, 7 for the update at quit).
+      - name: Update MiniDJ from a local feed
+        id: update
+        if: always() && steps.install.outcome != 'skipped'
+        timeout-minutes: 12
+        env:
+          MINIDJ_E2E_STEP: update
+          MINIDJ_E2E_RESULTS: windows-e2e-update-results.json
+        run: npx playwright test --config playwright.e2e.config.ts --grep "update from a local feed:"
+      - name: Show the state after the update
+        if: always() && steps.update.outcome != 'skipped'
+        timeout-minutes: 2
+        run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action Show -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Label 'after the update' -NoAppRunning
+      # R-u16: the upgrade and the uninstall with MiniDJ running start with an update downloaded, so the installed
+      # MiniDJ must be one the next version updates: the main build goes back on first. (The declined leg's own
+      # upgrade step does that there.)
+      - name: Put the main build back after the update
+        if: always() && steps.update.outcome != 'skipped' && matrix.cable != 'declined'
+        timeout-minutes: 8
+        run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action Install -Upgrade -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Setup $env:MINIDJ_E2E_SETUP -Label 'the main build put back after the update'
       # Setup run again over the installed app is an upgrade: the old version's silent uninstall with
       # /KEEP_APP_DATA, then a fresh install. It must leave everything as it was. In the managed legs it runs
       # while MiniDJ plays a routed tone and holds the cable: the spec starts MiniDJ and runs the machine's
       # Install -Upgrade step, and requires the tone back on the speakers within five seconds of Setup
-      # starting (the final review's I3). In the declined leg MiniDJ may not use the cable, and Setup runs alone.
+      # starting (the final review's I3). MiniDJ starts with the next version downloaded from the local feed,
+      # which must not install (R-u9). In the declined leg MiniDJ may not use the cable, and Setup runs alone.
       - name: Run Setup again while MiniDJ plays (an upgrade)
         id: upgrade_running
         if: always() && steps.install.outcome != 'skipped' && matrix.cable != 'declined'
-        timeout-minutes: 8
+        timeout-minutes: 12
         env:
           MINIDJ_E2E_STEP: upgrade
           MINIDJ_E2E_RESULTS: windows-e2e-upgrade-running-results.json
@@ -254,11 +357,18 @@ jobs:
         env:
           MINIDJ_E2E_RESULTS: windows-e2e-upgrade-results.json
         run: npx playwright test --config playwright.e2e.config.ts --grep "the installer left the machine as it found it"
-      # As for the upgrade: in the managed legs the silent uninstall runs while MiniDJ plays a routed tone.
+      # Setup's cable switch-off has a time limit of its own (10 s): with every switch-off stalled for 120 s,
+      # Setup must still finish, well inside the stall, with each stalled switch-off ended at its limit.
+      - name: Run Setup again with the cable switch-off stalled
+        if: always() && steps.install.outcome != 'skipped' && matrix.cable != 'declined'
+        timeout-minutes: 10
+        run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action Install -Upgrade -StallCableOffMs 120000 -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Setup $env:MINIDJ_E2E_SETUP -Label 'after the stalled upgrade'
+      # As for the upgrade: in the managed legs the silent uninstall runs while MiniDJ plays a routed tone,
+      # with the next version downloaded, which must not install.
       - name: Uninstall MiniDJ silently while MiniDJ plays
         id: uninstall_running
         if: always() && steps.install.outcome != 'skipped' && matrix.cable != 'declined'
-        timeout-minutes: 12
+        timeout-minutes: 15
         env:
           MINIDJ_E2E_STEP: uninstall
           MINIDJ_E2E_RESULTS: windows-e2e-uninstall-running-results.json
@@ -273,9 +383,13 @@ jobs:
         timeout-minutes: 2
         run: pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckUninstalled -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -DefaultsFile $env:MINIDJ_E2E_DEFAULTS -Label 'uninstall checks'
       # A spec that skipped what it should have run would still be green: the results must list exactly
-      # the tests expected to pass in this leg, and every other test skipped. The keypad needs no cable,
-      # so its test runs in every leg; the microphone switch is checked in one managed leg; the upgrade
-      # and the uninstall with MiniDJ running run in their own steps, in the managed legs.
+      # the tests expected to pass in this leg, and every other test skipped. The keypad and Go Live need
+      # no cable, so their tests run in every leg, as do macro keys, the Corner HUD's warning and Start with
+      # Windows; a recording and the outputs need the routed tone, so they run in the managed legs; the
+      # microphone switch is checked in one managed leg; the three fail-open tests (MiniDJ quit, killed and
+      # frozen) run in the managed legs; the upgrade and the uninstall with MiniDJ running run in their own
+      # steps, in the managed legs; the two update tests run in their own step, one in each leg (both skip in
+      # the main run).
       - name: Check which tests ran
         if: always() && steps.install.outcome != 'skipped'
         timeout-minutes: 1
@@ -284,23 +398,46 @@ jobs:
           $routed = 'a routed app plays through MiniDJ'
           $remembered = 'a cable remembered as the default is not left the default: Scream is the default once MiniDJ holds, and the tone plays through MiniDJ'
           $killed = 'a routed app plays through MiniDJ, and survives MiniDJ being killed'
+          $crash = 'after MiniDJ is killed, the next MiniDJ takes the routed app back with only a short silence'
+          $sleep = 'Windows going to sleep lets go of the cable, and waking takes the routed app back'
+          $quitGone = 'MiniDJ quit: a routed app is back on the speakers within five seconds, and so is one started after MiniDJ has gone'
+          $killGone = 'MiniDJ killed: a routed app is back on the speakers within five seconds, and so is one started after MiniDJ has gone'
+          $frozen = 'MiniDJ frozen: a routed app is back on the speakers within five seconds, and so is one started while it is frozen; MiniDJ takes the music back when it thaws'
           $keypad = 'keypad keys work with another window in front, and only when armed'
+          $keysTogether = 'keypad keys work with Shift held and two at once, with another window in front'
+          # The recording step's five: macro keys, the Corner HUD's warning and Start with Windows need no cable (every
+          # leg); a recording and the outputs need the routed tone (the managed legs).
+          $macro = 'macro keys: F13 and Ctrl+Home act with Notepad in front and do not reach it, and pass through with macro keys off'
+          $recording = 'a recording of the routed tone lands in Music\MiniDJ\Recordings at 48 kHz, 16-bit stereo, and the log names only the file'
+          $cornerRunning = 'a running Corner HUD is told once'
+          $loginItem = 'Start with Windows writes MiniDJ''s sign-in entry and removes it'
+          $outputs = 'the outputs never list the cable; a chosen output plays, and a missing one falls back to the Windows default'
           $quit = 'quitting normally also switches the cable off'
           $declined = 'the declined leg: the app leaves the cable alone'
           $mic = 'with the microphone blocked for desktop apps the app never switches the cable on'
           $micMidRun = 'with the microphone blocked while the app holds the cable, the app lets go at once and takes hold again when allowed'
           $upgradeRunning = 'Setup run again while MiniDJ plays gives the music back within five seconds'
           $uninstallRunning = 'the silent uninstall while MiniDJ plays gives the music back within five seconds'
+          # Streaming needs no cable: both Go Live tests run in every leg.
+          $tunnel = 'Go Live: a listener hears MiniDJ through a real quick tunnel, and Stop and a kill leave no cloudflared running'
+          $wifi = 'Go Live on the Wi-Fi: a listener at this PC''s own address hears MiniDJ'
+          # Updates, in their own step (MINIDJ_E2E_STEP=update): Restart to update passes in fresh and declined, the
+          # update at quit in preinstalled. Both skip in the main run, hence two more skipped there in every leg.
+          $updateRestart = 'update from a local feed: Restart to update installs the next version and starts it again'
+          $updateQuit = 'update from a local feed: a downloaded update installs when MiniDJ quits'
           switch ($env:MINIDJ_E2E_CABLE) {
-            'fresh' { $passed = @($first, $routed, $remembered, $killed, $keypad, $quit, $mic, $micMidRun); $skipped = 3 }
-            'preinstalled' { $passed = @($first, $routed, $remembered, $killed, $keypad, $quit); $skipped = 5 }
-            'declined' { $passed = @($first, $keypad, $declined); $skipped = 8 }
+            'fresh' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $quitGone, $killGone, $frozen, $keypad, $keysTogether, $macro, $recording, $cornerRunning, $loginItem, $outputs, $quit, $mic, $micMidRun, $tunnel, $wifi); $skipped = 5 }
+            'preinstalled' { $passed = @($first, $routed, $remembered, $killed, $crash, $sleep, $quitGone, $killGone, $frozen, $keypad, $keysTogether, $macro, $recording, $cornerRunning, $loginItem, $outputs, $quit, $tunnel, $wifi); $skipped = 7 }
+            'declined' { $passed = @($first, $keypad, $keysTogether, $macro, $cornerRunning, $loginItem, $declined, $tunnel, $wifi); $skipped = 17 }
           }
           $passed = $passed -join '|'
           $failed = 0
           pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckResults -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Results windows-e2e-results.json -Passed $passed -Skipped $skipped -Label 'tests run'
           if ($LASTEXITCODE -ne 0) { $failed++ }
           pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckResults -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Results windows-e2e-upgrade-results.json -Passed $first -Skipped 0 -Label 'tests run after the upgrade'
+          if ($LASTEXITCODE -ne 0) { $failed++ }
+          $updatePassed = if ($env:MINIDJ_E2E_CABLE -eq 'preinstalled') { $updateQuit } else { $updateRestart }
+          pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckResults -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Results windows-e2e-update-results.json -Passed $updatePassed -Skipped 1 -Label 'the update from a local feed'
           if ($LASTEXITCODE -ne 0) { $failed++ }
           if ($env:MINIDJ_E2E_CABLE -ne 'declined') {
             pwsh -NoProfile -File tests/windows/e2e-machine.ps1 -Action CheckResults -Leg $env:MINIDJ_E2E_CABLE -Helper e2e-helper/minidj-helper.exe -Results windows-e2e-upgrade-running-results.json -Passed $upgradeRunning -Skipped 0 -Label 'the upgrade with MiniDJ running'
@@ -323,6 +460,7 @@ jobs:
             windows-e2e-machine.json
             windows-e2e-machine.log
             windows-e2e-results.json
+            windows-e2e-update-results.json
             windows-e2e-upgrade-results.json
             windows-e2e-upgrade-running-results.json
             windows-e2e-uninstall-running-results.json
@@ -348,7 +486,7 @@ jobs:
         if: always() && steps.install.outcome != 'skipped'
         timeout-minutes: 1
         run: |
-          $files = @('windows-setup.json', 'windows-setup.log', 'e2e-defaults.json', 'windows-e2e-machine.json', 'windows-e2e-machine.log', 'windows-e2e-results.json', 'windows-e2e-upgrade-results.json')
+          $files = @('windows-setup.json', 'windows-setup.log', 'e2e-defaults.json', 'windows-e2e-machine.json', 'windows-e2e-machine.log', 'windows-e2e-results.json', 'windows-e2e-update-results.json', 'windows-e2e-upgrade-results.json')
           # The managed legs run the upgrade and the uninstall with MiniDJ running, each with its own results.
           if ($env:MINIDJ_E2E_CABLE -ne 'declined') { $files += @('windows-e2e-upgrade-running-results.json', 'windows-e2e-uninstall-running-results.json') }
           $missing = $files | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) }

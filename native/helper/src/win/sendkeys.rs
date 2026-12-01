@@ -2,7 +2,7 @@
 //! so that low-level hooks see the same codes a physical keyboard would give them.
 
 use super::{Context, Result};
-use crate::cli::{KeyCodes, KeyStep, SendKey, CTRL_CODES};
+use crate::cli::{held_codes, KeyCodes, KeyStep, SendKey};
 use serde_json::{json, Value};
 use std::time::Duration;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -52,16 +52,28 @@ impl Keyboard {
         Ok(())
     }
 
-    /// The key's half presses (`false` is down), with Ctrl held around them when asked.
-    fn send(&mut self, key: SendKey, ctrl: bool, halves: &[bool]) -> Result<()> {
-        if !ctrl {
-            return halves.iter().try_for_each(|&up| self.key(key, up));
+    /// The key's half presses (`false` is down), with the keys `mods` asks for held around them: they
+    /// go down as Ctrl, Alt, Shift, Win and come up the other way round.
+    fn send(&mut self, key: SendKey, mods: u8, halves: &[bool]) -> Result<()> {
+        let held = held_codes(mods);
+        let mut down = 0;
+        let mut result = Ok(());
+        for &codes in &held {
+            result = self.event(codes, false);
+            if result.is_err() {
+                break;
+            }
+            down += 1;
         }
-        self.event(CTRL_CODES, false)?;
-        let keys = halves.iter().try_for_each(|&up| self.key(key, up));
-        // Ctrl is released even when the key failed, so it is never left held.
-        let released = self.event(CTRL_CODES, true);
-        keys.and(released)
+        if result.is_ok() {
+            result = halves.iter().try_for_each(|&up| self.key(key, up));
+        }
+        // Each held key that went down comes up, even when something failed, so none is left held.
+        for &codes in held[..down].iter().rev() {
+            let released = self.event(codes, true);
+            result = result.and(released);
+        }
+        result
     }
 }
 
@@ -71,9 +83,9 @@ pub fn run(steps: &[KeyStep]) -> Result<Value> {
     let mut keyboard = Keyboard { num_lock_on, sent: 0 };
     for &step in steps {
         match step {
-            KeyStep::Press { key, ctrl } => keyboard.send(key, ctrl, &[false, true])?,
-            KeyStep::Down { key, ctrl } => keyboard.send(key, ctrl, &[false])?,
-            KeyStep::Up { key, ctrl } => keyboard.send(key, ctrl, &[true])?,
+            KeyStep::Press { key, mods } => keyboard.send(key, mods, &[false, true])?,
+            KeyStep::Down { key, mods } => keyboard.send(key, mods, &[false])?,
+            KeyStep::Up { key, mods } => keyboard.send(key, mods, &[true])?,
             KeyStep::Sleep(ms) => std::thread::sleep(Duration::from_millis(ms)),
         }
     }

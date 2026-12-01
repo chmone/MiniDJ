@@ -1,24 +1,40 @@
+import { HOP_NUMBER_SPAN, OnsetDetector } from '../dsp/beat/onset';
+import { bpmOf, type BeatGrid } from '../dsp/beatGrid';
 import { ElasticReader } from '../dsp/elastic';
+import { isFxAction, MusicFx } from '../dsp/fx/musicFx';
+import { LoopDeck } from '../dsp/loopDeck';
 import { MusicChannel } from '../dsp/musicChannel';
 import { ProgramBus } from '../dsp/mixer';
 import { Probe } from '../dsp/probe';
-import type { Feel } from '../shared/actions';
-import type { RingHandles } from '../shared/ring';
-import { STATE_INTERVAL_FRAMES, type FromCore, type ToCore } from './protocol';
+import type { ActionEvent, Feel, Steps } from '../shared/actions';
+import { isRing, RingWriter, type RingHandles } from '../shared/ring';
+import { DEFAULT_TAPE, STATE_INTERVAL_FRAMES, type FromCore, type MusicSettings, type TapeSettings, type ToCore } from './protocol';
 
 const LEVEL_FLOOR_DB = -200;
 const DETACH_FADE_SECONDS = 0.005;
 const NO_MESSAGES: FromCore[] = [];
+/** The tempi a grid may have; one outside them is not taken (the deck's own copy holds 8 beats at 70 BPM). */
+const GRID_MIN_BPM = 70, GRID_MAX_BPM = 180;
 
-function isRing(v: unknown): v is RingHandles {
-  const r = v as RingHandles | null;
-  return !!r && r.header instanceof SharedArrayBuffer && r.data instanceof SharedArrayBuffer && Number.isFinite(r.capacity);
+function isTape(v: unknown): v is TapeSettings {
+  const t = v as Partial<TapeSettings> | null;
+  return !!t && (t.loopEnd === 'rejoin' || t.loopEnd === 'continue') && typeof t.holdLatch === 'boolean';
 }
 
-/** Everything the audio thread does: input, music channel, output limiter and level probe. */
+function toDb(peak: number): number {
+  return peak <= 0 ? LEVEL_FLOOR_DB : Math.max(LEVEL_FLOOR_DB, 20 * Math.log10(peak));
+}
+
+/**
+ * Everything the audio thread does: input, the onset detector, the tape (loops, rolls, brake), the music
+ * channel, the effects, the output limiter, the record tap, the stream tap and the level probe.
+ */
 export class EngineCore {
   private readonly sampleRate: number;
+  private readonly onsets: OnsetDetector;
+  private readonly deck: LoopDeck;
   private readonly channel: MusicChannel;
+  private readonly fx: MusicFx;
   private readonly bus: ProgramBus;
   private readonly probe = new Probe();
   private readonly fadeFrames: number;
@@ -29,17 +45,51 @@ export class EngineCore {
   private fading = false;
   private fadePos = 0;
 
+  private grid: BeatGrid | null = null;
+  /** Where each hop's onset strength goes, for the beat worker; none until the host gives a ring. */
+  private onsetWriter: RingWriter | null = null;
+  private readonly onsetL = new Float32Array(1);
+  private readonly onsetR = new Float32Array(1);
+  /** Made once, so that no closure is made per block. */
+  private readonly emitOnset: (hop: number, strength: number) => void;
+
+  /** Where the record tap writes what goes out; none until the host gives a ring. */
+  private recordWriter: RingWriter | null = null;
+  /** The frames the record ring had no room for since it was attached. */
+  private recordDropped = 0;
+
+  // Streaming: the stream's copy of what goes to the speakers, while a ring is attached. The writer is made
+  // when the ring is attached; frames that do not fit are counted, never waited for.
+  private tapWriter: RingWriter | null = null;
+  private tapDropped = 0;
+
   private totalFrames = 0;
   private sinceState = 0;
   private sumSquares = 0;
   private levelFrames = 0;
+  /** The last block's peaks after the effects, before the limiter: what the level meter shows. */
+  private peakL = 0;
+  private peakR = 0;
   private outbox: FromCore[] = [];
 
-  constructor(o: { sampleRate: number; feel: Feel }) {
+  constructor(o: { sampleRate: number; feel: Feel; music?: MusicSettings | null; tape?: TapeSettings | null; steps?: Steps }) {
     this.sampleRate = o.sampleRate;
-    this.channel = new MusicChannel(o.sampleRate, o.feel);
+    this.onsets = new OnsetDetector(o.sampleRate);
+    this.deck = new LoopDeck({ sampleRate: o.sampleRate });
+    this.channel = new MusicChannel(o.sampleRate, o.feel, o.music, o.steps);
+    this.fx = new MusicFx(o.sampleRate);
     this.bus = new ProgramBus(o.sampleRate);
     this.fadeFrames = Math.max(1, Math.round(DETACH_FADE_SECONDS * o.sampleRate));
+    const tape = isTape(o.tape) ? o.tape : DEFAULT_TAPE;
+    this.deck.setLoopEnd(tape.loopEnd);
+    this.fx.setLatch(tape.holdLatch);
+    this.emitOnset = (hop, strength) => {
+      const w = this.onsetWriter;
+      if (!w) return;
+      this.onsetL[0] = strength;
+      this.onsetR[0] = hop % HOP_NUMBER_SPAN;
+      w.write(this.onsetL, this.onsetR, 1);
+    };
   }
 
   handle(msg: ToCore): void {
@@ -53,9 +103,14 @@ export class EngineCore {
   private dispatch(msg: ToCore): void {
     if (!msg || typeof msg !== 'object') return;
     switch (msg.t) {
-      case 'action': if (msg.ev) this.channel.handle(msg.ev); return;
+      case 'action': if (msg.ev) this.action(msg.ev); return;
       case 'feel': if (msg.feel) this.channel.setFeel(msg.feel); return;
-      case 'releaseAll': this.channel.releaseAll(); return;
+      case 'releaseAll':
+        // The keypad stopped being armed: whatever a key holds is let go, latched effects too, and a brake comes back.
+        this.channel.releaseAll();
+        this.deck.releaseAll();
+        this.fx.releaseAll();
+        return;
       case 'input': return this.setInput(msg.ring, msg.inputRate);
       case 'probe': {
         const { id, freqs, frames } = msg;
@@ -64,7 +119,86 @@ export class EngineCore {
         this.probe.start(id, freqs, Math.floor(frames), this.sampleRate);
         return;
       }
+      case 'grid': return this.setGrid(msg.grid);
+      case 'onsets': if (isRing(msg.ring)) this.onsetWriter = new RingWriter(msg.ring); return;
+      case 'tape':
+        if (!isTape(msg)) return;
+        this.deck.setLoopEnd(msg.loopEnd);
+        this.fx.setLatch(msg.holdLatch);
+        return;
+      case 'steps': if (msg.steps) this.channel.setSteps(msg.steps); return;
+      case 'record': return this.setRecord(msg.ring);
+      case 'tap': return this.setTap(msg.name, msg.ring);
     }
+  }
+
+  /** A ring starts the record tap afresh, its count of lost frames at 0; null stops it; anything else changes nothing. */
+  private setRecord(ring: unknown): void {
+    if (ring === null) {
+      this.recordWriter = null;
+      this.recordDropped = 0;
+      return;
+    }
+    if (!isRing(ring)) return;
+    this.recordWriter = new RingWriter(ring);
+    this.recordDropped = 0;
+  }
+
+  /** Streaming: attaches the stream's ring (a new count of dropped frames), or detaches it (null). Anything else is ignored. */
+  private setTap(name: unknown, ring: RingHandles | null): void {
+    if (name !== 'stream') return;
+    if (ring === null) {
+      this.tapWriter = null;
+      return;
+    }
+    if (!isRing(ring)) return;
+    this.tapWriter = new RingWriter(ring);
+    this.tapDropped = 0;
+  }
+
+  /** Loops, rolls, the brake and catch-up go to the deck; the effects to the effects module; the rest to the music channel. */
+  private action(ev: ActionEvent): void {
+    const down = ev.phase === 'down';
+    switch (ev.id) {
+      case 'loop_toggle': if (down) this.deck.loopToggle(); return;
+      case 'loop_halve': if (down) this.deck.halve(); return;
+      case 'loop_double': if (down) this.deck.double(); return;
+      case 'brake': if (down) this.deck.brakeToggle(); return;
+      case 'catch_up': if (down) this.deck.catchUp(); return;
+      case 'roll_1': return this.roll(1, down);
+      case 'roll_1_2': return this.roll(0.5, down);
+      case 'roll_1_4': return this.roll(0.25, down);
+      case 'reset_all':
+        this.channel.handle(ev);
+        if (down) { this.fx.unlatch(); this.deck.releaseBrake(); }
+        return;
+    }
+    if (isFxAction(ev.id)) {
+      // The effects count in the core's frames: this action lands on the first frame of the next block.
+      this.fx.handle(ev.id, down ? 'down' : 'up', this.totalFrames);
+      return;
+    }
+    this.channel.handle(ev);
+  }
+
+  private roll(beats: number, down: boolean): void {
+    if (down) this.deck.rollDown(beats);
+    else this.deck.rollUp(beats);
+  }
+
+  /** A grid is taken only when it is none, or a finite one within 70 to 180 BPM: anything else would turn loops into NaN. */
+  private setGrid(grid: unknown): void {
+    if (grid !== null) {
+      const g = grid as Partial<BeatGrid>;
+      if (typeof g !== 'object' || typeof g.confident !== 'boolean' || typeof g.periodFrames !== 'number' || typeof g.anchorFrame !== 'number') return;
+      if (!Number.isFinite(g.anchorFrame)) return;
+      const shortest = (60 * this.sampleRate) / GRID_MAX_BPM, longest = (60 * this.sampleRate) / GRID_MIN_BPM;
+      if (!(g.periodFrames >= shortest && g.periodFrames <= longest)) return;
+    }
+    const taken = grid === null ? null : { ...(grid as BeatGrid) };
+    this.grid = taken;
+    this.deck.setGrid(taken);
+    this.fx.setGrid(taken);
   }
 
   private setInput(ring: RingHandles | null, inputRate: number): void {
@@ -106,8 +240,33 @@ export class EngineCore {
 
     if (this.fading) this.applyDetachFade(outL, outR, frames);
 
+    // The live input: its onsets for the beat worker, then the tape, which plays live or what it holds.
+    this.onsets.process(outL, outR, frames, this.emitOnset);
+    this.deck.process(outL, outR, frames);
     this.channel.process(outL, outR, frames);
+    this.fx.process(outL, outR, frames);
+
+    let peakL = 0, peakR = 0;
+    for (let i = 0; i < frames; i++) {
+      const aL = Math.abs(outL[i]!), aR = Math.abs(outR[i]!);
+      if (aL > peakL) peakL = aL;
+      if (aR > peakR) peakR = aR;
+    }
+    this.peakL = peakL;
+    this.peakR = peakR;
+
     this.bus.process(outL, outR, frames);
+
+    // The record tap: exactly what goes out, after the limiter. It never waits: what the ring has no room for is counted.
+    const rec = this.recordWriter;
+    if (rec !== null) this.recordDropped += frames - rec.write(outL, outR, frames);
+
+    // Streaming: what goes to the speakers, after the limiter, copied for the stream; never waits.
+    const tap = this.tapWriter;
+    if (tap !== null) {
+      const n = tap.write(outL, outR, frames);
+      if (n < frames) this.tapDropped += frames - n;
+    }
 
     const result = this.probe.feed(outL, outR, frames);
     if (result) this.outbox.push({ t: 'probe', result });
@@ -150,10 +309,14 @@ export class EngineCore {
       : LEVEL_FLOOR_DB;
     this.sumSquares = 0;
     this.levelFrames = 0;
+    const music = this.channel.state();
+    // The meter shows what the effects make of the sound, a tail through a mute included.
+    music.peakDb = [toDb(this.peakL), toDb(this.peakR)];
+    const g = this.grid;
     return {
       t: 'state',
       frames: this.totalFrames,
-      music: this.channel.state(),
+      music,
       input: {
         attached,
         running: stats?.running ?? false,
@@ -161,6 +324,11 @@ export class EngineCore {
         underruns: stats?.underruns ?? 0,
         levelDb,
       },
+      tempo: g !== null && g.confident ? Math.round(bpmOf(g, this.sampleRate) * 10) / 10 : null,
+      tape: this.deck.state(),
+      fx: this.fx.state(),
+      recordDropped: this.recordDropped,
+      tapDropped: this.tapDropped,
     };
   }
 

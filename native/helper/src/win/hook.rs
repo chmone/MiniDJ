@@ -1,4 +1,5 @@
-//! `keys`: the global keyboard hook that lets the keypad control MiniDJ from any program.
+//! `keys`: the global keyboard hook that lets the keypad control MiniDJ from any program, and, on a
+//! keyboard without a numpad, letter chords that Ctrl+Alt+F12 arms.
 //!
 //! Three threads: the hook thread (installs the hook and runs the message loop that calls it),
 //! the writer thread (prints every line, so the hook never waits on output) and the calling thread
@@ -6,7 +7,7 @@
 //! closes or a write to standard output fails: a hook must never outlive the app.
 
 use super::{Context, HelperError, Result};
-use crate::decider::{key_line, parse_config, Decider, KeyOut, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
+use crate::decider::{key_line, letters_line, parse_config, Decider, KeyOut, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
 use crate::keyid::{identify, ShiftTracker};
 use std::convert::Infallible;
 use std::io::{BufRead, Write};
@@ -76,7 +77,7 @@ fn on_key(vk: u32, scan: u32, flags: u32, time: u32) -> bool {
     let down = flags & KEY_UP == 0;
     let key = identify(vk, scan, flags);
     let mods = if key.is_some() { modifiers() } else { 0 };
-    let (num_lock, decision) = {
+    let (num_lock, swallow, emit, armed) = {
         let mut s = lock(shared);
         let event = s.shift.event(vk, scan, flags, time, down);
         let seen = if vk == VK_NUMLOCK {
@@ -95,20 +96,32 @@ fn on_key(vk: u32, scan: u32, flags: u32, time: u32) -> bool {
                 num_lock = Some(on);
             }
         }
-        (num_lock, key.map(|k| s.decider.key(k, down, mods)))
+        let (swallow, emit, armed) = match key {
+            Some(k) => {
+                let d = s.decider.key(k, down, mods);
+                (d.swallow, d.emit, None)
+            }
+            // A letter of the preset or F12: every press is remembered, so that its release goes the way
+            // it went; its modifiers are read only for a new press while the letter chords are on.
+            None if s.decider.wants_letter(vk) => {
+                let mods = if s.decider.letter_reads_mods(vk, down) { modifiers() } else { 0 };
+                let l = s.decider.letter(vk, down, mods);
+                (l.swallow, l.emit, l.armed)
+            }
+            None => (false, None, None),
+        };
+        (num_lock, swallow, emit, armed)
     };
     if let Some(on) = num_lock {
         send(num_lock_line(on));
     }
-    match decision {
-        Some(d) => {
-            if let Some(out) = d.emit {
-                send(key_line(&out));
-            }
-            d.swallow
-        }
-        None => false,
+    if let Some(out) = emit {
+        send(key_line(&out));
     }
+    if let Some(armed) = armed {
+        send(letters_line(armed));
+    }
+    swallow
 }
 
 unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -206,14 +219,18 @@ fn configure(line: &str) {
     let Some(shared) = STATE.get() else { return };
     match parse_config(line) {
         Ok(config) => {
-            let released = {
+            let (released, armed) = {
                 let mut s = lock(shared);
                 let released = if config.switch_on { Vec::new() } else { s.decider.release_all() };
-                s.decider.set_config(config);
-                released
+                let armed = s.decider.set_config(config);
+                (released, armed)
             };
             for out in released {
                 send(key_line(&out));
+            }
+            // The letter chords were armed and this configuration ended them.
+            if let Some(armed) = armed {
+                send(letters_line(armed));
             }
         }
         Err(message) => send(serde_json::json!({ "error": message }).to_string()),

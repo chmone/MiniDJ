@@ -13,17 +13,33 @@
 //   MINIDJ_E2E_HELPER    the helper built in the job, outside the install folder (an upgrade or an
 //                        uninstall replaces or removes the installed one)
 //   MINIDJ_E2E_SETUP     the installer, for the upgrade with MiniDJ running
+//   MINIDJ_E2E_NEXT      the next version's installer and its latest.yml (the job's MiniDJ-Setup-next
+//                        artifact), which the tests serve from this machine as a local copy of a release
 //   MINIDJ_E2E_STEP      upgrade or uninstall: the job step that runs that test with MiniDJ running;
-//                        in the main run, unset, those two tests skip themselves
-import { expect, test } from '@playwright/test';
+//                        update: the job step that runs the update from a local feed; in the main run,
+//                        unset, those tests skip themselves
+//
+// The helper's test commands (`test tone`, `test listen`, … `test freeze`) run only in a test run: each helper this
+// spec runs with one of them gets MINIDJ_TEST=1 (helperEnv), and no other helper does. MiniDJ itself is started in
+// test mode by tests/support/launch.ts, and passes that on to the helpers it starts.
+import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { STAGING_ID_SENT } from '../../src/main/update/loadUpdater';
+import type { UpdateState } from '../../src/main/update/updateService';
 import type { ExposedEngineBridge } from '../../src/preload/engine';
 import type { AppState, EngineState } from '../../src/shared/state';
+import type { LiveState } from '../../src/shared/stream';
+import { latestVersion, serveFolder, type Feed } from '../support/feedServer';
+import { firstHeard, longestSilence, loudestBetween, type GapRecording } from '../support/gaps';
+import { guideCutOff } from '../support/guideFit';
 import { launchApp, type AppHandle } from '../support/launch';
+import { toneDb } from '../support/measure';
 import { removeDir } from '../support/removeDir';
+import { killedMiniDJ, type TaskkillResult } from '../support/taskkill';
+import { readWav } from '../support/wav';
 
 const exe = process.env.MINIDJ_E2E_EXE!;
 const leg = process.env.MINIDJ_E2E_CABLE as 'fresh' | 'preinstalled' | 'declined' | undefined;
@@ -31,7 +47,7 @@ const managed = leg === 'fresh' || leg === 'preinstalled';
 const helper = exe ? join(dirname(exe), 'resources', 'bin', 'minidj-helper.exe') : '';
 /** The helper built in the job: outside the install folder, so it outlives an upgrade and an uninstall. */
 const jobHelper = process.env.MINIDJ_E2E_HELPER || helper;
-const step = process.env.MINIDJ_E2E_STEP as 'upgrade' | 'uninstall' | undefined;
+const step = process.env.MINIDJ_E2E_STEP as 'upgrade' | 'uninstall' | 'update' | undefined;
 const cableDir = exe ? join(dirname(exe), 'resources', 'vbcable') : '';
 const CABLE = 'VB-Audio Virtual Cable';
 const RECORD_KEY = 'HKCU\\Software\\MiniDJ';
@@ -43,9 +59,27 @@ const at = (() => { const t0 = Date.now(); return () => `${((Date.now() - t0) / 
 const say = (text: string) => console.log(`[${at()}] ${text}`);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Runs the installed helper (or `exe`): its exit code and the last JSON line it printed (null when it printed none). */
-function runHelper(a: string[], exe = helper): { status: number | null; json: any } {
-  const r = spawnSync(exe, a, { encoding: 'utf8', timeout: 30000, windowsHide: true });
+/**
+ * The environment a helper runs `a` with. The helper's `test` commands (a tone, a recording, the key witness, synthetic
+ * key presses, a freeze) run only in a test run, so a helper given one of them, and only such a helper, gets
+ * MINIDJ_TEST=1; every other command runs without it. With `testRun` false a `test` command runs without it too, to show
+ * that it is refused.
+ */
+function helperEnv(a: readonly string[], testRun = a[0] === 'test'): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.MINIDJ_TEST;
+  if (testRun) env.MINIDJ_TEST = '1';
+  return env;
+}
+/** Starts a helper (the installed one, the job's, or a copy of it under another name) with `a`, in the environment `helperEnv` gives. */
+const spawnHelper = (exe: string, a: string[]): ChildProcess => spawn(exe, a, { windowsHide: true, env: helperEnv(a) });
+
+/**
+ * Runs the installed helper (or `exe`): its exit code and the last JSON line it printed (null when it printed none).
+ * `testRun` false runs a `test` command outside a test run (see helperEnv).
+ */
+function runHelper(a: string[], exe = helper, o: { testRun?: boolean } = {}): { status: number | null; json: any } {
+  const r = spawnSync(exe, a, { encoding: 'utf8', timeout: 30000, windowsHide: true, env: helperEnv(a, o.testRun) });
   const lines = (r.stdout ?? '').trim().split('\n').filter((l) => l.trim());
   say(`${exe === helper ? 'helper' : exe === jobHelper ? "the job's helper" : basename(exe)} ${a.join(' ')} -> ${r.error ? `could not run (${r.error.message})` : `exit ${r.status}`}: ${clip(lines.at(-1) ?? '(no output)')}`);
   if (lines.length === 0) return { status: r.status, json: null };
@@ -55,7 +89,7 @@ function runHelper(a: string[], exe = helper): { status: number | null; json: an
 /** As runHelper, without blocking the test while the helper runs, and printing nothing; `exe` is the helper to run. */
 function runHelperAsync(a: string[], timeoutMs = 30000, exe = helper): Promise<{ status: number | null; json: any }> {
   return new Promise((resolve) => {
-    const child = spawn(exe, a, { windowsHide: true });
+    const child = spawnHelper(exe, a);
     let out = '';
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => { out += chunk; });
@@ -84,10 +118,39 @@ function runJob(...a: string[]) {
   return r.json;
 }
 const onScream = (hz: number) => run('test', 'listen', '--loopback', 'Scream', '--hz', String(hz), '--seconds', '2').toneDb as number;
+// What MiniDJ plays on Scream is checked by its overall level, not at exactly 440 Hz: MiniDJ's output follows the
+// cable's clock, which on the runner can differ from Scream's by a few tenths of a percent, so the tone it plays is
+// not exactly at 440 Hz; its level is what shows it plays.
+const onScreamLevel = () => run('test', 'listen', '--loopback', 'Scream', '--hz', '440', '--seconds', '2').rmsDb as number;
 const cableState = () => run('audio', 'cable', 'status').render?.state as string | undefined;
 /** As onScream and cableState, with the job's helper. */
 const onScreamJob = (hz: number) => runJob('test', 'listen', '--loopback', 'Scream', '--hz', String(hz), '--seconds', '2').toneDb as number;
+const onScreamLevelJob = () => runJob('test', 'listen', '--loopback', 'Scream', '--hz', '440', '--seconds', '2').rmsDb as number;
 const cableStateJob = () => runJob('audio', 'cable', 'status').render?.state as string | undefined;
+/**
+ * Prints, with the job's helper, every sound session Windows lists for the program `exeName`: its process,
+ * the device it is on and whether it is active. For finding out why a routed app is or is not moved.
+ */
+function printSessions(label: string, exeName: string): void {
+  const r = runHelper(['audio', 'sessions'], jobHelper);
+  const mine = ((r.json?.sessions ?? []) as SessionRow[]).filter((x) => x.exe.toLowerCase() === exeName.toLowerCase());
+  say(`sessions of ${exeName} ${label}: ${mine.length ? mine.map((x) => `[${x.pid}] ${x.device}${x.active ? ' (active)' : ' (inactive)'}`).join('; ') : 'none'}`);
+}
+interface SessionRow { pid: number; exe: string; device: string; deviceId: string; active: boolean }
+/**
+ * Awaits `poll` (the wait for the routed tone), then prints the sessions of `exeName` under `label`; if
+ * the poll fails, prints them under `label` with "(the tone was not heard)" and fails with the poll's
+ * error. Whatever `poll` times is so timed before the listing.
+ */
+async function printSessionsAfter(label: string, exeName: string, poll: () => Promise<void>): Promise<void> {
+  try {
+    await poll();
+  } catch (e) {
+    printSessions(`${label} (the tone was not heard)`, exeName);
+    throw e;
+  }
+  printSessions(label, exeName);
+}
 
 /** Every endpoint of the cable (both sides and "CABLE In 16ch") as `name: state`, from one `audio cable status`. */
 function cableEndpoints(): string[] {
@@ -152,6 +215,21 @@ const inFront = () => powershell('the window in front', [
 
 /** The helper's processes with their command lines, as Windows has them. */
 const helperProcesses = () => powershell('helper processes', "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name = 'minidj-helper.exe'\" | ForEach-Object { \"[$($_.ProcessId)] $($_.CommandLine)\" }");
+
+/**
+ * The process ids of the guards watching `beatFile`: the helper's processes whose command line has
+ * `guard watch`, `--foreground` (the detached copy, which does the watching) and the beat file,
+ * compared without regard to case, as Windows has them.
+ */
+function guardsWatching(beatFile: string): number[] {
+  const text = powershell(`helper processes (for the guards watching ${beatFile})`, "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name = 'minidj-helper.exe'\" | ForEach-Object { \"$($_.ProcessId) $($_.CommandLine)\" }");
+  const wanted = ['guard watch', '--foreground', beatFile.toLowerCase()];
+  return text.split(/\r?\n/).flatMap((line) => {
+    const m = /^(\d+) (.*)$/.exec(line.trim());
+    const command = m?.[2]?.toLowerCase() ?? '';
+    return m && wanted.every((w) => command.includes(w)) ? [Number(m[1])] : [];
+  });
+}
 
 /** The engine's state, printed with the routing state. */
 async function engineNow(app: AppHandle): Promise<EngineState | null> {
@@ -283,6 +361,18 @@ const guardEvents = (log: string) => log.split(/\r?\n/).filter((l) => l.trim()).
 type WitnessEvent = { vk: number; scan: number; flags: number };
 /** Keypad 9, with Num Lock on or off: its scan code, and not the extended key (Page Up) that shares it. */
 const isKp9 = (e: WitnessEvent) => e.scan === 0x49 && (e.flags & 1) === 0;
+/** Keypad 3, likewise (not Page Down). */
+const isKp3 = (e: WitnessEvent) => e.scan === 0x51 && (e.flags & 1) === 0;
+/** Keypad * (not Print Screen, the extended key that shares its scan code) and keypad / (the extended one). */
+const isKpMul = (e: WitnessEvent) => e.scan === 0x37 && (e.flags & 1) === 0;
+const isKpDiv = (e: WitnessEvent) => e.scan === 0x35 && (e.flags & 1) === 1;
+/** Keypad 8 and 4 (not the arrows that share their scan codes), and keypad Enter (the extended Enter). */
+const isKp8 = (e: WitnessEvent) => e.scan === 0x48 && (e.flags & 1) === 0;
+const isKp4 = (e: WitnessEvent) => e.scan === 0x4b && (e.flags & 1) === 0;
+const isKpEnter = (e: WitnessEvent) => e.scan === 0x1c && (e.flags & 1) === 1;
+/** F13, and the navigation Home key: the extended one, not keypad 7 with Num Lock off, which shares its virtual key. */
+const isF13 = (e: WitnessEvent) => e.vk === 0x7c;
+const isHome = (e: WitnessEvent) => e.vk === 0x24 && (e.flags & 1) === 1;
 const keysText = (events: WitnessEvent[]) => events.map((e) => `vk 0x${e.vk.toString(16)} scan 0x${e.scan.toString(16)}${e.flags & 0x80 ? ' up' : ' down'}${e.flags & 1 ? ' ext' : ''}`).join(', ') || 'nothing';
 
 /**
@@ -291,7 +381,7 @@ const keysText = (events: WitnessEvent[]) => events.map((e) => `vk 0x${e.vk.toSt
  * key before it, and a key that hook keeps never reaches the witness, nor any window.
  */
 function startWitness(seconds: number) {
-  const child = spawn(helper, ['test', 'witness', '--seconds', String(seconds)], { windowsHide: true });
+  const child = spawnHelper(helper, ['test', 'witness', '--seconds', String(seconds)]);
   const events: WitnessEvent[] = [];
   let ready = false;
   let rest = '';
@@ -367,6 +457,14 @@ test('the installer left the machine as it found it', () => {
   expect(exe, 'MINIDJ_E2E_EXE names the installed MiniDJ.exe').toBeTruthy();
   expect(existsSync(exe), `${exe} exists`).toBe(true);
   expect(['fresh', 'preinstalled', 'declined']).toContain(leg);
+  expectMachineAsAfterSetup();
+});
+
+/**
+ * What any Setup leaves for the leg (the first install, the upgrade, an update): the cable, Scream the default, the
+ * markers, the record, the sign-in check, the shortcut and the defaults from before Setup.
+ */
+function expectMachineAsAfterSetup(): void {
   const s = run('audio', 'cable', 'status');
   const installedBy = regDword(RECORD_KEY, 'CableInstalledByMiniDJ');
   const manage = regDword(RECORD_KEY, 'ManageCable');
@@ -394,12 +492,12 @@ test('the installer left the machine as it found it', () => {
   else expect(guard).toBeNull();
   expect(existsSync(shortcut())).toBe(managed);
   expect({ render: now.render, capture: now.capture }).toEqual({ render: expectedDefault(before, 'render', managed), capture: expectedDefault(before, 'capture', managed) });
-});
+}
 
 test('a routed app plays through MiniDJ', async () => {
   test.skip(!managed, 'the declined leg: MiniDJ may not use the cable (the declined test covers what the app does then)');
   test.setTimeout(150000);
-  const tone = spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '120'], { windowsHide: true });
+  const tone = spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '120']);
   let h: AppHandle | null = null;
   try {
     say(`test tone started: ${await toneStarted(tone)}`);
@@ -408,7 +506,7 @@ test('a routed app plays through MiniDJ', async () => {
     const app = h;
     await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok'); await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
     expect(run('audio', 'cable', 'status').render.state).toBe('active');
-    await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeLessThan(-70); await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeGreaterThan(-45);
+    await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeLessThan(-70); await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamLevel()).toBeGreaterThan(-30);
     say(`engine at the end: ${JSON.stringify(await app.engineState())}`);
     // Closed as asked, the app switches the cable off itself and stands its guard down: the guard
     // writes a `cable-off` line only when it had to do that job.
@@ -425,13 +523,21 @@ test('a routed app plays through MiniDJ', async () => {
 
 /** The routed tone player of the test below: a copy of the job's helper under a name of its own. */
 const TONE_EXE = 'minidj-e2e-tone.exe';
-function tonePlayerCopy(): string {
-  const dir = join(tmpdir(), 'minidj-e2e-tone');
+/** The routed player of the crash test below, likewise. */
+const CRASH_EXE = 'minidj-e2e-crash.exe';
+/** The routed player of the sleep test below, likewise. */
+const SLEEP_EXE = 'minidj-e2e-sleep.exe';
+/** The longest silence the routed app may have on the speakers when MiniDJ starts after a crash. */
+const CRASH_SILENCE_LIMIT_MS = 3000;
+/** A copy of the job's helper under the name `name`, in a folder of its own; returns its path. */
+function playerCopy(name: string): string {
+  const dir = join(tmpdir(), name.replace(/\.exe$/, ''));
   mkdirSync(dir, { recursive: true });
-  const copy = join(dir, TONE_EXE);
+  const copy = join(dir, name);
   copyFileSync(jobHelper, copy);
   return copy;
 }
+function tonePlayerCopy(): string { return playerCopy(TONE_EXE); }
 
 // The final review, C1: switched on, a cable that Windows remembers as the default playback device is
 // the default again, and MiniDJ's engine plays on the default device: it would play into the cable and
@@ -460,7 +566,7 @@ test('a cable remembered as the default is not left the default: Scream is the d
     runJob('audio', 'cable', 'off'); await expect.poll(cableStateJob, { timeout: 15000 }).toBe('disabled');
     const off = defaultsNow(); say(`with the cable off, the default playback device: ${off.renderName}`);
     expect(off.renderName).toContain('Scream');
-    tone = spawn(tonePlayer, ['test', 'tone', '--hz', '440', '--seconds', '120'], { windowsHide: true });
+    tone = spawnHelper(tonePlayer, ['test', 'tone', '--hz', '440', '--seconds', '120']);
     say(`test tone (${tonePlayer}) started: ${await toneStarted(tone)}`);
     expect(onScream(440)).toBeGreaterThan(-45);
     const launchedAt = Date.now();
@@ -470,10 +576,12 @@ test('a cable remembered as the default is not left the default: Scream is the d
     const held = defaultsNow(); say(`MiniDJ held the cable ${Date.now() - launchedAt} ms after the launch began; the default playback device then: ${held.renderName}`);
     expect(held.renderName).toContain('Scream');
     await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
+    printSessions('when MiniDJ held the cable', TONE_EXE);
     await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
+    printSessions('after the probe', TONE_EXE);
     // Through MiniDJ, and played on Scream: muted, Scream is silent; unmuted, the tone is on Scream again.
     await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeLessThan(-70);
-    await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeGreaterThan(-45);
+    await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamLevel()).toBeGreaterThan(-30);
     const after = defaultsNow(); say(`at the end, the default playback device: ${after.renderName}`);
     const routed = runHelper(['audio', 'devices'], tonePlayer).json as { render: Device[] } | null;
     say(`the routed tone player is told the default playback device is ${routed?.render.find((e) => e.default)?.name ?? '(none)'}; MiniDJ's helper reads ${after.renderName}`);
@@ -501,7 +609,7 @@ test('a routed app plays through MiniDJ, and survives MiniDJ being killed', asyn
   test.setTimeout(150000);
   const dataParent = join(tmpdir(), 'MiniDJ test é');
   mkdirSync(dataParent, { recursive: true });
-  const tone = spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '120'], { windowsHide: true });
+  const tone = spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '120']);
   let h: AppHandle | null = null;
   try {
     say(`test tone started: ${await toneStarted(tone)}`);
@@ -512,7 +620,7 @@ test('a routed app plays through MiniDJ, and survives MiniDJ being killed', asyn
     expect(dirname(app.userData)).toBe(dataParent);
     await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok'); await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
     expect(run('audio', 'cable', 'status').render.state).toBe('active');
-    await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeLessThan(-70); await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeGreaterThan(-45);
+    await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScream(440)).toBeLessThan(-70); await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamLevel()).toBeGreaterThan(-30);
     // The guard watching beside it, its beat file in that folder.
     helperProcesses();
     const beating = existsSync(join(app.userData, 'guard.beat'));
@@ -525,7 +633,7 @@ test('a routed app plays through MiniDJ, and survives MiniDJ being killed', asyn
     // The plan's limit, from the kill: the cable off and the music back on the speakers within five seconds.
     expect(offMs).toBeLessThan(5000); expect(backMs).toBeLessThan(5000);
     say(`taskkill /F /T /IM MiniDJ.exe: ${kill.error ? `could not run (${kill.error.message})` : `exit ${kill.status}`}: ${clip(`${kill.stdout ?? ''}${kill.stderr ?? ''}`.trim(), 2000)}`);
-    expect(kill.error).toBeUndefined(); expect(kill.status).toBe(0);
+    expect(kill.error).toBeUndefined(); expect(killedMiniDJ(kill), 'taskkill ended MiniDJ itself').toBe(true);
     // MiniDJ itself was ended, and the guard, which had been watching its process, switched the cable off.
     const ended = await Promise.race([app.waitForExit().then((code) => `exit code ${code}`), sleep(10000).then(() => null)]);
     say(`the app's process: ${ended ?? 'still running 10 s after the kill'}`);
@@ -540,13 +648,365 @@ test('a routed app plays through MiniDJ, and survives MiniDJ being killed', asyn
   }
 });
 
+// The owner's follow-up: MiniDJ killed while it holds the cable leaves the routed app's route in Windows'
+// memory. The next MiniDJ first clears that route, so switching the cable on does not move the app before
+// MiniDJ listens; MiniDJ then routes the app once it hears the cable. This measures the silence the app
+// then has on the speakers, in 20 ms windows, from a recording that starts before the new MiniDJ does. Its
+// figure goes in docs/windows-proofs.md.
+test('after MiniDJ is killed, the next MiniDJ takes the routed app back with only a short silence', async () => {
+  test.skip(!managed, 'the declined leg: MiniDJ may not use the cable');
+  test.setTimeout(240000);
+  const player = playerCopy(CRASH_EXE);
+  const tone = spawnHelper(player, ['test', 'tone', '--hz', '440', '--seconds', '220']);
+  const env = { MINIDJ_ROUTED_APPS: CRASH_EXE, MINIDJ_INPUT_MATCH: 'CABLE Output' };
+  let first: AppHandle | null = null; let second: AppHandle | null = null;
+  try {
+    say(`test tone (${player}) started: ${await toneStarted(tone)}`);
+    expect(onScreamJob(440)).toBeGreaterThan(-45);
+    first = await launchApp({ executablePath: exe, env }); const a = first;
+    await expect.poll(async () => (await engineNow(a))?.input.status, { timeout: 30000 }).toBe('ok');
+    await expect.poll(() => probe440(a), { timeout: 15000 }).toBeGreaterThan(-45);
+    await a.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70); await a.dispatch({ id: 'music_mute', phase: 'down' });
+    const kill = spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+    say(`taskkill /F /T /IM MiniDJ.exe: exit ${kill.status}`); expect(killedMiniDJ(kill), 'taskkill ended MiniDJ itself').toBe(true);
+    await expect.poll(cableStateJob, { timeout: 5000 }).toBe('disabled');
+    await expect.poll(() => onScreamJob(440), { timeout: 10000 }).toBeGreaterThan(-45);
+    await a.waitForExit();
+    // The measurement: a recording of Scream from before the new MiniDJ starts until well after it hears the tone.
+    const recording = runHelperAsync(['test', 'gaps', '--loopback', 'Scream', '--hz', '440', '--seconds', '45', '--window-ms', '20'], 90000, jobHelper);
+    await sleep(1500);
+    const launchedAt = Date.now();
+    second = await launchApp({ executablePath: exe, env }); const b = second;
+    await expect.poll(async () => (await routingNow(b)).holding, { timeout: 30000 }).toBe(true);
+    await printSessionsAfter('when the new MiniDJ heard the tone', CRASH_EXE, async () => {
+      await expect.poll(() => probe440(b), { timeout: 30000 }).toBeGreaterThan(-45);
+      say(`the new MiniDJ heard the tone ${Date.now() - launchedAt} ms after its launch began`);
+    });
+    const r = await recording;
+    expect(r.status).toBe(0);
+    const s = longestSilence(r.json as GapRecording, { fromMs: launchedAt });
+    say(`the longest silence on Scream after the launch began: ${s ? `${s.lengthMs} ms, starting ${s.startMs - launchedAt} ms after it${s.heardAgain ? '' : ', and the tone was not heard again before the recording ended'}` : 'none'}`);
+    expect(s?.heardAgain ?? true).toBe(true);
+    expect(s?.lengthMs ?? 0).toBeLessThan(CRASH_SILENCE_LIMIT_MS);
+    // Through MiniDJ: muted, Scream is silent.
+    await b.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70);
+    await b.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamLevelJob()).toBeGreaterThan(-30);
+    const exited = b.waitForExit(); await b.main('__minidj.bus.command({ cmd: "quit" })'); await exited;
+    const logFile = join(b.userData, 'minidj.log');
+    say(`the new MiniDJ's log:\n${existsSync(logFile) ? readFileSync(logFile, 'utf8').trim() : '(none)'}`);
+    const log = existsSync(logFile) ? readFileSync(logFile, 'utf8') : '';
+    const cleared = log.indexOf(`Routing: cleared the routes Windows remembers for ${CRASH_EXE} before switching the cable on`);
+    expect(cleared, 'the new MiniDJ cleared the remembered route').toBeGreaterThanOrEqual(0);
+    expect(log.indexOf('Routing: took hold of the cable', cleared)).toBeGreaterThan(cleared);
+    second = null; await b.close();
+  } finally {
+    if (second) { const f = join(second.userData, 'minidj.log'); say(`the new MiniDJ's log, at the end:\n${existsSync(f) ? readFileSync(f, 'utf8').trim() : '(none)'}`); }
+    await closeLeftOpen(second); await closeLeftOpen(first);
+    // The player's route is not left in Windows' memory for the tests after this one.
+    runHelper(['audio', 'route', 'clear', '--exe', CRASH_EXE], jobHelper);
+    tone.kill();
+  }
+});
+
+// The owner's follow-up: MiniDJ lets go when Windows goes to sleep, and takes hold again on wake. A runner
+// cannot sleep, so Electron's own sleep and wake events are sent to the installed app; what MiniDJ then
+// does with the cable, the routes and the guard is the real thing. Real sleep is on the owner's checklist.
+test('Windows going to sleep lets go of the cable, and waking takes the routed app back', async () => {
+  test.skip(!managed, 'the declined leg: MiniDJ may not use the cable');
+  test.setTimeout(180000);
+  const player = playerCopy(SLEEP_EXE);
+  const tone = spawnHelper(player, ['test', 'tone', '--hz', '440', '--seconds', '170']);
+  let h: AppHandle | null = null;
+  try {
+    say(`test tone (${player}) started: ${await toneStarted(tone)}`);
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: SLEEP_EXE, MINIDJ_INPUT_MATCH: 'CABLE Output' } }); const app = h;
+    await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
+    await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
+    await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70); await app.dispatch({ id: 'music_mute', phase: 'down' });
+    const beatFile = join(app.userData, 'guard.beat'); const guards = guardsWatching(beatFile); say(`guards watching: ${guards.join(', ')}`); expect(guards).toHaveLength(1);
+    const sleptAt = Date.now();
+    await app.app.evaluate(({ powerMonitor }) => { powerMonitor.emit('suspend'); });
+    await expect.poll(cableStateJob, { timeout: 5000 }).toBe('disabled'); const offMs = Date.now() - sleptAt;
+    await expect.poll(() => onScreamJob(440), { timeout: 8000 }).toBeGreaterThan(-45); const backMs = Date.now() - sleptAt;
+    say(`after the sleep event: the cable read off at ${offMs} ms, and the tone was heard on Scream in a recording that ended at ${backMs} ms`);
+    expect(offMs).toBeLessThan(5000); expect(backMs).toBeLessThan(5000);
+    await expect.poll(() => hudStatus(app), { timeout: 5000 }).toBe('STARTING');
+    await sleep(3000); expect(cableStateJob()).toBe('disabled');
+    expect(guardsWatching(beatFile)).toEqual(guards);
+    const wokeAt = Date.now();
+    await app.app.evaluate(({ powerMonitor }) => { powerMonitor.emit('resume'); });
+    await expect.poll(async () => (await routingNow(app)).holding, { timeout: 15000 }).toBe(true); const holdMs = Date.now() - wokeAt;
+    await printSessionsAfter('after the wake, when MiniDJ heard the tone', SLEEP_EXE, async () => {
+      await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45); const heardMs = Date.now() - wokeAt;
+      say(`after the wake event: MiniDJ held the cable at ${holdMs} ms and heard the tone at ${heardMs} ms`);
+    });
+    await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70);
+    await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamLevelJob()).toBeGreaterThan(-30);
+    const exited = app.waitForExit(); await app.main('__minidj.bus.command({ cmd: "quit" })'); await exited;
+    expect(cableState()).toBe('disabled');
+    h = null; await app.close();
+  } finally { await closeLeftOpen(h); tone.kill(); }
+});
+
+/**
+ * The routed players of the three fail-open tests below: L ("late") plays first and is started again after MiniDJ has
+ * gone; P ("playing") plays through MiniDJ when it goes. Copies of the job's helper under names no other test uses.
+ */
+const GONE = {
+  quit: { late: 'minidj-e2e-quit-late.exe', playing: 'minidj-e2e-quit-playing.exe' },
+  kill: { late: 'minidj-e2e-kill-late.exe', playing: 'minidj-e2e-kill-playing.exe' },
+  freeze: { late: 'minidj-e2e-freeze-late.exe', playing: 'minidj-e2e-freeze-playing.exe' },
+} as const;
+/** How long the freeze test keeps MiniDJ frozen. */
+const FREEZE_MS = 20000;
+/** When P stops after MiniDJ went: past the five seconds in which it must be back, and for the freeze long before the thaw. L starts P_TO_L_MS after P's process has ended. */
+const P_STOPS_AFTER_MS = { quit: 6000, kill: 6000, freeze: 8000 } as const;
+/** From P's process ending to L's start: Scream must be silent over the second half of it. */
+const P_TO_L_MS = 1000;
+/** How early `test gaps` can place the first sound after a silence (the helper's READ_SLACK_SECONDS). */
+const RECORDING_SLACK_MS = 50;
+/**
+ * The recording of Scream starts this long before MiniDJ goes. Scream must be shown silent over at least 25 windows
+ * (0.5 s) before then, which leaves 2.5 s for the helper to open Scream and start counting.
+ */
+const RECORDING_LEAD_MS = 3000;
+/** The recording's length: it ends about 16.5 s after MiniDJ went, some 2.3 s after L's five seconds end in the freeze test. */
+const RECORDING_SECONDS = 19.5;
+const FREEZE_REFUSED = 'test freeze runs only in a test run (MINIDJ_TEST=1)';
+/** The devices of the active sound sessions of `exeName`, as the job's helper lists them. */
+const activeDevices = (exeName: string) => ((runHelper(['audio', 'sessions'], jobHelper).json?.sessions ?? []) as SessionRow[])
+  .filter((x) => x.exe.toLowerCase() === exeName.toLowerCase() && x.active).map((x) => x.device);
+
+interface FrozenLine { frozen: number[]; threads: number; atMs: number }
+interface ResumedLine { resumed: number[]; threads: number; atMs: number; ms: number }
+/**
+ * Freezes every MiniDJ.exe for `ms` with the job's helper (`test freeze`, like every test command, runs only in a test
+ * run: spawnHelper sets MINIDJ_TEST=1 for it alone). `frozen` resolves with its first line, once every thread is suspended; `done` once it has resumed
+ * them and ended. It is never killed: a killed freezer could not resume MiniDJ.
+ */
+function freezeMiniDJ(ms: number) {
+  const child = spawnHelper(jobHelper, ['test', 'freeze', '--exe', 'MiniDJ.exe', '--ms', String(ms)]);
+  let out = '';
+  child.stdout?.setEncoding('utf8');
+  const lines = () => out.split(/\r?\n/).filter((l) => l.trim()).map((l) => { try { return JSON.parse(l) as Record<string, unknown>; } catch { return { unreadable: l }; } });
+  const frozen = new Promise<FrozenLine>((resolve, reject) => {
+    child.stdout?.on('data', (chunk: string) => { out += chunk; const f = lines().find((j) => Array.isArray(j.frozen)); if (f) resolve(f as unknown as FrozenLine); });
+    child.once('close', (code) => reject(new Error(`test freeze ended (${code}) without freezing MiniDJ: ${clip(out) || 'no output'}`)));
+    child.once('error', (e) => reject(new Error(`test freeze could not run: ${e.message}`)));
+  });
+  frozen.catch(() => {});
+  const done = new Promise<{ status: number | null; resumed: ResumedLine | null }>((resolve) => {
+    child.once('close', (code) => resolve({ status: code, resumed: (lines().find((j) => Array.isArray(j.resumed)) as unknown as ResumedLine | undefined) ?? null }));
+    child.once('error', () => resolve({ status: null, resumed: null }));
+  });
+  return { frozen, done };
+}
+
+/** Resolves true once `child` has exited, or false after `ms`. */
+function exitedWithin(child: ChildProcess, ms: number): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    child.once('exit', () => { clearTimeout(timer); resolve(true); });
+  });
+}
+/** How many processes named `exe` are running now. */
+function playersRunning(exe: string): number {
+  const r = spawnSync('tasklist', ['/FI', `IMAGENAME eq ${exe}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+  return [...(r.stdout ?? '').matchAll(/^"[^"]+","\d+"/gm)].length;
+}
+/** The recording's 440 Hz level in each window that starts in [fromMs, toMs), rounded, for the log. */
+function levelsBetween(r: GapRecording, fromMs: number, toMs: number): string {
+  const out: string[] = [];
+  r.toneDb.forEach((level, i) => { const at = r.startedAtMs + i * r.windowMs; if (at >= fromMs && at < toMs) out.push(typeof level === 'number' ? String(Math.round(level)) : '?'); });
+  return out.join(' ');
+}
+// Section 9's fail-open, with MiniDJ itself: quit, killed and frozen, each with a routed app playing when MiniDJ goes
+// (P) and one started only after it has gone (L), whose route Windows still remembers. Scream is recorded in 20 ms
+// windows from before MiniDJ goes; each five seconds is measured from it, after showing Scream silent where the
+// measurement begins, so that it could have failed. Nothing calls into MiniDJ while it is frozen: such a call would
+// wait for the thaw.
+async function musicBackWhenGone(how: 'quit' | 'kill' | 'freeze'): Promise<void> {
+  const names = GONE[how];
+  const late = playerCopy(names.late);
+  const playing = playerCopy(names.playing);
+  const tones: ChildProcess[] = [];
+  const play = (path: string) => { const t = spawnHelper(path, ['test', 'tone', '--hz', '440', '--seconds', '190']); tones.push(t); return t; };
+  let h: AppHandle | null = null;
+  let freezer: ReturnType<typeof freezeMiniDJ> | null = null;
+  try {
+    // Before: L plays first and MiniDJ hears it, so its route to the cable is set and Windows remembers it; L stops.
+    const first = play(late); say(`L (${late}) started: ${await toneStarted(first)}`);
+    expect(onScreamJob(440)).toBeGreaterThan(-45);
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: `${names.late},${names.playing}`, MINIDJ_INPUT_MATCH: 'CABLE Output' } });
+    const app = h;
+    await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
+    await printSessionsAfter('when MiniDJ heard L', names.late, async () => { await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45); });
+    first.kill(); await sleep(1000);
+    // P plays through MiniDJ, which is muted, so that Scream is silent while P goes through MiniDJ.
+    const p = play(playing); say(`P (${playing}) started: ${await toneStarted(p)}`);
+    await printSessionsAfter('when MiniDJ heard P', names.playing, async () => { await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45); });
+    await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70);
+    if (how === 'freeze') {
+      // The freeze tool refuses outside a test run (without MINIDJ_TEST=1), and that leaves MiniDJ as it was.
+      expect(runHelper(['test', 'freeze', '--exe', 'MiniDJ.exe', '--ms', '100'], jobHelper, { testRun: false })).toEqual({ status: 1, json: { error: FREEZE_REFUSED } });
+      expect((await routingNow(app)).holding).toBe(true);
+    }
+    const recording = runHelperAsync(['test', 'gaps', '--loopback', 'Scream', '--hz', '440', '--seconds', String(RECORDING_SECONDS), '--window-ms', '20'], 80000, jobHelper);
+    await sleep(RECORDING_LEAD_MS);
+    // MiniDJ goes.
+    let wentAt: number;
+    let kill: TaskkillResult | null = null;
+    if (how === 'quit') {
+      const exited = app.waitForExit(); wentAt = Date.now();
+      await app.main('__minidj.bus.command({ cmd: "quit" })');
+      expect(await exited).toBe(0);
+      expect(cableStateJob()).toBe('disabled');
+    } else if (how === 'kill') {
+      wentAt = Date.now();
+      kill = spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+      await expect.poll(cableStateJob, { timeout: 5000 }).toBe('disabled');
+    } else {
+      freezer = freezeMiniDJ(FREEZE_MS);
+      const frozen = await freezer.frozen; wentAt = frozen.atMs;
+      say(`test freeze: ${JSON.stringify(frozen)}`);
+      expect(frozen.frozen.length).toBeGreaterThan(0); expect(frozen.threads).toBeGreaterThan(0);
+      await expect.poll(cableStateJob, { timeout: 8000 }).toBe('disabled');
+    }
+    const offMs = Date.now() - wentAt;
+    // P stops; a second later L starts again (for the freeze, while MiniDJ is still frozen), and Scream must be silent
+    // over the gap's last half, so that L's first sound comes out of silence. Only windows that end 50 ms before L
+    // starts count: while nothing plays, loopback delivers nothing, and the helper places the first sound after such a
+    // silence up to 50 ms early (its read slack), so a window just before L's start can hold L's first sound (runs
+    // 46579372820 to 46597875052 failed that way; P's sound ends with its process, the logged levels show).
+    await sleep(Math.max(0, wentAt + P_STOPS_AFTER_MS[how] - Date.now()));
+    // P stops when its process has ended, not when it is asked to: the gap before L must be silent from then on.
+    const askedAt = Date.now(); p.kill(); const pExited = await exitedWithin(p, 5000); const pStoppedAt = Date.now();
+    say(`P asked to stop ${askedAt - wentAt} ms after; ${pExited ? `its process ended ${pStoppedAt - askedAt} ms later` : 'its process had not ended 5 s later'}; ${playersRunning(names.playing)} still running`);
+    await sleep(P_TO_L_MS);
+    const lStartedAt = Date.now(); const again = play(late); say(`L started again: ${await toneStarted(again)}`);
+    const r = await recording; expect(r.status).toBe(0);
+    const rec = r.json as GapRecording;
+    const before = loudestBetween(rec, rec.startedAtMs, wentAt - rec.windowMs - RECORDING_SLACK_MS);
+    const pBack = firstHeard(rec, { fromMs: wentAt });
+    const between = loudestBetween(rec, lStartedAt - P_TO_L_MS / 2, lStartedAt - rec.windowMs - RECORDING_SLACK_MS);
+    say(`Scream around P's stop and L's start (20 ms windows, dB, from 300 ms before P stopped): ${levelsBetween(rec, pStoppedAt - 300, lStartedAt + 300)}`);
+    const lBack = firstHeard(rec, { fromMs: lStartedAt });
+    say(`MiniDJ ${how}: the cable read off ${offMs} ms after; P was first heard on Scream ${pBack === null ? 'never' : `${pBack - wentAt} ms after`}; L, started ${lStartedAt - wentAt} ms after, was first heard ${lBack === null ? 'never' : `${lBack - lStartedAt} ms after its start`}; before: ${before.windows} windows, loudest ${before.db.toFixed(1)} dB; between P and L: loudest ${between.db.toFixed(1)} dB`);
+    expect(before.windows).toBeGreaterThanOrEqual(25); expect(before.db).toBeLessThan(-70);
+    expect(between.db).toBeLessThan(-70);
+    expect(pBack).not.toBeNull(); expect(pBack!).toBeLessThan(pStoppedAt); expect(pBack! - wentAt).toBeLessThan(5000);
+    expect(lBack).not.toBeNull(); expect(lBack! - lStartedAt).toBeLessThan(5000);
+    if (how !== 'freeze') {
+      // That L's figure could have failed: Windows still remembered L's route. Switched on, the cable takes L by itself,
+      // onto the cable itself, while Scream stays the default (so it is L's own route, not a default that moved).
+      runJob('audio', 'cable', 'on'); await expect.poll(cableStateJob, { timeout: 15000 }).toBe('active');
+      // Windows may make the cable the default again as it comes back, and on the runner it then kept it the default
+      // however often Scream was set back (runs 46597875052 to 46603872865: the helper's default-set answered ok each
+      // second for 20 s). With the cable the default, an app that only follows the default would go onto the cable as
+      // well, so L's own route cannot be told apart there: that extra check is then left out, and said so. The figures
+      // above (the cable off, P back, the silence, L back within five seconds) are required either way.
+      let screamDefault = (defaultsNow().renderName ?? '').includes('Scream');
+      if (!screamDefault) {
+        say('the cable came back as the default: Scream is set as the default again, for up to 20 s');
+        screamDefault = await expect.poll(() => {
+          const d = run('audio', 'devices') as { render: Device[] };
+          const name = d.render.find((e) => e.default)?.name ?? '';
+          if (!name.includes('Scream')) runHelper(['audio', 'default-set', '--match', 'Scream'], jobHelper);
+          return name;
+        }, { timeout: 20000, intervals: [1000] }).toContain('Scream').then(() => true, () => false);
+      }
+      if (screamDefault) {
+        await expect.poll(() => onScreamJob(440), { timeout: 10000 }).toBeLessThan(-70);
+        printSessions('with the cable switched on by the test', names.late);
+        expect(defaultsNow().renderName).toContain('Scream');
+        expect(activeDevices(names.late)).toEqual([expect.stringContaining('CABLE Input')]);
+      } else {
+        printSessions('with the cable switched on by the test (Windows kept the cable the default)', names.late);
+        say("Windows kept the cable the default, so L's own remembered route cannot be told apart from the default here: that one check is left out");
+      }
+      runJob('audio', 'route', 'clear', '--exe', names.late);
+      runJob('audio', 'cable', 'off'); await expect.poll(cableStateJob, { timeout: 15000 }).toBe('disabled');
+    }
+    if (how === 'quit') {
+      // MiniDJ switched the cable off itself; its guard did nothing.
+      expect(await app.guardLog()).not.toContain('cable-off');
+    }
+    if (how === 'kill') {
+      say(`taskkill /F /T /IM MiniDJ.exe: ${kill!.error ? `could not run (${kill!.error.message})` : `exit ${kill!.status}`}: ${clip(`${kill!.stdout ?? ''}${kill!.stderr ?? ''}`.trim(), 2000)}`);
+      expect(kill!.error).toBeUndefined(); expect(killedMiniDJ(kill!), 'taskkill ended MiniDJ itself').toBe(true);
+      const ended = await Promise.race([app.waitForExit().then((code) => `exit code ${code}`), sleep(10000).then(() => null)]);
+      say(`the app's process: ${ended ?? 'still running 10 s after the kill'}`); expect(ended).not.toBeNull();
+      expect(guardEvents(await app.guardLog())).toContainEqual({ event: 'cable-off', reason: 'parent' });
+    }
+    if (how === 'freeze') {
+      const done = await freezer!.done; freezer = null;
+      say(`test freeze ended: exit ${done.status}, ${JSON.stringify(done.resumed)}`);
+      expect(done.status).toBe(0); expect(done.resumed).not.toBeNull();
+      const thawedAt = done.resumed!.atMs;
+      // After the thaw MiniDJ takes the music back by its usual rules: it holds the cable again within 15 s and takes L, still playing.
+      await expect.poll(async () => (await routingNow(app)).holding, { timeout: Math.max(2000, thawedAt + 15000 - Date.now()) }).toBe(true);
+      const holdMs = Date.now() - thawedAt;
+      say(`after the thaw: MiniDJ held the cable ${holdMs} ms after it`);
+      expect(holdMs).toBeLessThan(15000);
+      // MiniDJ is still muted (its probe measures after the mute, so it would read silence): L through MiniDJ shows as
+      // Scream falling silent; unmuted, MiniDJ hears L and Scream plays MiniDJ's output.
+      await printSessionsAfter('after the thaw, when Scream fell silent', names.late, async () => { await expect.poll(() => onScreamJob(440), { timeout: 15000 }).toBeLessThan(-70); });
+      await app.dispatch({ id: 'music_mute', phase: 'down' });
+      await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
+      await expect.poll(() => onScreamLevelJob()).toBeGreaterThan(-30);
+      const exited = app.waitForExit(); await app.main('__minidj.bus.command({ cmd: "quit" })'); await exited;
+      expect(cableStateJob()).toBe('disabled');
+      const events = guardEvents(await app.guardLog());
+      expect(events).toContainEqual({ event: 'cable-off', reason: 'heartbeat' }); expect(events).not.toContainEqual({ event: 'cable-off', reason: 'parent' });
+    }
+    h = null; await app.close();
+  } finally {
+    if (freezer) {
+      // A test that failed during the freeze: MiniDJ is ended by force (a suspended process can still be ended), and the freezer runs out by itself.
+      spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { timeout: 15000, windowsHide: true });
+      await Promise.race([freezer.done, sleep(FREEZE_MS + 30000)]);
+    }
+    await closeLeftOpen(h);
+    // The players' routes are cleared while they still play: `route clear --exe` finds a program by its sound
+    // sessions, which end with it.
+    for (const name of [names.late, names.playing]) runHelper(['audio', 'route', 'clear', '--exe', name], jobHelper);
+    for (const t of tones) t.kill();
+    // runHelper never throws, so nothing here can hide the test's own error.
+    if (runHelper(['audio', 'cable', 'status'], jobHelper).json?.render?.state !== 'disabled') runHelper(['audio', 'cable', 'off'], jobHelper);
+  }
+}
+
+test('MiniDJ quit: a routed app is back on the speakers within five seconds, and so is one started after MiniDJ has gone', async () => {
+  test.skip(!managed, 'the declined leg: MiniDJ may not use the cable');
+  test.setTimeout(200000);
+  await musicBackWhenGone('quit');
+});
+
+test('MiniDJ killed: a routed app is back on the speakers within five seconds, and so is one started after MiniDJ has gone', async () => {
+  test.skip(!managed, 'the declined leg: MiniDJ may not use the cable');
+  test.setTimeout(200000);
+  await musicBackWhenGone('kill');
+});
+
+test('MiniDJ frozen: a routed app is back on the speakers within five seconds, and so is one started while it is frozen; MiniDJ takes the music back when it thaws', async () => {
+  test.skip(!managed, 'the declined leg: MiniDJ may not use the cable');
+  test.setTimeout(200000);
+  await musicBackWhenGone('freeze');
+});
+
 // The brief's keypad test, in every leg: the keypad needs no cable. Besides the brief's checks: whether
 // the key reached the window in front. The helper's `test witness` stands in for that window: it is
 // started before the app, so the app's hook sees every key first, and a key the app keeps for itself
 // never reaches it, nor notepad, which is in front.
 test('keypad keys work with another window in front, and only when armed', async () => {
-  test.setTimeout(120000);
-  const witness = startWitness(100);
+  test.setTimeout(150000);
+  // The installed helper's key witness and synthetic key presses are test hooks, like every test command: outside a
+  // test run (without MINIDJ_TEST=1) it refuses them, having touched nothing.
+  for (const a of [['test', 'witness', '--seconds', '1'], ['test', 'sendkeys', 'a']]) {
+    expect(runHelper(a, helper, { testRun: false })).toEqual({ status: 1, json: { error: `test ${a[1]} runs only in a test run (MINIDJ_TEST=1)` } });
+  }
+  const witness = startWitness(140);
   let h: AppHandle | null = null;
   let pad: ChildProcess | null = null;
   try {
@@ -556,6 +1016,8 @@ test('keypad keys work with another window in front, and only when armed', async
     const keypad = async () => { const k = (await app.main<AppState>('__minidj.bus.appState')).keypad; say(`keypad: ${JSON.stringify(k)}`); return k; };
     const treble = async () => { const v = (await app.engineState())!.music.eqHighDb; say(`eqHighDb: ${v}`); return v; };
     await expect.poll(async () => (await keypad()).available, { timeout: 15000 }).toBe(true);
+    // The key guide is open: every cell and everything in it shows whole.
+    expect(await guideCutOff(await app.windowByPath('/guide/'))).toEqual([]);
     pad = spawn('notepad.exe'); pad.once('error', (e) => say(`notepad.exe could not run: ${e.message}`)); await sleep(2000);
     await expect.poll(() => inFront().split(':')[0]!.toLowerCase(), { timeout: 15000 }).toBe('notepad');
     const armed = async () => (await keypad()).numLockOff; if (!(await armed())) sendKeys('numlock');
@@ -566,6 +1028,41 @@ test('keypad keys work with another window in front, and only when armed', async
     const whileArmed = witness.events.slice(from);
     say(`the witness saw, with the keypad armed: ${keysText(whileArmed)}`);
     expect(whileArmed.filter(isKp9)).toEqual([]);
+    // The * layer through the real hook: * held, then 9, raises the treble 6 dB; / alone brings everything home;
+    // then 9 again, so that the Num Lock checks below start from 1.92 as before. None of these keys reaches the window in front.
+    from = witness.events.length;
+    sendKeys('kpmul:down', 'kp9', 'kpmul:up'); await expect.poll(() => treble()).toBeCloseTo(7.92, 1);
+    sendKeys('kpdiv'); await expect.poll(() => treble()).toBeCloseTo(0, 1);
+    sendKeys('kp9'); await expect.poll(() => treble()).toBeCloseTo(1.92, 1);
+    await sleep(2000);
+    const withStar = witness.events.slice(from);
+    say(`the witness saw, with the * layer and /: ${keysText(withStar)}`);
+    expect(withStar.filter((e) => isKpMul(e) || isKpDiv(e) || isKp9(e))).toEqual([]);
+    // The Enter layer through the real hook: Enter held, then 8 (echo, held); the quick Enter-4 twice (a loop on, then off);
+    // Enter with / (the next extra effect) and * held (the extra effect on). None of these keys reaches the window in front,
+    // and Enter, down about 90 ms around each quick key (30 ms an event), never toggles the filter: its tap is spoiled.
+    const layer = async () => { const e = (await app.engineState())!; say(`fx: ${JSON.stringify(e.fx)}; tape.mode: ${e.tape?.mode}; filterOn: ${e.music.filterOn}`); return e; };
+    const filterOn = (await layer()).music.filterOn;
+    from = witness.events.length;
+    sendKeys('kpenter:down', 'kp8:down');
+    await expect.poll(async () => (await layer()).fx?.echo, { timeout: 5000 }).toBe(true);
+    sendKeys('kp8:up', 'kpenter:up');
+    await expect.poll(async () => (await layer()).fx?.echo, { timeout: 5000 }).toBe(false);
+    sendKeys('kpenter:down', 'kp4', 'kpenter:up');
+    await expect.poll(async () => (await layer()).tape?.mode, { timeout: 5000 }).toBe('loop');
+    expect((await layer()).music.filterOn).toBe(filterOn);
+    sendKeys('kpenter:down', 'kp4', 'kpenter:up');
+    await expect.poll(async () => (await layer()).tape?.mode, { timeout: 8000 }).toBe('live'); // the loop ends with its cycle: 2 s without a tempo
+    sendKeys('kpenter:down', 'kpdiv', 'kpmul:down');
+    await expect.poll(async () => (await layer()).fx, { timeout: 5000 }).toMatchObject({ extra: 'phaser', extraOn: true });
+    sendKeys('kpmul:up', 'kpenter:up');
+    await expect.poll(async () => (await layer()).fx?.extraOn, { timeout: 5000 }).toBe(false);
+    expect((await layer()).music.filterOn).toBe(filterOn);
+    // Anything that did get through has reached the witness by now.
+    await sleep(500);
+    const underEnter = witness.events.slice(from);
+    say(`the witness saw, with the Enter layer: ${keysText(underEnter)}`);
+    expect(underEnter.filter((e) => isKp8(e) || isKp4(e) || isKpEnter(e) || isKpDiv(e) || isKpMul(e))).toEqual([]);
     from = witness.events.length;
     sendKeys('numlock', 'kp9'); await sleep(800); expect(await treble()).toBeCloseTo(1.92, 1);
     // With Num Lock on the keypad types again: the same key now reaches the window in front.
@@ -578,6 +1075,161 @@ test('keypad keys work with another window in front, and only when armed', async
     witness.stop();
     await closeLeftOpen(h);
   }
+});
+
+// Keys held together, in every leg: the keypad needs no cable. As in the test above, the witness stands in
+// for notepad, which is in front. Keypad 9 and 3 are held from the bottom of both bands until both have
+// turned past the step a tap gives (about 0.3 s): a hold nobody let go of would then need over 3 s more
+// to come within 1 dB of the top.
+test('keypad keys work with Shift held and two at once, with another window in front', async () => {
+  const witness = startWitness(110);
+  let h: AppHandle | null = null;
+  let pad: ChildProcess | null = null;
+  try {
+    expect(await witness.ready(10000)).toBe(true);
+    h = await launchApp({ executablePath: exe }); const app = h;
+    const keypad = async () => { const k = (await app.main<AppState>('__minidj.bus.appState')).keypad; say(`keypad: ${JSON.stringify(k)}`); return k; };
+    const bands = async () => { const m = (await app.engineState())!.music; say(`eqHighDb: ${m.eqHighDb}; eqLowDb: ${m.eqLowDb}`); return [m.eqHighDb, m.eqLowDb]; };
+    await expect.poll(async () => (await keypad()).available, { timeout: 15000 }).toBe(true);
+    pad = spawn('notepad.exe'); pad.once('error', (e) => say(`notepad.exe could not run: ${e.message}`)); await sleep(2000);
+    await expect.poll(() => inFront().split(':')[0]!.toLowerCase(), { timeout: 15000 }).toBe('notepad');
+    if (!(await keypad()).numLockOff) sendKeys('numlock');
+    const from = witness.events.length;
+    // Shift held with keypad 9: the treble rises one step.
+    sendKeys('shift+kp9'); await expect.poll(async () => (await bands())[0]).toBeCloseTo(1.92, 1);
+    // Both bands to the bottom, then keypad 9 and 3 held together: treble and bass both turn up at once.
+    for (let i = 0; i < 8; i++) for (const id of ['high_down', 'low_down'] as const) { await app.dispatch({ id, phase: 'down' }); await app.dispatch({ id, phase: 'up' }); }
+    await expect.poll(bands, { timeout: 5000 }).toEqual([-12, -12]);
+    try {
+      sendKeys('kp9:down', 'kp3:down');
+      await expect.poll(async () => Math.min(...(await bands())), { timeout: 10000, intervals: [50] }).toBeGreaterThan(-12 + 1.92 + 0.3);
+    } finally {
+      sendKeys('kp9:up', 'kp3:up');
+    }
+    // Let go: both stop well short of the top and stay where they stopped.
+    const movement = async () => { const a = await bands(); await sleep(300); const b = await bands(); return Math.max(Math.abs(b[0]! - a[0]!), Math.abs(b[1]! - a[1]!)); };
+    await expect.poll(movement, { timeout: 10000 }).toBeLessThan(0.01);
+    const v = await bands(); await sleep(2000); const w = await bands();
+    expect(Math.abs(w[0]! - v[0]!)).toBeLessThan(0.05); expect(Math.abs(w[1]! - v[1]!)).toBeLessThan(0.05);
+    expect(Math.max(...v)).toBeLessThan(11);
+    // None of these keypad keys reached the window in front.
+    const seen = witness.events.slice(from);
+    say(`the witness saw: ${keysText(seen)}`);
+    expect(seen.filter((e) => isKp9(e) || isKp3(e))).toEqual([]);
+    pad.kill(); h = null; await app.close();
+  } finally {
+    pad?.kill();
+    witness.stop();
+    await closeLeftOpen(h);
+  }
+});
+
+// Macro keys, in every leg: they need no cable. As in the keypad tests, the witness stands in for notepad, which is
+// in front: F13 and Ctrl+Home, assigned with macro keys on, act with Num Lock on and never reach it; with macro keys
+// off, F13 reaches it and does nothing.
+test('macro keys: F13 and Ctrl+Home act with Notepad in front and do not reach it, and pass through with macro keys off', async () => { // Review Focus 3
+  test.setTimeout(120000);
+  const witness = startWitness(100); let h: AppHandle | null = null; let pad: ChildProcess | null = null;
+  try {
+    expect(await witness.ready(10000)).toBe(true);
+    h = await launchApp({ executablePath: exe }); const app = h;
+    const keypad = async () => { const k = (await app.main<AppState>('__minidj.bus.appState')).keypad; say(`keypad: ${JSON.stringify(k)}`); return k; };
+    const treble = async () => { const v = (await app.engineState())!.music.eqHighDb; say(`eqHighDb: ${v}`); return v; };
+    await expect.poll(async () => (await keypad()).available, { timeout: 15000 }).toBe(true); await expect.poll(async () => (await app.engineState()) !== null, { timeout: 15000 }).toBe(true);
+    await app.main('__minidj.bus.command({ cmd: "patchSettings", patch: { macroKeys: true, musicMacroKeys: { home: "high_up", f13: "high_down" } } })');
+    pad = spawn('notepad.exe'); pad.once('error', (e) => say(`notepad.exe could not run: ${e.message}`)); await sleep(2000);
+    await expect.poll(() => inFront().split(':')[0]!.toLowerCase(), { timeout: 15000 }).toBe('notepad');
+    // Macro keys act whatever Num Lock says: shown with it on.
+    const numLockWasOff = (await keypad()).numLockOff; if (numLockWasOff) sendKeys('numlock');
+    await expect.poll(async () => (await keypad()).numLockOff, { timeout: 10000 }).toBe(false);
+    let from = witness.events.length;
+    sendKeys('f13'); await expect.poll(() => treble()).toBeCloseTo(-1.92, 1); sendKeys('ctrl+home'); await expect.poll(() => treble()).toBeCloseTo(0, 1);
+    await sleep(2000); const taken = witness.events.slice(from); say(`the witness saw, with macro keys on: ${keysText(taken)}`);
+    expect(taken.filter((e) => isF13(e) || isHome(e))).toEqual([]);
+    await app.main('__minidj.bus.command({ cmd: "patchSettings", patch: { macroKeys: false } })'); await sleep(2500); // the new table reaches the hook
+    from = witness.events.length; sendKeys('f13'); await sleep(2000); const passed = witness.events.slice(from); say(`the witness saw, with macro keys off: ${keysText(passed)}`);
+    expect(passed.filter(isF13).length).toBeGreaterThan(0); expect(await treble()).toBeCloseTo(0, 1);
+    if (numLockWasOff) sendKeys('numlock'); pad.kill(); h = null; await app.close();
+  } finally { pad?.kill(); witness.stop(); await closeLeftOpen(h); }
+});
+
+// A real recording of the routed tone, in the managed legs, in the user's own Music\MiniDJ\Recordings (the job sets
+// no MINIDJ_MUSIC_DIR); the file is removed afterwards.
+test('a recording of the routed tone lands in Music\\MiniDJ\\Recordings at 48 kHz, 16-bit stereo, and the log names only the file', async () => {
+  test.skip(!managed, 'the declined leg: no app is sent through MiniDJ');
+  test.setTimeout(150000);
+  const tone = spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '120']); let h: AppHandle | null = null; let file = '';
+  try {
+    say(`test tone started: ${await toneStarted(tone)}`);
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: 'minidj-helper.exe', MINIDJ_INPUT_MATCH: 'CABLE Output' } }); const app = h;
+    await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok'); await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
+    const music = await app.app.evaluate(({ app: electronApp }) => electronApp.getPath('music'));
+    await app.main('__minidj.bus.command({ cmd: "startRecording" })');
+    await expect.poll(async () => (await app.main<AppState>('__minidj.bus.appState')).record?.seconds ?? 0, { timeout: 20000 }).toBeGreaterThanOrEqual(4);
+    await app.main('__minidj.bus.command({ cmd: "stopRecording" })');
+    const r = (await app.main<AppState>('__minidj.bus.appState')).record!; file = join(music, 'MiniDJ', 'Recordings', r.file!); say(`recorded ${r.file} (${r.seconds} s)`);
+    const logFile = join(app.userData, 'minidj.log'); h = null; await app.close({ keepData: true });
+    const f = readWav(file); expect([f.sampleRate, f.channels, f.bits]).toEqual([48000, 2, 16]); expect(f.dataSize).toBe(f.fileSize - 44);
+    const level = toneDb(f.l, 440, 48000, f.l.length - 48000); say(`the tone in the last second of the recording: ${level.toFixed(1)} dB`); expect(level).toBeGreaterThan(-45);
+    const log = readFileSync(logFile, 'utf8'); expect(log).toContain(`Recording started: ${r.file}`); expect(log).not.toMatch(/Recordings[\\/]/);
+    await app.removeData();
+  } finally { await closeLeftOpen(h); tone.kill(); if (file) rmSync(file, { force: true }); }
+});
+
+// The Corner HUD running beside MiniDJ, in every leg: PowerShell holds its single-instance mutex, as proof P22 does,
+// and MiniDJ, looking 2 s and 4 s after it starts, says so once (the message box is recorded, not shown).
+test('a running Corner HUD is told once', async () => {
+  test.setTimeout(90000);
+  const holder = spawn('pwsh', ['-NoProfile', '-NonInteractive', '-Command', "$m = [System.Threading.Mutex]::new($true, 'Local\\VoicemeeterCornerHUD_OneInstance'); 'held'; Start-Sleep -Seconds 60"], { windowsHide: true });
+  let h: AppHandle | null = null;
+  try {
+    await new Promise<void>((resolve, reject) => { const t = setTimeout(() => reject(new Error('PowerShell did not take the mutex within 15 s')), 15000); holder.stdout?.on('data', (c: Buffer) => { if (c.toString().includes('held')) { clearTimeout(t); resolve(); } }); });
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_CORNER_HUD_CHECKS_MS: '2000,4000', MINIDJ_TEST_DIALOGS: 'record' } }); const app = h;
+    const messages = async () => (await app.main<{ message: string }[]>('__minidj.messages ?? []')).map((m) => m.message);
+    await expect.poll(messages, { timeout: 20000 }).toEqual(['The Corner HUD is running.']);
+    await sleep(4000); expect(await messages()).toHaveLength(1); expect(await app.main<boolean>('__minidj.settings.get().cornerHudWarned')).toBe(true);
+    const logFile = join(app.userData, 'minidj.log'); h = null; await app.close({ keepData: true });
+    expect(readFileSync(logFile, 'utf8').split('The Corner HUD is running').length - 1).toBe(1); await app.removeData();
+  } finally { holder.kill(); await closeLeftOpen(h); }
+});
+
+// Start with Windows in the installed app, in every leg: the login item named MiniDJ is written and removed. (The
+// upgrade and the uninstall write an entry of their own before Setup or the uninstaller runs: e2e-machine.ps1.)
+test("Start with Windows writes MiniDJ's sign-in entry and removes it", async () => {
+  let h: AppHandle | null = null;
+  try {
+    expect(regValue(RUN_KEY, 'MiniDJ')).toBeNull();
+    h = await launchApp({ executablePath: exe }); const app = h;
+    await app.main('__minidj.bus.command({ cmd: "patchSettings", patch: { startWithWindows: true } })');
+    await expect.poll(() => regValue(RUN_KEY, 'MiniDJ')?.toLowerCase() ?? '', { timeout: 10000 }).toContain(exe.toLowerCase());
+    await app.main('__minidj.bus.command({ cmd: "patchSettings", patch: { startWithWindows: false } })');
+    await expect.poll(() => regValue(RUN_KEY, 'MiniDJ'), { timeout: 10000 }).toBeNull();
+    h = null; await app.close();
+  } finally { await closeLeftOpen(h); if (regValue(RUN_KEY, 'MiniDJ') !== null) regDelete(RUN_KEY, 'MiniDJ'); }
+});
+
+// The outputs, in the managed legs: the cable is never offered; Scream, chosen by its name, plays; a name that is not
+// there leaves the Windows default (Scream) playing, and the name is not logged.
+test('the outputs never list the cable; a chosen output plays, and a missing one falls back to the Windows default', async () => { // Review Focus 5
+  test.skip(!managed, 'the declined leg: no app is sent through MiniDJ');
+  test.setTimeout(150000);
+  const tone = spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '120']); let h: AppHandle | null = null;
+  try {
+    say(`test tone started: ${await toneStarted(tone)}`);
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: 'minidj-helper.exe', MINIDJ_INPUT_MATCH: 'CABLE Output' } }); const app = h;
+    await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
+    const devices = () => app.main<{ inputs: string[]; outputs: string[]; outputMissing: boolean } | null>('__minidj.bus.devices');
+    await expect.poll(async () => (await devices())?.outputs.length ?? 0, { timeout: 15000 }).toBeGreaterThan(0);
+    const d = (await devices())!; say(`outputs offered: ${d.outputs.join(' | ')}`);
+    expect(d.outputs.filter((n) => n.includes(CABLE) || n.startsWith('CABLE In'))).toEqual([]);
+    const scream = d.outputs.find((n) => n.includes('Scream')); expect(scream, 'Scream is offered').toBeTruthy();
+    await app.main(`__minidj.bus.command({ cmd: "patchSettings", patch: { outputDevice: ${JSON.stringify(scream)} } })`);
+    await expect.poll(async () => (await devices())?.outputMissing, { timeout: 10000 }).toBe(false); await expect.poll(() => onScreamLevel(), { timeout: 15000 }).toBeGreaterThan(-30);
+    await app.main('__minidj.bus.command({ cmd: "patchSettings", patch: { outputDevice: "No Such Speakers" } })');
+    await expect.poll(async () => (await devices())?.outputMissing, { timeout: 10000 }).toBe(true); await expect.poll(() => onScreamLevel(), { timeout: 15000 }).toBeGreaterThan(-30); // Scream is the default
+    expect(readFileSync(join(app.userData, 'minidj.log'), 'utf8')).not.toContain('No Such Speakers'); // device names are never logged
+    h = null; await app.close();
+  } finally { await closeLeftOpen(h); tone.kill(); }
 });
 
 test('quitting normally also switches the cable off', async () => {
@@ -600,7 +1252,7 @@ test('quitting normally also switches the cable off', async () => {
 test('the declined leg: the app leaves the cable alone', async () => {
   test.skip(leg !== 'declined', 'only the declined leg');
   test.setTimeout(120000);
-  const tone = spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '60'], { windowsHide: true });
+  const tone = spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '60']);
   let h: AppHandle | null = null;
   try {
     say(`test tone started: ${await toneStarted(tone)}`);
@@ -670,7 +1322,7 @@ test('with the microphone blocked for desktop apps the app never switches the ca
 
     // The tone starts only now, with the cable off: Windows may still remember it on the cable from the
     // kill test, and the check above had the cable on.
-    tone = spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '120'], { windowsHide: true });
+    tone = spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '120']);
     say(`test tone started: ${await toneStarted(tone)}`);
     expect(onScream(440)).toBeGreaterThan(-45);
     const t0 = Date.now();
@@ -697,11 +1349,13 @@ test('with the microphone blocked for desktop apps the app never switches the ca
     // would have been seen. A shorter one could slip between reads: at launch MiniDJ would take hold at
     // once, and the next routing tick could let go again 0.1 to 0.3 s later. That the cable is never
     // switched on while access is denied is pinned by the routing unit tests; a tighter bound here would
-    // only make the test flaky on a slow runner.
+    // only make the test flaky on a slow runner. Reads are usually about 0.2 s apart, but one can wait for
+    // its helper to start while MiniDJ itself starts (560 ms in run 46688754993, #109), so gaps may reach
+    // 2 s: a cable left on for the 5 s MiniDJ waits for an input before it lets go would still be seen.
     expect(reads.length).toBeGreaterThanOrEqual(10);
     expect(reads[0]!.atMs).toBeLessThanOrEqual(launchAt);
     expect(reads.at(-1)!.atMs).toBeGreaterThan(checksEndAt - 500);
-    expect(longest).toBeLessThan(500);
+    expect(longest).toBeLessThan(2000);
     expect(active).toEqual([]);
     expect(unread).toEqual([]);
     say(`Scream over the same time: ${scream.results.map((r) => `${r.toneDb.toFixed(1)} dB (ending ${r.endMs} ms)`).join(', ')}`);
@@ -734,7 +1388,7 @@ test('with the microphone blocked while the app holds the cable, the app lets go
   test.skip(leg !== 'fresh', 'one managed leg only');
   test.setTimeout(180000);
   const mic = micSwitchesNow();
-  const tone = spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '170'], { windowsHide: true });
+  const tone = spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '170']);
   const listening: ReturnType<typeof listenOnScream>[] = [];
   let h: AppHandle | null = null;
   try {
@@ -778,7 +1432,7 @@ test('with the microphone blocked while the app holds the cable, the app lets go
     // Unmuted, the tone is heard through MiniDJ.
     await app.dispatch({ id: 'music_mute', phase: 'down' });
     await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
-    await expect.poll(() => onScream(440)).toBeGreaterThan(-45);
+    await expect.poll(() => onScreamLevel()).toBeGreaterThan(-30);
     const exited = app.waitForExit(); await app.main('__minidj.bus.command({ cmd: "quit" })'); await exited;
     expect(cableState()).toBe('disabled');
     h = null; await app.close();
@@ -799,12 +1453,68 @@ test('with the microphone blocked while the app holds the cable, the app lets go
 // listening, the cable reads, the machine's own step) uses the job's helper. MiniDJ keeps its usual
 // data folder: the --quit launch that Setup makes finds the running copy by it. The machine's own
 // step (tests/windows/e2e-machine.ps1) runs Setup or the uninstaller, prints when it started them, and
-// checks what they left, as in the steps without MiniDJ running.
+// checks what they left, as in the steps without MiniDJ running. Each starts with an update downloaded
+// (R-u9): MiniDJ checks the local feed and has the next version ready before Setup or the uninstaller
+// starts, and that update must not install.
 
 const MINIDJ_DATA = join(process.env.APPDATA ?? '', 'MiniDJ');
 
+// ---- Updates: the next version's feed, and what the update tests read from outside MiniDJ (used by the upgrade and
+// the uninstall below, which each start with an update downloaded, and by the update tests at the end of the file) ----
+
+/** The next version's installer and its latest.yml, downloaded by the job: served as a local copy of a release. */
+const NEXT_DIR = process.env.MINIDJ_E2E_NEXT ?? '';
+/** The next version: the first version line of the next build's latest.yml. */
+function nextVersion(): string {
+  const v = latestVersion(readFileSync(join(NEXT_DIR, 'latest.yml'), 'utf8'));
+  if (!v) throw new Error(`no version line in ${join(NEXT_DIR, 'latest.yml')}`);
+  say(`the next version: ${v}`);
+  return v;
+}
+/** The version of the installer the job runs by hand (MINIDJ_E2E_SETUP is MiniDJ-Setup-<version>.exe). */
+function setupVersion(): string {
+  const m = /^MiniDJ-Setup-(.+)\.exe$/i.exec(basename(process.env.MINIDJ_E2E_SETUP ?? ''));
+  if (!m) throw new Error(`no version in the installer's name ${process.env.MINIDJ_E2E_SETUP}`);
+  return m[1]!;
+}
+/** The version Windows lists for MiniDJ under Apps (its uninstall entry); null when there is none. */
+const uninstallVersion = (): string | null => powershell('the uninstall entry', "Get-ChildItem -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall' | ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath } | Where-Object { $_.DisplayName -like 'MiniDJ*' } | ForEach-Object { $_.DisplayVersion }").split(/\r?\n/)[0]?.trim() || null;
+/** The image names of the running processes. */
+function runningImages(): string[] {
+  const r = spawnSync('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+  return (r.stdout ?? '').split(/\r?\n/).map((l) => /^"([^"]+)"/.exec(l)?.[1] ?? '').filter(Boolean);
+}
+/** Setup, run by hand or by the updater, the uninstaller and its temporary copy. */
+const INSTALLER_IMAGE = /^(minidj-setup.*|uninstall minidj|un_a|au_)\.exe$/i;
+const runningNow = () => { const images = runningImages(); return { minidj: images.some((n) => n.toLowerCase() === 'minidj.exe'), installer: images.some((n) => INSTALLER_IMAGE.test(n)) }; };
+const logSize = (file: string) => (existsSync(file) ? readFileSync(file).length : 0);
+/** What was added to `file` after its first `from` bytes. */
+const logSince = (file: string, from: number) => (existsSync(file) ? readFileSync(file).subarray(from).toString('utf8') : '');
+/** This process's environment without MiniDJ's test settings: a MiniDJ started with it runs as a person's does. */
+const personEnv = (): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^MINIDJ_/i.test(k)));
+/** Asks the running MiniDJ to check, and waits up to 120 s for the next version to be downloaded. */
+async function updateReady(app: AppHandle, next: string): Promise<void> {
+  await app.main('__minidj.updates.checkNow()');
+  await expect.poll(async () => { const s = await app.main<UpdateState>('__minidj.updates.state'); say(`update: ${JSON.stringify(s)}`); return s; }, { timeout: 120000, intervals: [2000] }).toEqual({ status: 'ready', version: next, percent: null });
+}
+/**
+ * MiniDJ asked the feed only for latest.yml and the installer (with `installer`, the installer was asked for), and every
+ * request carried the fixed staging id, never electron-updater's random one (R-u17). An update already downloaded is
+ * taken from electron-updater's cache: then only latest.yml is asked for.
+ */
+function expectFeedRequests(feed: Feed, next: string, o: { installer: boolean }): void {
+  const installer = `/MiniDJ-Setup-${next}.exe`;
+  say(`the feed was asked for: ${feed.requests.map((r) => `${r.method} ${r.path} (x-user-staging-id ${r.headers['x-user-staging-id'] ?? 'none'})`).join(', ') || 'nothing'}`);
+  expect(feed.requests.filter((r) => r.path !== '/latest.yml' && r.path !== installer)).toEqual([]);
+  expect(feed.requests.some((r) => r.path === '/latest.yml')).toBe(true);
+  if (o.installer) expect(feed.requests.some((r) => r.path === installer)).toBe(true);
+  expect(feed.requests.filter((r) => r.headers['x-user-staging-id'] !== STAGING_ID_SENT)).toEqual([]);
+}
+
 async function musicBackWhile(action: 'upgrade' | 'uninstall'): Promise<void> {
-  const tone = spawn(jobHelper, ['test', 'tone', '--hz', '440', '--seconds', '170'], { windowsHide: true });
+  const next = nextVersion();
+  const feed = await serveFolder(NEXT_DIR);
+  const tone = spawnHelper(jobHelper, ['test', 'tone', '--hz', '440', '--seconds', '290']);
   const background: { stop(): Promise<void> }[] = [];
   let h: AppHandle | null = null;
   try {
@@ -813,12 +1523,13 @@ async function musicBackWhile(action: 'upgrade' | 'uninstall'): Promise<void> {
     // The usual data folder outlives this test (the upgrade's lines are there for the uninstall): only what is written from here on counts.
     const logFile = join(MINIDJ_DATA, 'minidj.log');
     const logFrom = existsSync(logFile) ? readFileSync(logFile).length : 0;
-    h = await launchApp({ executablePath: exe, env: { MINIDJ_USER_DATA: '', MINIDJ_ROUTED_APPS: 'minidj-helper.exe', MINIDJ_INPUT_MATCH: 'CABLE Output' } });
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_USER_DATA: '', MINIDJ_UPDATE_URL: feed.url, MINIDJ_ROUTED_APPS: 'minidj-helper.exe', MINIDJ_INPUT_MATCH: 'CABLE Output' } });
     const app = h;
     await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
     await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
     expect((await routingNow(app)).holding).toBe(true);
     await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70);
+    await updateReady(app, next);
 
     const t0 = Date.now();
     const scream = listenOnScream(t0, jobHelper); background.push(scream);
@@ -868,21 +1579,373 @@ async function musicBackWhile(action: 'upgrade' | 'uninstall'): Promise<void> {
     expect(ended).toBe(0);
     expect(log).toContain('A second launch asked MiniDJ to quit (--quit)');
     expect(log).toContain('Routing: let go of the cable: MiniDJ is quitting');
+    // The update MiniDJ had downloaded must not install after Setup or the uninstaller asked MiniDJ to quit. NSIS runs
+    // one installer at a time, so a second Setup started by mistake could stop by itself and leave this looking right:
+    // MiniDJ's log line is required as well.
+    await sleep(Math.max(0, start + 45000 - Date.now()));
+    const left = runningNow(); say(`45 s after the ${action} started: MiniDJ running ${left.minidj}, an installer running ${left.installer}`);
+    expect(left).toEqual({ minidj: false, installer: false });
+    if (action === 'upgrade') { const v = uninstallVersion(); expect(v).toBe(setupVersion()); expect(v).not.toBe(next); }
+    else { expect(existsSync(exe)).toBe(false); expect(uninstallVersion()).toBeNull(); }
+    expect(logSince(logFile, logFrom)).toContain(`Update: ${next} stays downloaded: Setup or the uninstaller asked MiniDJ to quit`);
+    expectFeedRequests(feed, next, { installer: false });
   } finally {
     for (const b of background) await b.stop();
+    // A MiniDJ still running here belongs to a test that failed before Setup or the uninstaller asked it to quit. It
+    // is ended by force: an ordinary quit (closing it) would install the downloaded update beside the next job steps.
+    if (runningNow().minidj) spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { timeout: 15000, windowsHide: true });
     await closeLeftOpen(h);
     tone.kill();
+    await feed.close();
   }
 }
 
 test('Setup run again while MiniDJ plays gives the music back within five seconds', async () => {
   test.skip(step !== 'upgrade' || !managed, 'its own job step (MINIDJ_E2E_STEP=upgrade), in the managed legs');
-  test.setTimeout(180000);
+  test.setTimeout(300000);
   await musicBackWhile('upgrade');
 });
 
 test('the silent uninstall while MiniDJ plays gives the music back within five seconds', async () => {
   test.skip(step !== 'uninstall' || !managed, 'its own job step (MINIDJ_E2E_STEP=uninstall), in the managed legs');
-  test.setTimeout(180000);
+  test.setTimeout(300000);
   await musicBackWhile('uninstall');
+});
+
+// ---- Streaming (Go Live): a real quick tunnel and the Wi-Fi link, with a listener, in every leg ----
+// Streaming needs no cable: in the managed legs the routed 440 Hz tone is what listeners hear, in the declined leg
+// the app streams its silence. The timings printed here go to docs/windows-proofs.md.
+
+/** The address headers a proxy could put a listener's address in, each with a marker no file may keep. */
+const MARKERS = { 'X-Forwarded-For': '203.0.113.77', 'CF-Connecting-IP': '203.0.113.78', 'True-Client-IP': '203.0.113.79', Forwarded: 'for=203.0.113.80' };
+/** The markers a client may send through Cloudflare: it refuses a request that sets its own CF-Connecting-IP (403) and keeps True-Client-IP for itself. */
+const TUNNEL_MARKERS = { 'X-Forwarded-For': MARKERS['X-Forwarded-For'], Forwarded: MARKERS.Forwarded };
+const liveNow = (app: AppHandle) => app.main<LiveState>('__minidj.bus.appState.live');
+const liveCommand = (app: AppHandle, c: object) => app.main(`__minidj.bus.command(${JSON.stringify(c)})`);
+/** The process ids of every cloudflared.exe running now (anyone's). */
+function cloudflaredPids(): number[] {
+  const r = spawnSync('tasklist', ['/FI', 'IMAGENAME eq cloudflared.exe', '/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+  return [...(r.stdout ?? '').matchAll(/^"cloudflared\.exe","(\d+)"/gim)].map((m) => Number(m[1]));
+}
+type ListenNow = { playing: boolean; levels: { leftDb440: number } | null };
+const listenNow = (page: Page) => page.evaluate(() => ({ ...(window as unknown as { __listen: ListenNow }).__listen }));
+/** Every file under `root` that holds one of `needles` (read as latin1; a file that cannot be read is skipped and named). */
+function filesHolding(root: string, needles: string[]): string[] {
+  const found: string[] = [];
+  const walk = (d: string) => {
+    let names: string[] = [];
+    try { names = readdirSync(d); } catch { return; }
+    for (const name of names) {
+      const p = join(d, name);
+      try {
+        const st = lstatSync(p);
+        if (st.isDirectory()) walk(p);
+        else if (st.isFile()) { const text = readFileSync(p, 'latin1'); for (const n of needles) if (text.includes(n)) found.push(`${p}: ${n}`); }
+      } catch (e) {
+        say(`  could not read ${p}: ${(e as Error).message}`);
+      }
+    }
+  };
+  walk(root);
+  return found;
+}
+/** The installed app with the routed tone in the managed legs (the job's MINIDJ_ROUTED_APPS and MINIDJ_INPUT_MATCH). */
+async function launchForStreaming(): Promise<{ app: AppHandle; tone: ChildProcess | null }> {
+  const tone = managed ? spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '280']) : null;
+  if (tone) say(`test tone started: ${await toneStarted(tone)}`);
+  const app = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: process.env.MINIDJ_ROUTED_APPS ?? 'minidj-helper.exe', MINIDJ_INPUT_MATCH: process.env.MINIDJ_INPUT_MATCH ?? 'CABLE Output' } });
+  // In the managed legs the engine records the cable; in the declined leg it may not, has no input, and plays silence.
+  if (managed) await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
+  else await expect.poll(async () => (await engineNow(app))?.audioFlowing ?? false, { timeout: 30000 }).toBe(true);
+  return { app, tone };
+}
+/** Go Live, live within 45 s with a trycloudflare.com link; one more try after a failure, with cloudflared's last lines printed. */
+async function goLiveForReal(app: AppHandle): Promise<string> {
+  // Cloudflare limits how often quick tunnels are made from one address, and GitHub's runners share addresses, so a
+  // refusal with status 429 is waited out (20, 40 and 60 s) instead of failing the test; any other failure gets one
+  // more try, as before.
+  const busyWaits = [20000, 40000, 60000];
+  let otherFailures = 0;
+  for (let attempt = 1; ; attempt++) {
+    const t0 = Date.now();
+    await liveCommand(app, { cmd: 'goLive' });
+    await expect.poll(async () => { const l = await liveNow(app); return (l.status === 'live' && l.url !== null) || l.status === 'failed'; }, { timeout: 45000 }).toBe(true).catch(() => {});
+    const l = await liveNow(app);
+    if (l.status === 'live' && l.url !== null) {
+      say(`Go Live: live with ${l.url} after ${Date.now() - t0} ms (try ${attempt})`);
+      expect(l.url).toMatch(/^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/);
+      return l.url;
+    }
+    const lines = (await app.main<string[]>('[...__minidj.goLive.tunnelLines]')).join('\n');
+    say(`Go Live try ${attempt} did not go live within ${Date.now() - t0} ms (${JSON.stringify(l)}); cloudflared's last lines:\n${lines}`);
+    await liveCommand(app, { cmd: 'stopLive' });
+    const busy = /status 429/.test(lines);
+    const wait = busy ? busyWaits.shift() : (++otherFailures < 2 ? 0 : undefined);
+    if (wait === undefined) throw new Error(`Go Live did not go live (try ${attempt}); cloudflared's last lines:\n${lines}`);
+    if (busy) say(`Cloudflare is limiting new quick tunnels (429): trying again in ${wait / 1000} s`);
+    // Stop's 3 s tail first: a Go Live during it would only wait for it.
+    await sleep(Math.max(wait, 4000));
+  }
+}
+/** fetch, tried again every 3 s while it cannot reach the server at all (a name not found yet), for up to `ms`. */
+async function fetchWithin(url: string, init: RequestInit, ms: number): Promise<Response> {
+  const t0 = Date.now();
+  for (;;) {
+    try { return await fetch(url, init); } catch (e) {
+      if (Date.now() - t0 > ms) throw e;
+      say(`could not reach ${url} yet (${(e as Error & { cause?: { code?: string } }).cause?.code ?? (e as Error).message}); trying again in 3 s`);
+      await sleep(3000);
+    }
+  }
+}
+/** Opens the page at `url` in `browser`, trying the load again every 3 s for up to 60 s (a brand-new name can take a moment), and presses play. */
+async function openListener(browser: Browser, url: string): Promise<Page> {
+  const page = await browser.newPage();
+  const t0 = Date.now();
+  for (;;) {
+    const there = await page.goto(url, { timeout: 15000 }).then(() => page.getByTestId('listen-play').isVisible(), () => false);
+    if (there) break;
+    if (Date.now() - t0 > 60000) throw new Error(`the listener page at ${url} did not load within 60 s`);
+    await sleep(3000);
+  }
+  say(`the listener page loaded after ${Date.now() - t0} ms`);
+  const pressed = Date.now();
+  await page.getByTestId('listen-play').click();
+  await expect.poll(async () => (await listenNow(page)).playing, { timeout: 20000 }).toBe(true);
+  say(`playing ${Date.now() - pressed} ms after PLAY`);
+  if (managed) {
+    await expect.poll(async () => (await listenNow(page)).levels?.leftDb440 ?? -200, { timeout: 10000 }).toBeGreaterThan(-45);
+    say(`the routed tone on the page: ${(await listenNow(page)).levels?.leftDb440.toFixed(1)} dB`);
+  }
+  return page;
+}
+
+test('Go Live: a listener hears MiniDJ through a real quick tunnel, and Stop and a kill leave no cloudflared running', async () => {
+  test.setTimeout(300000);
+  // A config of the runner's own for cloudflared, which MiniDJ's cloudflared must not read (it has a home of its own).
+  const cfDir = join(homedir(), '.cloudflared');
+  const cfFile = join(cfDir, 'config.yaml');
+  const madeDir = !existsSync(cfDir);
+  const earlier = existsSync(cfFile) ? readFileSync(cfFile) : null;
+  mkdirSync(cfDir, { recursive: true });
+  writeFileSync(cfFile, 'tunnel: 00000000-0000-0000-0000-000000000000\ncredentials-file: C:\\nowhere.json\n');
+  let h: AppHandle | null = null;
+  let tone: ChildProcess | null = null;
+  let browser: Browser | null = null;
+  try {
+    say(`cloudflared.exe running before: ${cloudflaredPids().join(', ') || 'none'}`);
+    ({ app: h, tone } = await launchForStreaming());
+    const app = h;
+    const url = await goLiveForReal(app);
+    browser = await chromium.launch({ headless: false });
+    const page = await openListener(browser, url);
+    await expect.poll(async () => (await liveNow(app)).listeners, { timeout: 15000 }).toBe(1);
+    say('MiniDJ says 1 listener');
+    // A brand-new name can take a moment to reach this machine's resolver (the browser may use another): a request
+    // that fails to reach the server at all is tried again every 3 s for up to 60 s, as the page load is.
+    const info = await fetchWithin(`${url}/info?l=x`, { headers: TUNNEL_MARKERS }, 60000);
+    say(`a request through the tunnel with the marker headers: ${info.status}`);
+    expect(info.status).toBe(200);
+    const stoppedAt = Date.now();
+    await liveCommand(app, { cmd: 'stopLive' });
+    await expect(page.getByTestId('listen-status')).toHaveText('The stream has ended', { timeout: 10000 });
+    say(`Stop: the page said the stream has ended after ${Date.now() - stoppedAt} ms`);
+    await expect.poll(() => cloudflaredPids().length, { timeout: 10000 }).toBe(0);
+    say(`Stop: no cloudflared.exe after ${Date.now() - stoppedAt} ms`);
+    await expect.poll(() => fetch(url, { signal: AbortSignal.timeout(5000) }).then((r) => r.status !== 200, () => true), { timeout: 15000 }).toBe(true);
+    say(`Stop: the link stopped serving the page after ${Date.now() - stoppedAt} ms`);
+    expect(filesHolding(app.userData, ['203.0.113.', 'trycloudflare'])).toEqual([]);
+    // Go Live again, then MiniDJ's main process alone ended by force (no /T): Windows ends cloudflared with it (R-s7).
+    await sleep(4000);
+    await goLiveForReal(app);
+    const tunnelPids = cloudflaredPids();
+    say(`cloudflared.exe running: ${tunnelPids.join(', ') || 'none'}`);
+    expect(tunnelPids.length).toBe(1);
+    // Who started cloudflared and who watches it, before and after the kill (diagnostics for R-s7's job).
+    const tree = (what: string) => powershell(what, "Get-CimInstance Win32_Process -Filter \"Name='cloudflared.exe' OR Name='minidj-helper.exe' OR Name='MiniDJ.exe'\" | ForEach-Object { '{0} <- {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, (($_.CommandLine -replace '\\s+', ' ') -replace '^(.{0,160}).*$', '$1') }");
+    // MiniDJ's own main process, asked from inside it: the process the test tool started is the launch's wrapper, whose
+    // child MiniDJ is (run 46597875052's tree: the helper's `tunnel run --parent` named the child, not the wrapper).
+    const mainPid = await app.main<number>('process.pid');
+    tree(`processes before the kill (MiniDJ's main process is ${mainPid}; the test tool started ${app.app.process().pid})`);
+    const killedAt = Date.now();
+    const kill = spawnSync('taskkill', ['/F', '/PID', String(mainPid)], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+    say(`taskkill /F /PID: exit ${kill.status}: ${clip(`${kill.stdout ?? ''}${kill.stderr ?? ''}`.trim())}`);
+    const gone = await expect.poll(() => cloudflaredPids().length, { timeout: 5000 }).toBe(0).then(() => true, () => false);
+    if (!gone) tree('processes 5 s after the kill');
+    expect(gone).toBe(true);
+    say(`after the kill: no cloudflared.exe after ${Date.now() - killedAt} ms`);
+  } finally {
+    await browser?.close().catch(() => {});
+    await closeLeftOpen(h);
+    tone?.kill();
+    if (earlier) writeFileSync(cfFile, earlier);
+    else rmSync(madeDir ? cfDir : cfFile, { recursive: true, force: true });
+  }
+});
+
+test("Go Live on the Wi-Fi: a listener at this PC's own address hears MiniDJ", async () => {
+  test.setTimeout(120000);
+  let h: AppHandle | null = null;
+  let tone: ChildProcess | null = null;
+  let browser: Browser | null = null;
+  try {
+    ({ app: h, tone } = await launchForStreaming());
+    const app = h;
+    await liveCommand(app, { cmd: 'setStream', stream: { lan: true } });
+    const t0 = Date.now();
+    await liveCommand(app, { cmd: 'goLive', wifiOnly: true });
+    await expect.poll(async () => { const l = await liveNow(app); return l.status === 'live' && l.lanUrl !== null; }, { timeout: 10000 }).toBe(true);
+    const lanUrl = (await liveNow(app)).lanUrl!;
+    say(`live on the Wi-Fi at ${lanUrl} after ${Date.now() - t0} ms`);
+    expect(lanUrl).toMatch(/^http:\/\/\d+\.\d+\.\d+\.\d+:\d+\/$/);
+    expect(lanUrl.startsWith('http://127.')).toBe(false);
+    expect(cloudflaredPids()).toEqual([]);
+    browser = await chromium.launch({ headless: false });
+    await openListener(browser, lanUrl);
+    expect(cloudflaredPids()).toEqual([]);
+    // Nothing strips headers on the Wi-Fi link, so every kind of forwarded address is sent here.
+    const info = await fetch(`${lanUrl}info?l=x`, { headers: MARKERS });
+    say(`a request on the Wi-Fi link with the marker headers: ${info.status}`);
+    expect(info.status).toBe(200);
+    await liveCommand(app, { cmd: 'stopLive' });
+    expect(cloudflaredPids()).toEqual([]);
+    await sleep(2000);
+    expect(filesHolding(app.userData, ['203.0.113.'])).toEqual([]);
+  } finally {
+    await browser?.close().catch(() => {});
+    await closeLeftOpen(h);
+    tone?.kill();
+  }
+});
+
+// ---- Updates from a local feed: the next version, served from this machine, in its own job step in every leg ----
+// Restart to update in the fresh and declined legs, the update at quit in the preinstalled leg (R-u9). The job's step
+// sets MINIDJ_E2E_STEP=update and runs only these two tests; in the main run both skip themselves.
+
+/** The routed player of the update tests: a copy of the job's helper under a name of its own, which the settings file below names too. */
+const UPDATE_EXE = 'minidj-e2e-update.exe';
+
+// An update from a local copy of a release. The installed MiniDJ runs in test mode with its usual data folder and
+// MINIDJ_UPDATE_URL pointing at the spec's feed; what the MiniDJ that Setup starts does (not in test mode, without a
+// test driver) is read from outside: its log, the registry, its processes and the cable. That MiniDJ is an ordinary
+// packaged copy, so a minute after it starts it checks GitHub as any copy does: its log may then say
+// `Update: no release is published yet` (or name a real release), which nothing here relies on.
+async function updateFromFeed(how: 'restart' | 'quit'): Promise<void> {
+  const next = nextVersion();
+  const feed = await serveFolder(NEXT_DIR);
+  const settingsFile = join(MINIDJ_DATA, 'settings.json');
+  const settingsBefore = existsSync(settingsFile) ? readFileSync(settingsFile) : null;
+  const logFile = join(MINIDJ_DATA, 'minidj.log');
+  const beatFile = join(MINIDJ_DATA, 'guard.beat');
+  const player = playerCopy(UPDATE_EXE);
+  const tone = spawnHelper(player, ['test', 'tone', '--hz', '440', '--seconds', '600']);
+  let h: AppHandle | null = null;
+  try {
+    // A person's settings file, so that the MiniDJ Setup starts routes the tone player; every other setting takes its default.
+    mkdirSync(MINIDJ_DATA, { recursive: true });
+    writeFileSync(settingsFile, JSON.stringify({ version: 2, routedApps: [UPDATE_EXE] }));
+    say(`test tone (${player}) started: ${await toneStarted(tone)}`);
+    expect(onScreamJob(440)).toBeGreaterThan(-45);
+    const logFrom = logSize(logFile);
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_USER_DATA: '', MINIDJ_UPDATE_URL: feed.url, MINIDJ_ROUTED_APPS: UPDATE_EXE, MINIDJ_INPUT_MATCH: 'CABLE Output' } });
+    const app = h;
+    if (managed) {
+      // Through MiniDJ, which is muted: Scream plays only what comes straight from the tone.
+      await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
+      await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
+      await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70);
+    }
+    await updateReady(app, next);
+    // As in the fail-open tests: the recording leads by RECORDING_LEAD_MS, so that Scream's silence before the command
+    // has room to show, and runs well past the five seconds.
+    const recording = managed ? runHelperAsync(['test', 'gaps', '--loopback', 'Scream', '--hz', '440', '--seconds', '20', '--window-ms', '20'], 80000, jobHelper) : null;
+    await sleep(RECORDING_LEAD_MS);
+    const exited = app.waitForExit(); const wentAt = Date.now();
+    await app.main(how === 'restart' ? '__minidj.bus.command({ cmd: "restartToUpdate" })' : '__minidj.bus.command({ cmd: "quit" })');
+    expect(await exited).toBe(0); h = null;
+    if (recording) {
+      // The music is back on Scream within five seconds of the command, measured to 20 ms.
+      const r = await recording; expect(r.status).toBe(0); const rec = r.json as GapRecording;
+      const before = loudestBetween(rec, rec.startedAtMs, wentAt); const back = firstHeard(rec, { fromMs: wentAt });
+      say(`${how}: the tone was first heard on Scream ${back === null ? 'never' : `${back - wentAt} ms after the command`} (before it: ${before.windows} windows, loudest ${before.db.toFixed(1)} dB)`);
+      expect(before.windows).toBeGreaterThanOrEqual(25); expect(before.db).toBeLessThan(-70);
+      expect(back).not.toBeNull(); expect(back! - wentAt).toBeLessThan(5000);
+    }
+    if (how === 'restart') {
+      // Within 180 s Setup has installed the next version and started it, and the new MiniDJ wrote its start line.
+      const startLine = ` INFO MiniDJ ${next} started on win32`;
+      await expect.poll(() => {
+        const v = uninstallVersion(); const now = runningNow(); const started = logSince(logFile, logFrom).includes(startLine);
+        say(`after Restart to update: the uninstall entry reads ${v ?? 'nothing'}; MiniDJ running ${now.minidj}; its start line ${started ? 'written' : 'not yet'}`);
+        return v === next && now.minidj && started;
+      }, { timeout: 180000, intervals: [2000] }).toBe(true);
+      const startedAt = logSince(logFile, logFrom).indexOf(startLine);
+      if (managed) {
+        // It takes its routed app from settings.json, holds the cable within 60 s and takes the tone: the tone is in the
+        // cable's recording side, and Scream plays MiniDJ's output.
+        await expect.poll(() => logSince(logFile, logFrom).indexOf('Routing: took hold of the cable', startedAt) > startedAt, { timeout: 60000, intervals: [2000] }).toBe(true);
+        expect(cableStateJob()).toBe('active');
+        await expect.poll(() => runJob('test', 'listen', '--capture', 'CABLE Output', '--hz', '440', '--seconds', '2').toneDb as number, { timeout: 30000 }).toBeGreaterThan(-45);
+        await expect.poll(() => onScreamLevelJob(), { timeout: 15000 }).toBeGreaterThan(-30);
+        expect(guardsWatching(beatFile)).toHaveLength(1);
+      } else {
+        // An update leaves a no alone: the cable stays on, on every endpoint, and no guard is started.
+        await sleep(10000);
+        expectEveryEndpoint('active');
+        expect(guardsWatching(beatFile)).toEqual([]);
+        expect(onScreamJob(440)).toBeGreaterThan(-45);
+      }
+      // Asked to quit as Setup asks, it quits cleanly.
+      const q = spawnSync(exe, ['--quit'], { encoding: 'utf8', timeout: 30000, windowsHide: true, env: personEnv() });
+      say(`MiniDJ.exe --quit: exit ${q.status}`); expect(q.status).toBe(0);
+      await expect.poll(() => runningNow().minidj, { timeout: 20000 }).toBe(false);
+      const log = logSince(logFile, logFrom);
+      say(`MiniDJ's log, as written in this test:\n${log.trim()}`);
+      for (const line of [`Update: found ${next}; downloading it`, `Update: ${next} is downloaded; it installs when MiniDJ restarts or quits`, `Update: installing ${next} now (Restart to update)`]) expect(log).toContain(line);
+      expect(log.indexOf('A second launch asked MiniDJ to quit (--quit)', startedAt)).toBeGreaterThan(startedAt);
+      if (managed) expect(log.indexOf('Routing: let go of the cable: MiniDJ is quitting', startedAt)).toBeGreaterThan(startedAt);
+      // Only the new MiniDJ's quit: the old one's Restart to update may run past the steps' limit (Setup starts all the same).
+      expect(log.slice(startedAt)).not.toContain('Shutdown: the steps did not finish');
+    } else {
+      // Within 180 s the update has installed and no installer is left running; no MiniDJ was started (R-u20).
+      await expect.poll(() => {
+        const v = uninstallVersion(); const now = runningNow();
+        say(`after the quit: the uninstall entry reads ${v ?? 'nothing'}; an installer running ${now.installer}`);
+        return v === next && !now.installer;
+      }, { timeout: 180000, intervals: [2000] }).toBe(true);
+      await sleep(5000);
+      expect(runningNow().minidj).toBe(false);
+      const log = logSince(logFile, logFrom);
+      say(`MiniDJ's log, as written in this test:\n${log.trim()}`);
+      expect(log).toContain(`Update: ${next} installs as MiniDJ quits`);
+      expect(log).not.toContain(` INFO MiniDJ ${next} started`);
+    }
+    if (managed) expect(cableStateJob()).toBe('disabled'); else expectEveryEndpoint('active');
+    await expect.poll(() => onScreamJob(440), { timeout: 10000 }).toBeGreaterThan(-45);
+    expectMachineAsAfterSetup();
+    expectFeedRequests(feed, next, { installer: true });
+  } finally {
+    // A MiniDJ still running here belongs to a test that failed: it is ended by force, because an ordinary quit
+    // (closing it) would install the downloaded update beside the next job steps.
+    if (h || runningNow().minidj) spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { timeout: 15000, windowsHide: true });
+    await closeLeftOpen(h);
+    // The player's route is cleared while it still plays: `route clear --exe` finds a program by its sound sessions,
+    // which end with it.
+    runHelper(['audio', 'route', 'clear', '--exe', UPDATE_EXE], jobHelper);
+    tone.kill();
+    if (settingsBefore === null) rmSync(settingsFile, { force: true }); else writeFileSync(settingsFile, settingsBefore);
+    await feed.close();
+  }
+}
+
+test('update from a local feed: Restart to update installs the next version and starts it again', async () => {
+  test.skip(step !== 'update' || leg === 'preinstalled', 'its own job step (MINIDJ_E2E_STEP=update), in the fresh and declined legs');
+  test.setTimeout(540000);
+  await updateFromFeed('restart');
+});
+
+test('update from a local feed: a downloaded update installs when MiniDJ quits', async () => {
+  test.skip(step !== 'update' || leg !== 'preinstalled', 'its own job step (MINIDJ_E2E_STEP=update), in the preinstalled leg');
+  test.setTimeout(420000);
+  await updateFromFeed('quit');
 });

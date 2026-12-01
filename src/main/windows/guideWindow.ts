@@ -1,18 +1,31 @@
 import { BrowserWindow } from 'electron';
 import type { GuideKey } from '../../preload/ui';
-import { ACTION_LABELS } from '../../shared/actions';
-import { KEYPAD_KEYS, type Settings } from '../../shared/settings';
+import { actionLabel } from '../../shared/actions';
+import { KEY_LAYERS, layerInUse } from '../../keys/layers';
+import { ENTER_LAYER_KEYS, KEYPAD_KEYS, STAR_LAYER_KEYS, type Settings } from '../../shared/settings';
 import type { Bus } from '../bus';
 import type { Rect } from '../hudPlacement';
 import type { QuitState } from '../quitState';
 import { uiWindowOptions, type UiLink } from './uiLink';
 
 /** The guide's size; its page is laid out for exactly this. */
-export const GUIDE_SIZE = { width: 366, height: 318 } as const;
+export const GUIDE_SIZE = { width: 366, height: 384 } as const;
 
-/** The Music key table: every keypad key with the label of the action it is assigned. */
+/** What the `*` key's cell says when `*` has no action of its own but holds a layer (its line is drawn in grey). */
+export const STAR_KEY_LABEL = 'Hold for the grey line';
+
+/** The Music key table: every keypad key with the label of the action it is assigned, then the `*` layer, then the Enter layer. */
 export function guideKeys(s: Settings): GuideKey[] {
-  return KEYPAD_KEYS.map((key) => ({ key, label: ACTION_LABELS[s.musicKeys[key]] }));
+  const star = KEY_LAYERS.find((l) => l.key === '*')!;
+  const keys = KEYPAD_KEYS.map((key) => ({
+    key,
+    label: key === '*' && s.musicKeys['*'] === 'none' && layerInUse(star, s) ? STAR_KEY_LABEL : actionLabel(s.musicKeys[key], s.steps),
+  }));
+  return [
+    ...keys,
+    ...STAR_LAYER_KEYS.map((k) => ({ key: `*+${k}`, label: actionLabel(s.musicStarKeys[k], s.steps) })),
+    ...ENTER_LAYER_KEYS.map((k) => ({ key: `enter+${k}`, label: actionLabel(s.musicEnterKeys[k], s.steps) })),
+  ];
 }
 
 /**

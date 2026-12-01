@@ -1,16 +1,18 @@
 import type { ActionEvent, MusicActionId } from '../shared/actions';
-import type { Settings } from '../shared/settings';
-import { ENTER_TAP_MAX_MS, MOD_ALT, MOD_CTRL, MOD_ENTER, MOD_SHIFT, MOD_WIN, type KeyEvent, type KeyId } from './keyIds';
+import type { KeypadKey, MacroKey, Settings } from '../shared/settings';
+import { ENTER_TAP_MAX_MS, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN, isMacroKey, macroMods, type KeyEvent, type KeyId } from './keyIds';
+import { KEY_LAYERS, layerInUse, type KeyLayer } from './layers';
 
-type Rules = Pick<Settings, 'musicKeys' | 'macroKeys'>;
+type Rules = Pick<Settings, 'musicKeys' | 'musicStarKeys' | 'musicEnterKeys' | 'macroKeys' | 'musicMacroKeys'>;
+
+/** The modifier keys; the layer bits the hook adds are not modifiers. */
+const MODIFIERS = MOD_CTRL | MOD_ALT | MOD_SHIFT | MOD_WIN;
 
 /** What a key's press started. Looked up again on release so that down and up always pair. */
 type Held =
   | { kind: 'silent' }
   | { kind: 'action'; id: MusicActionId }
-  | { kind: 'enter'; id: MusicActionId | null; pressedAt: number; cancelled: boolean };
-
-const ENTER: KeyId = 'kp:enter';
+  | { kind: 'layer'; layer: KeyLayer; id: MusicActionId | null; pressedAt: number; cancelled: boolean };
 
 export class PressTracker {
   private rules: Rules;
@@ -38,32 +40,50 @@ export class PressTracker {
 
   private press(ev: KeyEvent): ActionEvent[] {
     if (this.held.has(ev.key)) return [];
-
-    const enterHeld = ev.key !== ENTER && this.held.get(ENTER);
-    if (enterHeld || (ev.mods & MOD_ENTER) !== 0) {
-      // Enter layer: no assignments yet. It still spoils Enter's tap.
-      for (const h of this.held.values()) if (h.kind === 'enter') h.cancelled = true;
-      this.held.set(ev.key, { kind: 'silent' });
-      return [];
-    }
-
+    // Before any layer: a macro key never belongs to one, and leaves the taps of the layer keys held now alone.
+    if (isMacroKey(ev.key)) return this.start(ev, this.macroAction(ev.key, ev.mods));
+    // So does a key the hook leaves to Windows (Win held): it is held silent, so that its release pairs.
     if (!this.modsAllowed(ev.mods)) {
       this.held.set(ev.key, { kind: 'silent' });
       return [];
     }
+    const name = ev.key.slice(3) as KeypadKey;
 
-    const assigned = this.rules.musicKeys[ev.key.slice(3) as keyof Rules['musicKeys']];
-    const id = assigned === 'none' ? null : assigned;
-    if (ev.key === ENTER) {
-      this.held.set(ev.key, { kind: 'enter', id, pressedAt: ev.timeMs, cancelled: false });
+    const layer = this.layerOf(ev);
+    if (layer) {
+      // Whatever it does, it spoils the taps of the layer keys held now.
+      for (const h of this.held.values()) if (h.kind === 'layer') h.cancelled = true;
+      return this.start(ev, layer.table(this.rules)[name]);
+    }
+
+    const assigned = this.rules.musicKeys[name];
+    const own = KEY_LAYERS.find((l) => l.key === name);
+    if (own && layerInUse(own, this.rules)) {
+      this.held.set(ev.key, { kind: 'layer', layer: own, id: assigned === 'none' ? null : assigned, pressedAt: ev.timeMs, cancelled: false });
       return [];
     }
-    if (id === null) {
+    return this.start(ev, assigned);
+  }
+
+  /**
+   * The layer a pressed key belongs to: that of the first layer key held here, or else the one whose
+   * bit the hook set on the key. A key never starts a layer itself, so Enter pressed under `*` is the
+   * `*` layer's Enter.
+   */
+  private layerOf(ev: KeyEvent): KeyLayer | null {
+    for (const h of this.held.values()) if (h.kind === 'layer') return h.layer;
+    // A bit counts only while its own key is not held here: held, that key started no layer.
+    return KEY_LAYERS.find((l) => (ev.mods & l.bit) !== 0 && !this.held.has(`kp:${l.key}`)) ?? null;
+  }
+
+  /** Holds the key as an action's down, or as silent when nothing is assigned. */
+  private start(ev: KeyEvent, assigned: MusicActionId | 'none' | undefined): ActionEvent[] {
+    if (assigned === undefined || assigned === 'none') {
       this.held.set(ev.key, { kind: 'silent' });
       return [];
     }
-    this.held.set(ev.key, { kind: 'action', id });
-    return [{ id, phase: 'down' }];
+    this.held.set(ev.key, { kind: 'action', id: assigned });
+    return [{ id: assigned, phase: 'down' }];
   }
 
   private release(ev: KeyEvent): ActionEvent[] {
@@ -71,15 +91,23 @@ export class PressTracker {
     if (!h) return [];
     this.held.delete(ev.key);
     if (h.kind === 'action') return [{ id: h.id, phase: 'up' }];
-    if (h.kind === 'enter' && h.id !== null && !h.cancelled && ev.timeMs - h.pressedAt < ENTER_TAP_MAX_MS) {
+    // Serves both layer keys: a quick lone tap of one acts as the key itself.
+    if (h.kind === 'layer' && h.id !== null && !h.cancelled && ev.timeMs - h.pressedAt < ENTER_TAP_MAX_MS) {
       return [{ id: h.id, phase: 'down' }, { id: h.id, phase: 'up' }];
     }
     return [];
   }
 
-  /** No modifier, or exactly Ctrl with macro keys on, counts as the key alone. */
+  /**
+   * Ctrl, Alt and Shift in any mix count as the key alone, as the hook takes them; with Win held the
+   * key is not MiniDJ's (the hook leaves it to Windows).
+   */
   private modsAllowed(mods: number): boolean {
-    const m = mods & (MOD_CTRL | MOD_ALT | MOD_SHIFT | MOD_WIN);
-    return m === 0 || (m === MOD_CTRL && this.rules.macroKeys);
+    return (mods & MOD_WIN) === 0;
+  }
+
+  /** A macro key's action with macro keys on and exactly its own modifiers (Ctrl for Home, none for an F key); else none. */
+  private macroAction(key: MacroKey, mods: number): MusicActionId | 'none' {
+    return this.rules.macroKeys && (mods & MODIFIERS) === macroMods(key) ? this.rules.musicMacroKeys[key] : 'none';
   }
 }

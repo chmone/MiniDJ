@@ -22,6 +22,12 @@ export class Svf {
     this.setCoefficients(warp(hz, sampleRate), k, 1, -k, -1);
   }
 
+  /** A band-pass whose peak, at `hz`, is 0 dB whatever `q`. */
+  setBandpass(hz: number, q: number, sampleRate: number): void {
+    const k = 1 / q;
+    this.setCoefficients(warp(hz, sampleRate), k, 0, k, 0);
+  }
+
   setBell(hz: number, q: number, gainDb: number, sampleRate: number): void {
     const a = 10 ** (gainDb / 40);
     const k = 1 / (q * a);
@@ -38,6 +44,16 @@ export class Svf {
     const a = 10 ** (gainDb / 40);
     const k = 1 / Math.SQRT1_2;
     this.setCoefficients(warp(hz, sampleRate) * Math.sqrt(a), k, a * a, k * (1 - a) * a, 1 - a * a);
+  }
+
+  /** Takes `other`'s coefficients, keeping its own state: the second channel of a stereo filter. */
+  copyCoefficients(other: Svf): void {
+    this.a1 = other.a1;
+    this.a2 = other.a2;
+    this.a3 = other.a3;
+    this.m0 = other.m0;
+    this.m1 = other.m1;
+    this.m2 = other.m2;
   }
 
   process(x: number): number {

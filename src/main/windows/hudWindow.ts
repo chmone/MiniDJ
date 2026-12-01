@@ -1,9 +1,13 @@
 import { BrowserWindow, dialog, Menu, screen, type MenuItemConstructorOptions, type MessageBoxOptions, type Rectangle } from 'electron';
 import { EventEmitter } from 'node:events';
 import type { Settings } from '../../shared/settings';
-import type { RoutingState } from '../../shared/state';
+import type { RecordState, RoutingState } from '../../shared/state';
+import type { LiveState } from '../../shared/stream';
 import type { AppCommand, Bus } from '../bus';
+import { liveMenuItems } from '../stream/liveMenu';
 import type { QuitState } from '../quitState';
+import { insertBeforeQuit, updateMenuItem, type UpdateMenuItem, type UpdateSource } from '../update/updateMenu';
+import { monitorLabels } from '../settingsInfoFeed';
 import { keepOnScreen, placeGuide, placeHud, resizeKeepingCorner, type Rect } from '../hudPlacement';
 import { GUIDE_SIZE, GuideWindow } from './guideWindow';
 import { IS_WINDOWS, uiWindowOptions, type UiLink } from './uiLink';
@@ -32,13 +36,15 @@ function routingItems(s: Settings, r: RoutingMenu, send: (c: AppCommand) => void
 
 /**
  * The HUD's right-click menu for the settings `s` and the attached displays; every item sends a
- * command. With `routing`, it also has the routing items.
+ * command. With `routing`, it also has the routing items. The Go Live group follows `live` (off when absent).
  */
-export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppCommand) => void, routing?: RoutingMenu): MenuItemConstructorOptions[] {
+export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppCommand) => void, routing?: RoutingMenu, live?: LiveState, record?: RecordState): MenuItemConstructorOptions[] {
   const percent = Math.round(s.hud.opacity * 100);
   return [
+    { label: 'Settings…', click: () => send({ cmd: 'showSettings' }) },
+    { type: 'separator' },
     { label: 'Keypad keys', type: 'checkbox', checked: s.keypadSwitchOn, click: () => send({ cmd: 'setKeypadSwitch', on: !s.keypadSwitchOn }) },
-    { label: 'Macro keys: Ctrl + keypad', type: 'checkbox', checked: s.macroKeys, click: () => send({ cmd: 'setMacroKeys', on: !s.macroKeys }) },
+    { label: 'Macro keys: Ctrl + keypad, Ctrl+Home, F13 to F24', type: 'checkbox', checked: s.macroKeys, click: () => send({ cmd: 'setMacroKeys', on: !s.macroKeys }) },
     { type: 'separator' },
     { label: 'Compact view', type: 'radio', checked: s.hud.view === 'compact', click: () => { if (s.hud.view !== 'compact') send({ cmd: 'toggleHudView' }); } },
     { label: 'Large view', type: 'radio', checked: s.hud.view === 'large', click: () => { if (s.hud.view !== 'large') send({ cmd: 'toggleHudView' }); } },
@@ -47,8 +53,8 @@ export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppComm
     { label: 'Anchor bottom right', type: 'radio', checked: s.hud.corner === 'bottom-right', click: () => send({ cmd: 'setCorner', corner: 'bottom-right' }) },
     {
       label: 'Monitor',
-      submenu: displays.map((d, index) => ({
-        label: `Monitor ${index + 1} (${d.width}×${d.height})`, type: 'checkbox' as const, checked: s.hud.monitor === index,
+      submenu: monitorLabels(displays).map((label, index) => ({
+        label, type: 'checkbox' as const, checked: s.hud.monitor === index,
         click: () => send({ cmd: 'setMonitor', index }),
       })),
     },
@@ -58,12 +64,33 @@ export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppComm
         label: `${p}%`, type: 'checkbox' as const, checked: percent === p, click: () => send({ cmd: 'setOpacity', value: p / 100 }),
       })),
     },
+    // The tape's choices.
+    { type: 'separator' },
+    {
+      label: 'When a loop ends',
+      submenu: [
+        { label: 'Rejoin Spotify', type: 'radio' as const, checked: s.loopEnd === 'rejoin', click: () => send({ cmd: 'setLoopEnd', end: 'rejoin' }) },
+        { label: 'Carry on from the loop', type: 'radio' as const, checked: s.loopEnd === 'continue', click: () => send({ cmd: 'setLoopEnd', end: 'continue' }) },
+      ],
+    },
+    { label: 'Hold effects stay on after a double press', type: 'checkbox', checked: s.holdLatch, click: () => send({ cmd: 'setHoldLatch', on: !s.holdLatch }) },
     ...(routing ? routingItems(s, routing, send) : []),
+    // Streaming (Go Live).
+    { type: 'separator' },
+    ...liveMenuItems(live).map((i): MenuItemConstructorOptions => ({ label: i.label, click: () => send(i.command) })),
+    record?.on ? { label: 'Stop recording', click: () => send({ cmd: 'stopRecording' }) } : { label: 'Start recording', click: () => send({ cmd: 'startRecording' }) },
     { type: 'separator' },
     { label: 'Show keybinds', type: 'checkbox', checked: s.hud.guide, click: () => send({ cmd: 'showGuide', show: !s.hud.guide }) },
     { label: 'Hide to tray', click: () => send({ cmd: 'toggleHud' }) },
     { label: 'Quit MiniDJ', click: () => send({ cmd: 'quit' }) },
   ];
+}
+
+/** The HUD's menu with the update item just before Quit MiniDJ (a separator before it); `items` itself where updates are off. */
+export function hudMenuWithUpdate(items: MenuItemConstructorOptions[], update: UpdateMenuItem | null, send: (c: AppCommand) => void): MenuItemConstructorOptions[] {
+  if (!update) return items;
+  const { command } = update;
+  return insertBeforeQuit(items, { label: update.label, enabled: update.enabled, click: () => { if (command) send(command); } }, { type: 'separator' });
 }
 
 const rect = (r: Rectangle): Rect => ({ x: r.x, y: r.y, width: r.width, height: r.height });
@@ -83,7 +110,7 @@ export class HudWindow extends EventEmitter {
   private shown = true;
   private readonly guide: GuideWindow;
 
-  constructor(private readonly bus: Bus, private readonly link: UiLink, settings: Settings, private readonly quit: QuitState) {
+  constructor(private readonly bus: Bus, private readonly link: UiLink, settings: Settings, private readonly quit: QuitState, private readonly updates: UpdateSource | null = null) {
     super();
     this.settings = settings;
     this.guide = new GuideWindow(link, bus, settings, quit);
@@ -222,7 +249,10 @@ export class HudWindow extends EventEmitter {
     if (!this.alive) return;
     const displays = screen.getAllDisplays().map((d) => rect(d.bounds));
     const routing: RoutingMenu = { state: this.bus.appState.routing, windows: IS_WINDOWS };
-    const menu = Menu.buildFromTemplate(hudMenuTemplate(this.settings, displays, (c) => this.bus.command(c), routing));
+    const send = (c: AppCommand) => this.bus.command(c);
+    const menu = Menu.buildFromTemplate(hudMenuWithUpdate(
+      hudMenuTemplate(this.settings, displays, send, routing, this.bus.appState.live, this.bus.appState.record),
+      this.updates ? updateMenuItem(this.updates.state) : null, send));
     // On Windows the menu needs a focusable window while it is open.
     if (IS_WINDOWS) this.win.setFocusable(true);
     menu.popup({

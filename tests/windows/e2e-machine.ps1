@@ -10,6 +10,14 @@ Called once per step of the job with -Action:
   Install           runs -Setup with /S, waits for it (time limit -TimeoutSeconds), and prints the state;
                     with -Upgrade (Setup run over the installed app) it first puts a file of its own in
                     the install folder and then requires it gone: the old version was uninstalled first.
+                    With -Upgrade it also writes MiniDJ's sign-in entry first (Set-SignInEntry),
+                    requires the upgrade to have kept it, and then removes it.
+                    With -StallCableOffMs <ms> (an upgrade in a managed leg), every "audio cable off" of
+                    that Setup run first stalls for <ms> (the helper's test hook): Setup must still end
+                    with exit code 0, in less than <ms> and in less than 10 s per stalled switch-off
+                    plus 30 s; exactly four must have stalled (Setup's own check, the old uninstaller's
+                    check and its step 1, the new install's step d), each ended at its time limit, and
+                    none may be left running.
                     It prints "MINIDJ-E2E-STARTED <ms since 1970> <file>" as it starts Setup (Uninstall
                     does the same for the uninstaller), for the spec that times the music coming back
                     while MiniDJ runs
@@ -21,10 +29,12 @@ Called once per step of the job with -Action:
                     sees switched off is that step's doing
   Show              prints the state, under -Label; with -NoAppRunning it also checks that no MiniDJ
                     is running (and ends any that is)
-  Uninstall         runs the uninstaller's silent command (QuietUninstallString), holds the temporary
+  Uninstall         writes MiniDJ's sign-in entry (Set-SignInEntry) for the uninstaller to remove,
+                    runs the uninstaller's silent command (QuietUninstallString), holds the temporary
                     copy that does the work (NSIS's launcher starts it and exits at once), requires
                     exit code 0 of both, waits for the app to be gone, and prints the state
-  CheckUninstalled  checks the state the silent uninstall must leave for the leg
+  CheckUninstalled  checks the state the silent uninstall must leave for the leg, MiniDJ's sign-in
+                    entry and its Task Manager switch gone among it
   CheckResults      checks a Playwright JSON result file (-Results): exactly the tests in -Passed (titles
                     separated by '|') passed, exactly -Skipped others were skipped, and none failed
 
@@ -45,6 +55,8 @@ param(
     [int] $TimeoutSeconds = 300,
     [switch] $NoAppRunning,
     [switch] $Upgrade,
+    # Install only: how long every "audio cable off" of that Setup run stalls first (0: no stall).
+    [int] $StallCableOffMs = 0,
     [string] $Results,
     # Test titles separated by '|' (pwsh -File passes every argument as one string).
     [string] $Passed = '',
@@ -69,6 +81,8 @@ $AppExe = Join-Path $InstallDir 'MiniDJ.exe'
 $CableDir = Join-Path $InstallDir 'resources\vbcable'
 $RecordKey = 'HKCU:\Software\MiniDJ'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+# Task Manager's switch for each Run value (Startup apps): 02 first is on, 03 off.
+$ApprovedKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
 $UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
 $Shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Restore normal sound (MiniDJ).lnk'
 $Managed = $Leg -ne 'declined'
@@ -120,6 +134,42 @@ function Get-RegValue([string] $Key, [string] $Name) {
     return $item.$Name
 }
 
+# MiniDJ's sign-in entry, as Start with Windows leaves it: the Run value MiniDJ (the installed MiniDJ.exe, in quotes)
+# and its switch in Task Manager (StartupApproved\Run, on). The upgrade and the uninstall write it themselves just
+# before Setup or the uninstaller runs: a MiniDJ started with Start with Windows off removes the entry, as it should,
+# so no earlier step can leave one for them to keep or remove. The app's own writing is the spec's test.
+$SignInRun = "`"$AppExe`""
+$SignInApproved = [byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+$SignInApprovedHex = ($SignInApproved | ForEach-Object { '{0:x2}' -f $_ }) -join ' '
+
+# The entry as it is now: the Run value's text and the switch's bytes in hex, each $null when it is not there.
+function Get-SignInEntry {
+    $bytes = Get-RegValue $ApprovedKey 'MiniDJ'
+    return [ordered]@{
+        run = Get-RegValue $RunKey 'MiniDJ'
+        approved = $(if ($null -ne $bytes) { (@($bytes) | ForEach-Object { '{0:x2}' -f $_ }) -join ' ' } else { $null })
+    }
+}
+
+function Format-SignInEntry($Entry) {
+    "Run value MiniDJ $(if ($null -ne $Entry.run) { $Entry.run } else { '(absent)' }); its switch in Task Manager (StartupApproved\Run) $(if ($null -ne $Entry.approved) { $Entry.approved } else { '(absent)' })"
+}
+
+function Set-SignInEntry {
+    foreach ($key in $RunKey, $ApprovedKey) {
+        # New-Item -Force over a key that is there would empty it: only a missing key is made.
+        if (-not (Test-Path -LiteralPath $key)) { New-Item -Path $key -Force | Out-Null }
+    }
+    Set-ItemProperty -Path $RunKey -Name 'MiniDJ' -Value $SignInRun -Type String
+    Set-ItemProperty -Path $ApprovedKey -Name 'MiniDJ' -Value $SignInApproved -Type Binary
+    Write-Host "wrote MiniDJ's sign-in entry: $(Format-SignInEntry (Get-SignInEntry))"
+}
+
+function Remove-SignInEntry {
+    foreach ($key in $RunKey, $ApprovedKey) { Remove-ItemProperty -LiteralPath $key -Name 'MiniDJ' -ErrorAction SilentlyContinue }
+    Write-Host "removed MiniDJ's sign-in entry: $(Format-SignInEntry (Get-SignInEntry))"
+}
+
 function Get-Defaults {
     $r = Invoke-Helper @('audio', 'devices')
     if ($r.ExitCode -ne 0 -or $null -eq $r.Json) { throw "audio devices failed (exit $($r.ExitCode))" }
@@ -160,6 +210,8 @@ function Get-State {
     Write-Host "record ${RecordKey}: exists $($record.keyExists), CableInstalledByMiniDJ $($record.CableInstalledByMiniDJ), ManageCable $($record.ManageCable)"
     $run = Get-RegValue $RunKey 'MiniDJGuard'
     Write-Host "Run value MiniDJGuard: $(if ($null -ne $run) { $run } else { '(absent)' })"
+    $signIn = Get-SignInEntry
+    Write-Host "MiniDJ's sign-in entry: $(Format-SignInEntry $signIn)"
     $files = [ordered]@{
         installDir = Test-Path -LiteralPath $InstallDir
         appExe = Test-Path -LiteralPath $AppExe
@@ -180,7 +232,7 @@ function Get-State {
     $procs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in @('MiniDJ', 'minidj-helper', 'Un_A', 'Au_') -or $_.ProcessName -like 'MiniDJ-Setup*' } |
         ForEach-Object { "$($_.ProcessName) [$($_.Id)] $($_.Path)" })
     Write-Host "processes: $(if ($procs) { $procs -join '; ' } else { 'none' })"
-    return [ordered]@{ cable = $cable; defaults = $defaults; record = $record; run = $run; files = $files; uninstall = $uninstall; processes = $procs }
+    return [ordered]@{ cable = $cable; defaults = $defaults; record = $record; run = $run; signIn = $signIn; files = $files; uninstall = $uninstall; processes = $procs }
 }
 
 function Save-Entry($State) {
@@ -295,10 +347,55 @@ try {
                 Check (Test-Path -LiteralPath $AppExe) "before the upgrade, MiniDJ.exe is installed at $AppExe"
                 New-Item -ItemType File -Path $probe -Force | Out-Null
                 Check (Test-Path -LiteralPath $probe) "before the upgrade: put $probe beside MiniDJ.exe"
+                # MiniDJ's sign-in entry, for the upgrade to keep.
+                Set-SignInEntry
             }
-            $code = Invoke-Waited $Setup @('/S')
+            # With -StallCableOffMs, every "audio cable off" of this Setup run waits that long first, as a
+            # helper stuck in Windows' sound service would: the helper's test hook, which counts only with
+            # MINIDJ_TEST=1. Setup, and the old version's uninstaller that it runs, pass their environment
+            # on to the helper, so the hook's variables are set for this run only and removed after it.
+            $stallLog = $null
+            if ($StallCableOffMs -gt 0) {
+                $stallLog = Join-Path $env:TEMP "minidj-e2e-stall-$([guid]::NewGuid().ToString('N')).log"
+                $env:MINIDJ_TEST = '1'
+                $env:MINIDJ_TEST_STALL_CABLE_OFF_MS = "$StallCableOffMs"
+                $env:MINIDJ_TEST_STALL_LOG = $stallLog
+                Write-Host "every audio cable off of this Setup run stalls for $StallCableOffMs ms first; stall log: $stallLog"
+            }
+            $t0 = Get-Date
+            try {
+                $code = Invoke-Waited $Setup @('/S')
+            } finally {
+                if ($StallCableOffMs -gt 0) {
+                    Remove-Item -Path 'Env:MINIDJ_TEST', 'Env:MINIDJ_TEST_STALL_CABLE_OFF_MS', 'Env:MINIDJ_TEST_STALL_LOG' -ErrorAction SilentlyContinue
+                }
+            }
+            $tookMs = [int](((Get-Date) - $t0).TotalMilliseconds)
             $script:Notes.setupExit = $code
             Check ($code -eq 0) "Setup /S exit code $code"
+            if ($StallCableOffMs -gt 0) {
+                # Each switch-off has a time limit of its own, far shorter than the stall. So Setup ends
+                # well inside one stall, and every stalled helper was ended at its limit: its "start" line
+                # is in the log, no "end" line is, and none is still running (to switch the cable off in
+                # the middle of a later step).
+                $lines = @(if (Test-Path -LiteralPath $stallLog) { Get-Content -LiteralPath $stallLog | Where-Object { $_.Trim() } })
+                $script:Notes.stalledSetupMs = $tookMs
+                $script:Notes.stallLog = $lines
+                Write-Host "Setup with every cable switch-off stalled for $StallCableOffMs ms took $tookMs ms"
+                Write-Host "stall log ${stallLog}: $(if ($lines) { $lines -join '; ' } else { '(empty)' })"
+                Check ($tookMs -lt $StallCableOffMs) "Setup took $tookMs ms, less than one stall ($StallCableOffMs ms)"
+                $starts = @($lines | Where-Object { $_ -match '^start ' })
+                $ends = @($lines | Where-Object { $_ -match '^end ' })
+                # An upgrade in a managed leg switches the cable off four times: Setup's own check, the
+                # old uninstaller's check and its step 1, and the new install's step d.
+                Check ($starts.Count -eq 4) "the helper stalled in exactly four switch-offs ($($starts.Count) start lines)"
+                # Each stalled switch-off is ended at its 10 s limit; the rest of the upgrade took 8 to 13 s in run #43.
+                Check ($tookMs -lt ($starts.Count * 10000 + 30000)) "Setup took $tookMs ms, less than 10 s per stalled switch-off plus 30 s ($($starts.Count * 10000 + 30000) ms)"
+                Check ($ends.Count -eq 0) "no stalled switch-off waited out its stall ($($ends.Count) end lines)"
+                $lingering = @(Get-CimInstance Win32_Process -Filter "Name = 'minidj-helper.exe'" | Where-Object { $_.CommandLine -like '*audio cable off*' })
+                Check ($lingering.Count -eq 0) "no stalled switch-off is still running ($(if ($lingering) { ($lingering | ForEach-Object { "[$($_.ProcessId)] $($_.CommandLine)" }) -join '; ' } else { 'none' }))"
+                foreach ($p in $lingering) { & taskkill /F /PID $p.ProcessId | Out-Host }
+            }
             $null = Wait-Until { Test-Path -LiteralPath $AppExe } 30 'the installed MiniDJ.exe'
             $state = Get-State
             Check $state.files.appExe "MiniDJ.exe is at $AppExe"
@@ -308,6 +405,11 @@ try {
                 $left = Test-Path -LiteralPath $probe
                 Write-Host "after the upgrade, ${probe}: $(if ($left) { 'still there' } else { 'gone' })"
                 Check (-not $left) 'the upgrade removed the old version first (the probe file is gone)'
+                # The old uninstaller leaves MiniDJ's own sign-in entry in an upgrade: the new MiniDJ writes it again at its
+                # first start, from the kept settings. The entry was this script's, so it goes once checked.
+                $kept = $state.signIn.run -eq $SignInRun -and $state.signIn.approved -eq $SignInApprovedHex
+                Check $kept "an upgrade keeps MiniDJ's sign-in entry ($(Format-SignInEntry $state.signIn))"
+                Remove-SignInEntry
             }
         }
         'CheckDefaults' {
@@ -383,6 +485,8 @@ try {
             if ($entry.QuietUninstallString -notmatch '^\s*"([^"]+)"\s*(.*)$') { throw "cannot read $($entry.QuietUninstallString)" }
             $file = $Matches[1]
             $uninstallArgs = @($Matches[2] -split '\s+' | Where-Object { $_ })
+            # MiniDJ's sign-in entry, for the uninstaller to remove.
+            Set-SignInEntry
             # The NSIS uninstaller is only a launcher: it copies itself to the temporary folder (Un_A.exe;
             # Au_.exe in older versions), starts the copy and exits 0 at once, without waiting for it. The
             # copy does the uninstall, so its exit code is the one that says how it went. It is caught while
@@ -455,6 +559,7 @@ try {
             $extraOff = @($state.cable.extraStates | Where-Object { $_ -ne $want }).Count -eq 0
             Check ($state.cable.render -eq $want -and $state.cable.capture -eq $want -and $extraOff) "the cable is $want (render $($state.cable.render), capture $($state.cable.capture), also $($state.cable.extra -join '; '))"
             Check ($null -eq $state.run) "the Run value MiniDJGuard is gone ($(if ($null -ne $state.run) { $state.run } else { 'absent' }))"
+            Check ($null -eq $state.signIn.run -and $null -eq $state.signIn.approved) "the uninstaller removed MiniDJ's sign-in entry and its Task Manager switch ($(Format-SignInEntry $state.signIn))"
             Check (-not $state.files.shortcut) 'the shortcut is gone'
             Check (-not $state.files.appExe) 'MiniDJ.exe is gone'
             Check (-not $state.files.installDir) "MiniDJ's install folder is gone ($InstallDir)"

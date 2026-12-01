@@ -5,6 +5,7 @@ import { ACTION_LABELS } from '../../shared/actions';
 import type { AppState } from '../../shared/state';
 import { forwardKeys } from '../shared/keys';
 import { BADGE_COLOUR, badgeText } from '../hud/format';
+import { guideLegend, layerLine } from './legend';
 import '../hud/hud.css';
 
 declare global {
@@ -48,6 +49,7 @@ function Guide() {
   useSyncExternalStore(subscribe, () => state);
   const labels = new Map(keys.map((k) => [k.key, k.label]));
   const badge = state ? badgeText(state.keypad) : null;
+  const legend = guideLegend(keys);
   return (
     <div className="guide" data-testid="guide-root">
       <div className="guide-head">
@@ -62,15 +64,20 @@ function Guide() {
         </div>
         {PAD.map(([key, col, row, cols, rows]) => {
           const label = labels.get(key) ?? ACTION_LABELS.none;
-          const unassigned = label === ACTION_LABELS.none;
+          const star = key === '*' ? '' : layerLine(labels, '*', key);
+          const enter = key === 'enter' ? '' : layerLine(labels, 'enter', key);
+          const unassigned = label === ACTION_LABELS.none && star === '' && enter === '';
           return (
             <div key={key} className={`key${unassigned ? ' unassigned' : ''}`} style={place(col, row, cols, rows)} data-testid={`guide-key-${key}`}>
               <span className="key-name">{keyName(key)}</span>
               <span className="key-label">{label}</span>
+              {key !== '*' && <span className="key-layer" data-testid={`guide-star-${key}`}>{star}</span>}
+              {key !== 'enter' && <span className="key-enter" data-testid={`guide-enter-${key}`}>{enter}</span>}
             </div>
           );
         })}
       </div>
+      {legend !== '' && <div className="guide-foot" data-testid="guide-legend">{legend}</div>}
     </div>
   );
 }

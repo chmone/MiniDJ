@@ -1,25 +1,21 @@
-// Writes resources/icon.png and resources/icon.ico: four rounded bars on the HUD panel colour.
-// Node built-ins only, and the same bytes on every run.
+// Writes resources/icon.png and resources/icon.ico: four rounded bars in the HUD's vermilion on its
+// graphite body. Node built-ins only, and the same bytes on every run.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 
 const DESIGN = 64; // the drawing below is laid out on a 64-pixel square and scaled to each size
-const BACKGROUND = [0x17, 0x21, 0x2f];
-const BARS = [
-  { height: 21, color: [0x54, 0xd7, 0xb6] },
-  { height: 39, color: [0x6c, 0xa7, 0xea] },
-  { height: 30, color: [0xee, 0xa3, 0x5b] },
-  { height: 45, color: [0x54, 0xd7, 0xb6] },
-];
+const BACKGROUND = [0x14, 0x13, 0x11]; // --body in hud.css
+const BAR_COLOR = [0xff, 0x5a, 0x1f]; // --hot in hud.css
+const BAR_HEIGHTS = [21, 39, 30, 45];
 const BAR_WIDTH = 11;
 const BAR_GAP = 4;
 const RADIUS = 5;
 const BASELINE = 54; // the bottom edge of every bar
 const SAMPLES = 4; // per pixel side at the design size, for smooth rounded corners
 
-const left = (DESIGN - (BARS.length * BAR_WIDTH + (BARS.length - 1) * BAR_GAP)) / 2;
+const left = (DESIGN - (BAR_HEIGHTS.length * BAR_WIDTH + (BAR_HEIGHTS.length - 1) * BAR_GAP)) / 2;
 
 /** Whether the point (x, y) lies inside a rounded rectangle. */
 function inside(x, y, rx, ry, w, h, r) {
@@ -44,8 +40,8 @@ function render(size) {
           const x = (px + (sx + 0.5) / samples) * scale;
           const y = (py + (sy + 0.5) / samples) * scale;
           let color = BACKGROUND;
-          BARS.forEach((bar, i) => {
-            if (inside(x, y, left + i * (BAR_WIDTH + BAR_GAP), BASELINE - bar.height, BAR_WIDTH, bar.height, RADIUS)) color = bar.color;
+          BAR_HEIGHTS.forEach((height, i) => {
+            if (inside(x, y, left + i * (BAR_WIDTH + BAR_GAP), BASELINE - height, BAR_WIDTH, height, RADIUS)) color = BAR_COLOR;
           });
           for (let c = 0; c < 3; c++) sum[c] += color[c];
         }

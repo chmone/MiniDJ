@@ -1,0 +1,240 @@
+/*
+ * The Go Live panel: the HUD's look (the tokens in ../hud/hud.css), in a window of its own, 360 × 440.
+ * Vermilion stays the one accent, for what is live; amber is for warnings, red for faults.
+ */
+.live {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: var(--body);
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+/* The header band: the window is dragged by it. */
+.live-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 36px;
+  padding: 0 7px 0 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--rule);
+  -webkit-app-region: drag;
+}
+
+.live-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ivory);
+}
+
+.live-close {
+  margin-left: auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--legend);
+  font: 18px/22px var(--font);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.live-close:hover {
+  background: var(--body);
+  color: var(--ivory);
+}
+
+/* A 6 × 6 light, as on the HUD. */
+.live-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+  background: var(--led-off);
+}
+
+.live-dot.hot {
+  background: var(--hot);
+  box-shadow: 0 0 6px var(--hot);
+}
+
+.live-dot.amber {
+  background: var(--amber);
+}
+
+.live-dot.red {
+  background: var(--red);
+}
+
+.live-section {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.live-status {
+  font-size: 12px;
+  line-height: 14px;
+  color: var(--ivory);
+}
+
+.live-status.amber {
+  color: var(--amber);
+}
+
+.live-status.red {
+  color: var(--red);
+}
+
+/* The HUD's label style. */
+.live-label {
+  font-size: 11px;
+  line-height: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--legend);
+}
+
+.live-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.live-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.live-row.tight {
+  gap: 4px;
+}
+
+/* The links and the name field. */
+.field {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 6px;
+  background: var(--body);
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  color: var(--ivory);
+  font: 12px var(--font);
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.field:focus {
+  border-color: var(--hot);
+}
+
+/* Key caps: COPY, the qualities, − and +, the Wi-Fi switch, and the failed state's two choices. */
+.cap {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 8px;
+  background: var(--panel);
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  color: var(--ivory);
+  font: 600 11px var(--font);
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cap:hover:not(:disabled) {
+  border-color: var(--legend);
+}
+
+.cap:disabled {
+  color: var(--dim);
+  cursor: default;
+}
+
+.cap.chosen {
+  border-color: var(--hot);
+  color: var(--hot);
+}
+
+.live-setting {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.live-setting > .live-label {
+  flex: none;
+  width: 72px;
+}
+
+.live-room {
+  min-width: 28px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ivory);
+}
+
+.live-unit {
+  margin-left: 4px;
+  font-size: 11px;
+  color: var(--legend);
+}
+
+.live-note {
+  padding-left: 72px;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--legend);
+}
+
+.live-foot {
+  flex: none;
+  margin-top: auto;
+  padding: 10px 14px 12px;
+}
+
+/* GO LIVE filled vermilion; STOP outlined. */
+.live-go {
+  width: 100%;
+  height: 32px;
+  border: 1px solid var(--hot);
+  border-radius: 4px;
+  background: var(--hot);
+  color: var(--body);
+  font: 600 12px var(--font);
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+
+.live-go.stop {
+  border-color: var(--edge);
+  background: transparent;
+  color: var(--ivory);
+}
+
+.live-go.stop:hover {
+  border-color: var(--legend);
+}

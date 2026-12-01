@@ -7,7 +7,7 @@ use crate::watch::{Beat, Fire, Watch};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
@@ -16,6 +16,7 @@ use windows::Win32::System::Threading::{
     CreateProcessW, OpenProcess, WaitForSingleObject, CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
     PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_SYNCHRONIZE, STARTUPINFOW,
 };
+use windows::Win32::System::WindowsProgramming::QueryUnbiasedInterruptTime;
 
 const POLL: Duration = Duration::from_millis(250);
 const RETRY: Duration = Duration::from_secs(1);
@@ -102,13 +103,24 @@ fn cable_off(matcher: &str) -> std::result::Result<(), String> {
     }
 }
 
-/// Watches the beat file and the parent until MiniDJ stops, dies or freezes.
+/// Milliseconds the machine has been awake: Windows' unbiased interrupt time, which stops while the
+/// machine sleeps or hibernates.
+fn awake_ms() -> u64 {
+    let mut t = 0u64;
+    // SAFETY: plain call that writes one u64 through a valid pointer; it fails only for a null one.
+    let _ = unsafe { QueryUnbiasedInterruptTime(&mut t) };
+    // In units of 100 ns.
+    t / 10_000
+}
+
+/// Watches the beat file and the parent until MiniDJ stops, dies or freezes. The timeout counts awake
+/// time only: a machine that slept through no beats is not a frozen MiniDJ.
 pub fn watch(parent: u32, beat_file: &str, timeout_ms: u64, matcher: &str) -> Result<Value> {
-    let start = Instant::now();
+    let start = awake_ms();
     let parent = Parent::open(parent);
     let mut watch = Watch::new(0, timeout_ms);
     let fire = loop {
-        let now = start.elapsed().as_millis() as u64;
+        let now = awake_ms().saturating_sub(start);
         // An unreadable beat file is stale: it is simply not fed to `Watch`, so it cannot count as a change.
         if let Ok(text) = std::fs::read_to_string(beat_file) {
             if watch.beat(text.trim(), now) == Beat::Stop {
@@ -175,4 +187,8 @@ pub fn check(app_exe: &str, matcher: &str) -> Result<Value> {
         Err(e) => return Err(e),
     }
     Ok(json!({ "appRunning": false, "cable": "off" }))
+}
+
+#[cfg(test)] mod tests { use super::*;
+  #[test] fn the_awake_clock_counts_milliseconds() { let t0 = awake_ms(); std::thread::sleep(std::time::Duration::from_millis(300)); let dt = awake_ms() - t0; assert!((250..=600).contains(&dt), "{dt}"); }
 }

@@ -275,18 +275,271 @@ Setup and the uninstaller end every program in MiniDJ's install folder, the guar
   - With Spotify as the routed app, this cannot happen.
 - **The limit applied:** the tone back on Scream within 5 s of Setup or the uninstaller starting.
 
+## The preview follow-ups
+
+After the first preview, the owner asked for a few small changes: give Spotify back before Windows sleeps and take it again on wake; after a crash or a power cut, clear the routes Windows remembers before switching the cable on, and measure the silence before and after; give Setup's "switch the cable off" step a time limit of its own; keep the EQ, filter and volume when the sound engine is started again; and show the music status in the compact HUD and in the tray icon's tooltip. The runner checks for them were added to the installed-app run above.
+
+### Which runs these are
+
+- **Before:** run 46357431009 (Windows proofs #34), commit 46211e0, the first commit with the silence measurement and before any of the owner's changes. All five jobs passed.
+- **After:** run 46386421851 (Windows proofs #45), commit 64c6995, with all of the changes. All five jobs passed, and so did CI (Linux and Windows) on the same commit.
+- Both on GitHub's hosted Windows machines (Windows Server 2025; the after run's image was windows-2025-vs2026 20261123.321.1), each leg on a machine of its own, so "before" and "after" come from different machines of the same kind.
+
+### A new MiniDJ after a crash: the silence
+
+The check: a tone routed through MiniDJ; MiniDJ killed outright (`taskkill /F /T`); the guard switches the cable off and the tone is back on Scream; a recording of Scream in 20 ms windows starts; a new MiniDJ is launched. The figure is the longest run of windows in which the tone was not heard (at or below -45 dB) after the launch began.
+
+| | fresh | preinstalled |
+| --- | --- | --- |
+| Before (run #34) | 180 ms, starting 778 ms after the launch began | 220 ms, starting 901 ms after |
+| After (run #45) | 180 ms, starting 1401 ms after | 200 ms, starting 1462 ms after |
+| The new MiniDJ heard the tone, after the launch began (before / after) | 1976 ms / 2026 ms | 2017 ms / 2008 ms |
+
+- **What changed:** before, Windows still remembered the route from the killed MiniDJ, so switching the cable on moved the tone onto it at once, whether or not the new MiniDJ was listening yet. Now the new MiniDJ first clears the routes Windows remembers for the apps it routes, and moves the tone itself once it hears the cable. Its log says so, in this order, in both legs: `Routing: cleared the routes Windows remembers for minidj-e2e-crash.exe before switching the cable on`, then `Routing: took hold of the cable: MiniDJ started`.
+- **The silence stayed short** (it was short before too, on this machine): about a fifth of a second, while the tone moves from Scream onto the cable and through MiniDJ. The gain is on a real PC, where an app can take longer to start sending to a cable that has just been switched on.
+- **The tone through MiniDJ follows the cable's clock.** MiniDJ keeps its input steady with a slow correction of up to half a percent, so after a minute or so the tone it plays runs at the cable's clock rather than the speakers'. On these virtual devices the two differed by a few hundredths to a few tenths of a percent (a few cents of pitch, which nobody can hear). A check that measured exactly 440 Hz over 2 s then read the tone low, and failed once (run 46384350668); the checks that MiniDJ itself plays the tone now look at the overall level, and the tone played straight on Scream is still checked at 440 Hz.
+- **What the runner found on the way.** The first run with the clearing (run 46360537019, #35) failed: the tone stayed on Scream although the new MiniDJ held the cable and heard it. Printing the tone player's sound sessions (run 46363802946, #37) showed why: Windows still listed an old, inactive session of the player on the cable beside its active one on Scream, `[8276] Speakers (Scream (WDM)) (active); [8276] CABLE Input (VB-Audio Virtual Cable) (inactive)`, and MiniDJ counted any session on the cable as "already there". MiniDJ now decides per program by its active sessions (an app with no active session, a paused one, as before). From run 46366456216 (#38) on, every run passed.
+
+### Sleep and wake
+
+A runner cannot sleep, so Electron's own sleep and wake events were sent to the installed MiniDJ; what MiniDJ then did with the cable, the routes and the guard was the real thing.
+
+| | fresh | preinstalled |
+| --- | --- | --- |
+| After the sleep event: the cable read off | 150 ms | 150 ms |
+| …and the tone was heard on Scream, in a recording that ended | at 2186 ms | at 2182 ms |
+| After the wake event: MiniDJ held the cable | 1919 ms | 1922 ms |
+| …and heard the tone through it | 2922 ms | 2908 ms |
+
+- Between the two events the HUD said `STARTING`, the cable stayed off, and the guard went on watching (the same one process before and after).
+- After the wake MiniDJ took the cable once a second had passed and its engine had passed audio for a second, as built: about 1.9 s after the wake event. (The app test on Linux checks that the log then says `Routing: took hold of the cable: Windows has woken up`.)
+- The guard now counts only time the machine is awake: a machine that slept through a few missing heartbeats is not taken for a frozen MiniDJ.
+
+### Setup with the cable switch-off stalled
+
+Setup's and the uninstaller's calls to the helper now have time limits: 10 s for switching the cable off, 30 s for the others, after which the helper is ended and Setup goes on as it does when the helper fails. To prove it, a second upgrade in each managed leg ran with the helper's test hook set to make every `audio cable off` wait 120 s first.
+
+| | fresh | preinstalled |
+| --- | --- | --- |
+| Setup's exit code and time | 0, after 48.4 s | 0, after 50.1 s |
+| Stalled switch-offs (each `start` line in the stall log) | 4 | 4 |
+| Switch-offs that waited the whole stall (`end` lines) | 0 | 0 |
+| A stalled helper still running afterwards | none | none |
+
+- The four switch-offs of an upgrade are Setup's own first step, the old version's uninstaller as it starts and in its first step, and the new install's step that switches the cable off before it starts MiniDJ.
+- Each was ended at its 10 s limit, so the upgrade took about 40 s longer than usual, not the 8 minutes that four stalls would have taken.
+- The checks after it (the record, the markers, the sign-in check, the shortcut, the defaults, MiniDJ's files) were as after an ordinary upgrade, and the silent uninstall after it gave the music back within five seconds as before.
+
+### Checked on Linux, not on the runner
+
+- **An engine started again keeps the controls.** The app test kills the engine's page process and checks that the new engine starts with the same volume, EQ, filter (position and switch), mute and clutch, and that it sounds the same at 100 Hz, 1 kHz and 8 kHz (within 0.5 dB). Which way the bass drop and bass cut toggles go next is not kept.
+- **The compact HUD's status line and the tray tooltip** (`MiniDJ · PLAYING` and so on) are checked by the app and unit tests, with every status word fitting inside the compact HUD.
+
+## Controls and look
+
+The owner asked for faster holds, a reset, big moves and a look of MiniDJ's own. The runner checks:
+
+- **Run:** 46541914030 (Windows proofs #57), commit 73acab7, on windows-2025-vs2026. All five jobs passed, and CI (Linux and Windows) passed on the same commit.
+- **The `*` layer through the real hook (P20):** with only `*` assigned as a layer, `*` down, `9` down and up, `*` up were printed as `kp:* down m0, kp:9 down m32, kp:9 up m32, kp:* up m0` (32 is the `*` layer's mark), and a witness program behind the hook saw none of the four keys.
+- **The installed app, with Notepad in front:** `*` held and `9` raised the treble from +1.92 to +7.92 dB in one move, `/` brought it back to 0, and a plain `9` then gave +1.92 again; Notepad received none of these keys.
+- **The key guide** fitted on the runner too: no cell or line overflowed its box (the same check as on Linux).
+- **Holds** (a held key's pace, about 6 dB a second on the EQ) and the click-free resets and big moves are checked by the unit and app tests on Linux.
+
+## Loops and effects
+
+Holding keypad Enter gives the other keys loops and effects: the Enter layer. The runner tried it through the real keyboard hook in the installed MiniDJ, in all three legs, with Notepad in front and the witness behind MiniDJ, as in "The keypad with another window in front" above. After each step the test printed what MiniDJ reported.
+
+- **Run:** run 46608218623 (#108); its commit and machine image are under "Build 1" below.
+- **Echo** (Enter held, then `8` held): MiniDJ reported the echo on. When both keys came up, it reported it off.
+- **A loop** (Enter held, with a quick `4`): MiniDJ reported a loop playing. The same keys again ended it at the end of the loop's cycle: MiniDJ read live again within 1.9 s in fresh and preinstalled, and within 1.8 s in declined. With no beat to follow (the test tone has none, and the declined leg plays silence), a loop is 2 s long.
+- **The extra effect** (Enter held, `/`, then `*` held): the chosen effect moved from the flanger to the phaser, and it was on while `*` was held. When `*` and Enter came up it went off, and the phaser stayed chosen.
+- **The filter stayed on** throughout: Enter, held around another key each time, never counted as a tap.
+- **The witness saw none of these keys** (Enter, `8`, `4`, `/` or `*`) in any leg, so none of them reached Notepad.
+- **The key guide fitted on Windows**, with its new third line, in all three legs: no cell, and nothing in a cell, ran past its box (the same check as on Linux).
+
+## Go Live
+
+Go Live sends what MiniDJ plays to listeners: over the internet through a Cloudflare "quick tunnel" (the program `cloudflared`, which MiniDJ starts), or on the home Wi-Fi. The runner made real quick tunnels in all three legs. The listener was a browser on the runner (Playwright's Chromium), which opened the link through Cloudflare and pressed PLAY. In the managed legs it heard the routed test tone. In the declined leg MiniDJ has no input, so it streamed silence.
+
+- **Run:** run 46608218623 (#108); its commit and machine image are under "Build 1" below. The installer carried `cloudflared` 2026.11.2: the installer job checked that its SHA-256 matched the pin, and that its licence, the other licences and the MP3 encoder's `.wasm` file were there.
+
+### Through the tunnel
+
+| | fresh | preinstalled | declined |
+| --- | --- | --- | --- |
+| Cloudflare's refusals (429) before the link came | none | 2 (waited 20 s, then 40 s) | 1 (waited 20 s) |
+| Go Live to the link, on the try that worked | 4904 ms | 4879 ms | 3887 ms |
+| The listener page loaded after | 1079 ms | 4070 ms | 1537 ms |
+| PLAY to playing | 893 ms | 899 ms | 1405 ms |
+| The tone, as the page measured it | -12.0 dB | -12.3 dB | silence (no tone in this leg) |
+| Listeners MiniDJ counted | 1 | 1 | 1 |
+| Stop to the page saying "The stream has ended" | 3308 ms | 795 ms | 3347 ms |
+| Stop to no `cloudflared.exe` running | 3360 ms | 3922 ms | 3411 ms |
+| Stop to the link no longer serving the page | 8365 ms | 8602 ms | 8369 ms |
+| Go Live again: the link after | 4883 ms | 4890 ms | 4893 ms (after one more 429) |
+| MiniDJ's main process ended by force: no `cloudflared.exe` after | 133 ms | 125 ms | 169 ms |
+
+- **The 429s.** Cloudflare limits how many quick tunnels are made from one address, and GitHub's machines share addresses. MiniDJ reported each refusal as a problem of its own (its panel words it "Cloudflare is busy making links right now. Try again in a minute."), and the test waited and tried again (after 20, 40, then 60 s) instead of failing.
+- **The marker request.** A request through the tunnel carried made-up listener addresses (from the range kept for examples) in the two address headers Cloudflare lets a client send. It was answered 200 in every leg. In preinstalled, the runner's own name lookup did not know the brand-new link for about 18 s (the test tried every 3 s), although the browser had already loaded the page. After Stop, no file in MiniDJ's data folder held those addresses or the link. Two lock files that MiniDJ held open could not be read in that check; every other file was.
+- **The kill.** With MiniDJ live again, the test ended MiniDJ's own main process by force, and only that process (`taskkill /F /PID`, without its children). It asked MiniDJ itself for that process's id. The helper that looks after `cloudflared` for MiniDJ saw MiniDJ end and ended `cloudflared` with it. The printed process list showed the chain: the test tool had started a wrapper, MiniDJ's main process was the wrapper's child, and `cloudflared` was the child of the helper's `tunnel run --parent`, which named MiniDJ's main process.
+
+### The Wi-Fi link
+
+| | fresh | preinstalled | declined |
+| --- | --- | --- | --- |
+| Go Live on the Wi-Fi alone, to live | 127 ms | 125 ms | 135 ms |
+| The listener page loaded after | 653 ms | 1974 ms | 730 ms |
+| PLAY to playing | 2903 ms | 1899 ms | 2913 ms |
+| The tone, as the page measured it | -12.0 dB | -12.0 dB | silence (no tone in this leg) |
+
+- The link was at the runner's own network address (not 127.0.0.1), on port 47474. The browser opened it on the same machine.
+- A request carrying all four kinds of made-up address headers was answered 200, and no file kept the addresses. No `cloudflared.exe` was started.
+
+### Firefox, and what the earlier runs found
+
+- **Firefox.** In CI run 46608218741 (#171), on Linux, the listener page's browser tests passed in Chromium and Firefox: 36 passed and 4 were skipped by design (only one bitrate is tried in Firefox; the test of Apple's own player, in both browsers; and the hidden-tab test in Firefox, where Playwright keeps a page visible behind another tab).
+- **On the way.** In run 46575609094 (#79), Cloudflare refused the test's request through the tunnel with 403, because the request set one of Cloudflare's own address headers; it now carries only the two that a client may send. In run 46579372820 (#87), `cloudflared` was still running 5 s after the test had ended what it took to be MiniDJ. That led to the helper's fallback: the helper now starts `cloudflared` in a group of processes of its own, ends it as soon as MiniDJ ends, however it ends, and if the helper itself is killed, Windows ends the group. Run 46597875052 (#103) then showed that the test had been ending the wrapper the test tool starts MiniDJ through, not MiniDJ itself (as it had in #87 too), and with MiniDJ's own main process ended, in run 46600895661 (#104), `cloudflared` ended at once.
+
+## Keys held together
+
+The owner asked to use the keypad while holding other keys, and to use two keypad keys at once. Now, while the keypad is armed, a keypad key works with any mix of Shift, Ctrl and Alt held. With the Windows key held it goes on to Windows, and two keypad keys held together each act.
+
+- **Run:** run 46608218623 (#108); its commit and machine image are under "Build 1" below. An earlier green run for this change: run 46574944717 (#78).
+- **P23, through the real hook,** with Num Lock off (the hook and PowerShell agreed) and keypad 8 and 9 in the hook's table. It printed `kp:9 down m4, kp:9 up m4, kp:9 down m3, kp:9 up m3, kp:8 down m0, kp:9 down m0, kp:8 up m0, kp:9 up m0`:
+  - Keypad 9 with Shift held was reported with Shift's mark (4). The witness saw only Shift.
+  - Keypad 9 with Ctrl and Alt held was reported with their marks added up (1 + 2 = 3). The witness saw only Ctrl and Alt.
+  - Keypad 9 with the Windows key held was not reported, and the witness saw the Windows key and keypad 9 (as Page Up, which keypad 9 sends with Num Lock off): the key went on to Windows.
+  - Keypad 8 down, 9 down, 8 up, 9 up: all four were reported, in that order, and the witness saw neither key.
+- **The installed app,** in all three legs, with Notepad in front:
+  - Shift with keypad `9` raised the treble one step, to +1.92 dB.
+  - Treble and bass were first taken to the bottom (-12 dB). Then keypad `9` and `3` were held together: both bands went up at once, one step each (to -10.08 dB), and kept turning while held. When the keys were let go, both stopped (fresh: treble -9.29 dB and bass -9.18 dB; preinstalled and declined: both -9.18 dB) and were unchanged 2 s later.
+  - The witness saw only Shift (down and up): no keypad key reached Notepad.
+
+## Recording and settings
+
+This step added recording, a settings window with a key editor, macro keys, letter keys, Start with Windows, a choice of output, and a check for the Corner HUD (the app MiniDJ takes over from). The runner tried the parts that need Windows.
+
+- **Run:** run 46608218623 (#108); its commit and machine image are under "Build 1" below.
+- **P21, macro keys through the real hook,** with Num Lock on (the hook and PowerShell agreed) and Ctrl+Home and F13 in the hook's table. The keys sent were Ctrl+Home, F13, F14 and Ctrl+F13. The hook printed `home down m1, home up m1, f13 down m0, f13 up m0` (1 is Ctrl's mark). The witness saw Ctrl without Home, then F14 (not in the table), then Ctrl with F13 (not the modifiers the table names). So Ctrl+Home and F13 were taken, and F14 and Ctrl+F13 passed.
+- **P22, the Corner HUD's running check.** The helper's `corner-hud` answered `{"running":false}` before, `{"running":true}` while PowerShell held the Corner HUD's single-instance mutex, and `{"running":false}` after PowerShell let go (exit 0 each time).
+- **P24, letter keys,** with the letter-keys setting on:
+  - Not yet armed, Ctrl+Alt+Q printed nothing, and the witness saw Ctrl, Alt and Q: it went on to the window in front.
+  - Ctrl+Alt+F12 armed them. The hook printed `{"lettersArmed":true}`, and the witness saw Ctrl and Alt but not F12.
+  - Armed, the chords came out as keypad keys with the letter keys' mark (64): Ctrl+Alt+Q as keypad 9, and Ctrl+Alt+G held as keypad `*` held, with Ctrl+Alt+Q under it as keypad 9 in the `*` layer: `kp:9 down m64, kp:9 up m64, kp:* down m64, kp:9 down m64, kp:9 up m64, kp:* up m64`.
+  - Ctrl+Alt+Q held, with Q let go only after Ctrl and Alt had come up, still gave its release: `kp:9 down m64, kp:9 up m64`.
+  - The witness saw only Ctrl and Alt, never Q or G.
+- **Macro keys in the installed app,** in all three legs, with Notepad in front and Num Lock on. With macro keys on, F13 (set to treble down) took the treble to -1.92 dB, and Ctrl+Home (treble up) brought it back to 0. The witness saw only Ctrl, from Ctrl+Home. With macro keys off, F13 reached the witness and the treble stayed at 0.
+- **A real recording,** in the managed legs, of the routed tone through MiniDJ, in the user's own Music folder (`Music\MiniDJ\Recordings`):
+  - It was 4 s long: a WAV file at 48 kHz, 16-bit, stereo, with the usual 44-byte header.
+  - The tone in its last second was at -12.0 dB in both legs.
+  - The file was named by the date and time, for example `MiniDJ 2026-12-01 08-45-13.wav`. MiniDJ's log said `Recording started:` with the file's name, and never the folder. The test removed the file afterwards.
+- **The Corner HUD warning,** in all three legs. While PowerShell held the Corner HUD's mutex, MiniDJ, set by the test to look 2 s and 4 s after it started, gave the message "The Corner HUD is running." once (the test recorded it instead of showing it). It noted that it had warned, and its log has the line once.
+- **Start with Windows,** in all three legs. Switched on, MiniDJ wrote its sign-in entry (`MiniDJ` under Windows' Run key, naming the installed `MiniDJ.exe`). Switched off, it removed it. In every leg an upgrade kept an entry written before it, with its switch in Task Manager, and the silent uninstall removed both.
+- **The outputs,** in the managed legs. The only output offered was Scream; neither cable playback device was listed. Scream, chosen by its name, played MiniDJ's sound, at an overall level of -15.5 dB in fresh and -15.1 dB in preinstalled (the tone alone on Scream reads -15.0 dB overall). A name that is not there ("No Such Speakers") fell back to the Windows default, Scream (-15.2 dB and -15.5 dB), and the name was not written to the log.
+- The settings window and the key editor themselves are checked by the app tests on Linux.
+
+## Build 1: updates and the full runner tests
+
+Build 1 (version 0.2.0) updates itself from this repository's GitHub Releases. Its runner tests now cover every Windows runner test that section 9 of MiniDJ's design asks for (`docs/superpowers/specs/2026-11-27-minidj-design.md`, "Testing and what done means"). Build 1 added quit, kill and freeze with MiniDJ itself and the quick tunnel to them, and tests of the update (the design's section 8).
+
+### Which run this is
+
+- **Run:** run 46608218623 (#108) of the "Windows proofs" workflow in this repository. All five jobs passed: the proofs (job 142506361860), the installer (job 142506362214), and the installed-app legs fresh (job 142508341405), preinstalled (job 142508341470) and declined (job 142508341402). CI run 46608218741 (#171), on Linux and Windows, passed on the same commit.
+- **Commit:** `0a1349e29ac0a3ae03f44bd75cad8317d4d24b56`.
+- **Machine image:** `windows-2025-vs2026`, version 20261123.321.1, in every job: Windows Server 2025 Datacenter, 10.0.26100, build 26100.33828.
+- **Installers:** `MiniDJ-Setup-0.2.0.exe` (131.7 MB), and for the update tests the same build numbered `0.2.1-e2e` (131.7 MB), each with its `latest.yml`, both built in the run.
+- **Tests:** every proof, P1 to P24, printed a PASS line. The installed-app legs' main runs had fresh 21 passed and 5 skipped, preinstalled 19 and 7, declined 9 and 17: the counts the job requires. Each of their separate steps (the update, Setup while MiniDJ plays, the uninstall while MiniDJ plays) passed its test. The installed-app tests are never tried twice, and none failed.
+- **After the pull request's review:** the review found that an app unticked in the settings window's Apps list kept its route into the cable while MiniDJ held it. The fix (a8a9e52) ran in run 46688754993 (#109): every job passed except one check in the fresh leg, the spacing of the blocked-microphone test's cable reads (one gap of 560 ms, against a bound of 500 ms, while a helper started beside MiniDJ; no read found the cable on). That bound is now 2 s (6c30e83). Run 46692870025 (#110), on that commit, passed all five jobs (its longest gap was 361 ms), and CI run 46692870244 (#178) passed on it. In the test that makes the cable the default before MiniDJ starts, MiniDJ's own sound briefly followed the default onto the cable, and the fix sent it back (`Routing: sent MiniDJ.exe back to its own output`); the test passed. The figures in this section are run #108's.
+
+### Quit, kill and freeze, with MiniDJ itself
+
+Each test had two routed tone players. L ("late") played first through MiniDJ, so that Windows remembered its route to the cable, and then stopped. P ("playing") then played through MiniDJ, which was muted, so Scream was silent while P went through it. Scream was recorded in 20 ms windows from 3 s before MiniDJ went. Then MiniDJ quit (its own Quit), was killed (`taskkill /F /T /IM MiniDJ.exe`), or was frozen for 20 s (the helper's test tool suspended every thread of every MiniDJ.exe). P stopped 6 s after MiniDJ went (8 s for the freeze). L was started again 1 s after P's process had ended; for the freeze, while MiniDJ was still frozen. P must be heard on Scream within 5 s of MiniDJ going, and L within 5 s of its own start.
+
+| | The cable read off, after MiniDJ went | P first heard on Scream, after MiniDJ went | L started again, after MiniDJ went | L first heard, after its start |
+| --- | --- | --- | --- | --- |
+| fresh, quit | 187 ms | 82 ms | 7114 ms | 8 ms |
+| fresh, kill | 482 ms | 260 ms | 7051 ms | 9 ms |
+| fresh, freeze | 3963 ms | 3033 ms | 9059 ms | 34 ms |
+| preinstalled, quit | 205 ms | 57 ms | 7059 ms | 18 ms |
+| preinstalled, kill | 192 ms | 135 ms | 7048 ms | 7 ms |
+| preinstalled, freeze | 2930 ms | 2847 ms | 9047 ms | 0 ms (in the first window) |
+
+- **Each figure could have failed.** Before MiniDJ went, Scream was silent (-200 dB) in all 146 to 148 windows recorded (about 3 s). It was silent again over the half second before L started, counting only windows that ended 50 ms before L's start.
+- **The cable's time** is when the test first found it off: after the quit, once MiniDJ had exited; otherwise by reads that come further apart as they go on, up to a second apart. So the cable can read off after the music is already back, most visibly in the fresh freeze. The music's times come from the 20 ms recording.
+- **Who switched the cable off.** After the quit, MiniDJ did (it exited with 0, and the guard's log was empty). After the kill, the guard did, because MiniDJ's process was gone (`parent`); the kill ended MiniDJ itself, whose process ended with exit code 1. In the freeze, the guard did, because the heartbeat stopped (`heartbeat`), about 3 s in.
+- **After the thaw.** The freeze lasted 20037 ms in fresh and 20004 ms in preinstalled. The test then printed that MiniDJ held the cable 36 ms (fresh) and 26 ms (preinstalled) after the thaw, but that figure is not a measurement. It read MiniDJ's own state, which still showed the moment before the freeze: it still named P, which had stopped 12 s earlier. What shows MiniDJ taking the music back is Scream going silent while L went through the still-muted MiniDJ. That happened in the recording that ended about 6.4 s after the thaw in fresh and 4.1 s in preinstalled; the recordings before those still heard L on Scream. Both are within the 15 s the test allows, and match the design's "about 2 to 7 s". Unmuted, MiniDJ heard L and Scream played MiniDJ's sound. MiniDJ then quit, and the cable was off.
+- **The extra check on L's remembered route was left out in all four cases where it runs** (quit and kill, in fresh and in preinstalled). After the quit and after the kill, the test switches the cable back on to see L move onto it by itself: that shows Windows still remembered L's route, so L's figure could have failed. Each time in this run, Windows made the cable the default playback device again as it came back on, and kept it so although the test set Scream back every second for 20 s. With the cable as the default, an app that only follows the default would go onto the cable too, so L's own route could not be told apart; the log says that the check was left out. L's sound was on the cable each time, but that alone proves nothing here. The figures in the table were required either way. In run 46603872865 (#107) the same behaviour failed the run, which is why the check now steps aside.
+- **On the way,** earlier runs failed on the tests' own checks, while MiniDJ's figures were good throughout. The check that Scream was silent just before L started first counted a window that ran past L's start (runs 46579372820 (#87), 46581232377 (#91) and 46593726141 (#100)). Then it met the recorder's 50 ms read slack, which can place the first sound after a silence up to 50 ms early (run 46597875052 (#103)). Then Windows made the re-enabled cable the default again (runs 46597875052 (#103) and 46600895661 (#104)).
+
+### Updates
+
+The installer job also built the same MiniDJ numbered 0.2.1-e2e. Each leg served that folder from the runner itself as a local copy of a release, and the installed 0.2.0 was pointed at it. MiniDJ ran in test mode, but with its settings in their usual place.
+
+- **Restart to update,** fresh (MiniDJ manages the cable):
+  - 0.2.0 found 0.2.1-e2e and had it downloaded 0.9 s later, by its log's times.
+  - The tone went through the muted MiniDJ, so Scream was silent: all 150 windows of 20 ms before the command read -200 dB.
+  - After Restart to update, the tone was back on Scream 79 ms after the command.
+  - The new MiniDJ, 0.2.1-e2e, started 21.3 s after the command. Setup started it, and it ran as an ordinary copy, outside test mode (its start line has no "in test mode"). It held the cable 0.8 s later and took the tone: the tone was in the cable's recording side at -12.1 dB, Scream played MiniDJ's sound, and one guard watched MiniDJ.
+  - Asked to quit the way Setup asks (`MiniDJ.exe --quit`), it quit with exit code 0. The cable was off, and the tone was back on Scream at -12.0 dB. Windows' list of installed programs showed MiniDJ 0.2.1-e2e, and the record, the markers, the sign-in check, the shortcut and the defaults were as after Setup.
+- **Restart to update,** declined (MiniDJ may not use the cable): found and downloaded in 1.1 s. The new MiniDJ 0.2.1-e2e started 12.6 s after the command. The cable stayed on, on every endpoint, no guard was started, and the tone played straight on Scream (-12.0 dB) throughout. MiniDJ quit when asked (exit 0).
+- **At quit,** preinstalled:
+  - Found and downloaded in 1.2 s.
+  - On an ordinary quit, the tone was back on Scream 78 ms after the command (Scream had been silent over the 150 windows before it). MiniDJ's log said `Update: 0.2.1-e2e installs as MiniDJ quits`.
+  - When the test first looked, 17.5 s after the quit (the 20 s recording had to end first), Windows' list of installed programs already showed 0.2.1-e2e, and no installer was running.
+  - 5 s later no MiniDJ was running, and MiniDJ's log has no start line for 0.2.1-e2e: the update at quit started no MiniDJ. The cable was off, and the tone on Scream at -12.0 dB.
+- **What the feed saw:** only `latest.yml` and the new installer. Every request carried the fixed staging id `00000000-0000-0000-0000-000000000000`, which MiniDJ sends instead of a random id per PC.
+- **GitHub itself.** The MiniDJ that Setup started was asked to quit 6.4 s (fresh) and 14.0 s (declined) after it started, before its first look at GitHub a minute in. So this run does not show that check.
+
+**Setup and the uninstaller with an update downloaded,** in the managed legs. With 0.2.1-e2e downloaded and MiniDJ playing the tone (muted), the main build's Setup was run again, and later the silent uninstall:
+
+| | The cable read off, after the start | The tone heard on Scream, in the recording that ended | Exit code of Setup, or of the uninstaller's copy |
+| --- | --- | --- | --- |
+| fresh, Setup | 531 ms | 1564 ms | 0, after 8 s |
+| fresh, uninstall | 358 ms | 1552 ms | 0, after 2.9 s |
+| preinstalled, Setup | 423 ms | 1679 ms | 0, after 6.9 s |
+| preinstalled, uninstall | 268 ms | 1690 ms | 0, after 1.7 s |
+
+- Each time MiniDJ quit by itself (exit 0), and its log said `Update: 0.2.1-e2e stays downloaded: Setup or the uninstaller asked MiniDJ to quit`.
+- 45 s after the start, neither MiniDJ nor an installer was running: the update did not install. After Setup, Windows' list still showed 0.2.0; after the uninstall, `MiniDJ.exe` and its entry in that list were gone.
+- The feed was asked only for `latest.yml`, since the update was already downloaded.
+
+**Test commands refused outside a test run.** In every leg the installed helper refused its key witness and its key presses without `MINIDJ_TEST=1`, and in both managed legs the job's helper refused the freeze tool (exit 1, "runs only in a test run"); MiniDJ still held the cable afterwards.
+
+### Section 9's runner tests
+
+| Section 9's runner test | Proven by | Run |
+| --- | --- | --- |
+| The keyboard hook with synthetic key presses | proofs P13 to P16, P19 to P21, P23 and P24; e2e `keypad keys work with another window in front, and only when armed` (with the loops/effects step's Enter layer), `keypad keys work with Shift held and two at once, with another window in front` and `macro keys: …` | run 46608218623 (#108) |
+| Installing the cable, with default devices unchanged afterwards | e2e `the installer left the machine as it found it` (the fresh leg's Setup installs the cable) and the job's "Check the defaults with the cable on" | run 46608218623 (#108) |
+| A helper playing a tone is routed to the cable and its sound arrives in MiniDJ | proof P3; e2e `a routed app plays through MiniDJ` | run 46608218623 (#108) |
+| Fail-open: MiniDJ quit | e2e `MiniDJ quit: …` | run 46608218623 (#108) |
+| Fail-open: MiniDJ killed | e2e `MiniDJ killed: …` (and `a routed app plays through MiniDJ, and survives MiniDJ being killed`) | run 46608218623 (#108) |
+| Fail-open: MiniDJ frozen | e2e `MiniDJ frozen: …` | run 46608218623 (#108) |
+| The same with the helper started only after MiniDJ has gone | the second half of each of the three above (proof P6 for the helper alone) | run 46608218623 (#108) |
+| A real quick tunnel with a listener connecting through it | e2e `Go Live: a listener hears MiniDJ through a real quick tunnel, and Stop and a kill leave no cloudflared running`, in all three legs | run 46608218623 (#108) |
+| The installer build and a launch of the packaged app | the installer job; every e2e test launches the installed MiniDJ | run 46608218623 (#108) |
+| (Section 8) The app updates itself from GitHub Releases | e2e `update from a local feed: …` (both), and the upgrade and the uninstall with an update downloaded, all from a local copy of a release, not from GitHub itself | run 46608218623 (#108) |
+
 ## What this does not prove
 
 - Every run here was on Windows Server 2025 on hosted build machines, not on Windows 10 or 11 on a home PC.
 - The music app was a test tone, not Spotify, and the speakers were Scream, not a person's own sound devices (speakers, headphones, USB or Bluetooth devices).
-- Keys were injected by a program, not typed on a real keyboard, so Windows' own behaviour for Shift with the keypad while Num Lock is on was not exercised.
+- Keys were injected by a program, not typed on a real keyboard, so Windows' own behaviour for Shift with the keypad while Num Lock is on was not exercised. The same goes for macro keys and letter keys: F13, Ctrl+Home and the Ctrl+Alt letter chords were sent by a program, and no real G-keys or macro keys were pressed.
 - The window in front during the keypad checks was Notepad, not a game.
 - Recording from the cable needed the machine's microphone privacy setting turned on, which the test setup did itself. The installed-app run switched it off and on in the registry, not in the Settings app.
-- In P9 to P11 the guard watched a stand-in process. The installed-app run showed MiniDJ itself killed, but a frozen MiniDJ was shown only with the stand-in (P10).
+- In P9 to P11 the guard watched a stand-in process. Build 1's run showed MiniDJ itself quit, killed and frozen. Its freeze suspended every thread of every MiniDJ.exe for 20 s; a real hang, or a hang of only part of MiniDJ, was not tried.
 - Setup was only run silently, so none of the questions and messages of an ordinary install were seen. That includes Windows' permission prompt for installing VB-CABLE, Setup's question about a cable that is already there, and the messages at uninstall.
-- The installed app was started by the test tool, in its test mode. Nothing here shows it started as a person starts it, from the Start menu or by Setup when it ends. Only the third run's upgrade and uninstall checks had its settings in their usual place.
+- The installed app was started by the test tool, in its test mode, with one exception: after Build 1's Restart to update, the update's Setup started the new MiniDJ itself, as an ordinary copy outside test mode. Nothing here shows it started from the Start menu, or by an ordinary install's Setup when it ends. Only the upgrade, uninstall and update checks had its settings in their usual place.
 - Setup and the uninstaller were run over a MiniDJ of the same build, silently. A MiniDJ from before this change, which does not know `--quit`, was not tried. For such a MiniDJ, Setup still switches the cable off first; it then waits up to 10 s for MiniDJ to quit, and ends it.
-- The cable becoming the default while MiniDJ holds it, for example when the only headset is unplugged, was not tried on the machine. The routing unit tests cover it, and the preview checklist asks for it.
-- Times come from two-second recordings, so they cannot show anything faster than about two seconds.
+- The cable becoming the default while MiniDJ holds it, for example when the only headset is unplugged, was not tried on the machine. The routing unit tests cover it, and the checklist asks for it.
+- Times come from two-second recordings, so they cannot show anything faster than about two seconds. The crash silence, and Build 1's quit, kill, freeze and update times, are the exceptions: they were measured in 20 ms windows.
+- Sleep and wake were Electron's events sent to MiniDJ, not a real sleep: nothing here shows how long Windows gives MiniDJ before it sleeps, whether a PC with Modern Standby sends the events at all, or hibernation.
+- Setup's time limits were proven with a switch-off made to wait on purpose, not with a sound system that really hung.
+- Updates were tried from a local copy of a release served on the test machine itself, not from GitHub Releases. The MiniDJ an update started was asked to quit before its first look at GitHub. Whether Windows warns about an update's Setup, and an update on a PC without VB-CABLE, were not tried.
+- Go Live's listener was a browser on the test machine itself: through Cloudflare for the tunnel, and on the same machine for the Wi-Fi link. Phones, friends on other networks, long sessions and Windows Firewall's question were not tried.
+- The Enter layer was checked by what MiniDJ reported (the echo on, a loop, the phaser on), with a steady tone that has no beat. How loops and effects sound, and loops on the beat of real songs, are not shown here.
+- A recording longer than a few seconds (the runner's was 4 s), a really full disk and a real power cut were not tried. Nor were a real Corner HUD (only its single-instance mutex, held by PowerShell) and the settings window on a high-DPI screen.
 
-These points are checked by hand in the preview checklist (`docs/preview-checklist.md`).
+- Ticking and unticking an app in the settings window's Apps list was checked on Linux (the list it saves) and by the routing unit tests (the routes set and cleared), not on the machine.
+
+These points are checked by hand in the Build 1 checklist (`docs/preview-checklist.md`).

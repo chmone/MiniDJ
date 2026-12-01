@@ -101,6 +101,15 @@ pub fn measure_last_half(mono: &[f32], hz: f32, rate: f32) -> (f32, f32) {
     (finite(tone_db(tail, hz, rate)), finite(rms_db(tail)))
 }
 
+/// The level of the `hz` tone in each whole window of `window` frames, in order, rounded to 0.1 dB.
+/// A trailing partial window is left out; empty when `window` is 0.
+pub fn window_levels(samples: &[f32], hz: f32, rate: f32, window: usize) -> Vec<f32> {
+    if window == 0 {
+        return Vec::new();
+    }
+    samples.chunks_exact(window).map(|w| (tone_db(w, hz, rate) * 10.0).round() / 10.0).collect()
+}
+
 /// How late a packet may be read after it ended without that counting as a gap before it.
 /// A gap's end is placed up to this much early.
 const READ_SLACK_SECONDS: f64 = 0.05;
@@ -108,13 +117,13 @@ const READ_SLACK_SECONDS: f64 = 0.05;
 /// A recording laid out on the wall clock: `seconds × rate` mono frames, silent wherever no packet landed.
 /// Packets carry no reliable time of their own while nothing plays (loopback then delivers nothing),
 /// so each is placed after the previous one, or later when the time it was read says there was a gap.
-pub struct Timeline { rate: f32, slack: usize, cursor: usize, samples: Vec<f32> }
+pub struct Timeline { rate: f32, slack: usize, cursor: usize, samples: Vec<f32>, started_at_ms: u64 }
 
 impl Timeline {
     pub fn new(seconds: f32, rate: f32) -> Timeline {
         let total = (f64::from(seconds) * f64::from(rate)).round().max(0.0) as usize;
         let slack = (READ_SLACK_SECONDS * f64::from(rate)) as usize;
-        Timeline { rate, slack, cursor: 0, samples: vec![0.0; total] }
+        Timeline { rate, slack, cursor: 0, samples: vec![0.0; total], started_at_ms: 0 }
     }
 
     /// Adds a packet that was read `elapsed` after the recording started. Anything past the end is dropped.
@@ -125,6 +134,18 @@ impl Timeline {
         let (from, to) = (start.min(total), (start + packet.len()).min(total));
         self.samples[from..to].copy_from_slice(&packet[..to - from]);
         self.cursor = start + packet.len();
+    }
+
+    /// Records the wall clock (ms since 1970) at which the recording's first frame began.
+    pub fn mark_started(&mut self, unix_ms: u64) { self.started_at_ms = unix_ms; }
+
+    /// When the recording began, in ms since 1970; 0 until marked.
+    pub fn started_at_ms(&self) -> u64 { self.started_at_ms }
+
+    /// The tone's level in each whole window of `window_ms` of the recording, in order.
+    pub fn window_levels(&self, hz: f32, window_ms: u32) -> Vec<f32> {
+        let window = (f64::from(window_ms) * f64::from(self.rate) / 1000.0).round() as usize;
+        window_levels(&self.samples, hz, self.rate, window)
     }
 
     #[cfg(test)]
@@ -185,5 +206,20 @@ impl Timeline {
     let mut t = Timeline::new(1.0, 48000.0);
     for start in (0..48000).step_by(480) { t.add(std::time::Duration::from_secs_f64(((start / 9600) * 9600 + 9600) as f64 / 48000.0 + 0.02), &tone(start, 480)); }
     let (tone_db, _) = t.levels(440.0); assert!((tone_db + 12.04).abs() < 0.2, "{tone_db}");
+  }
+  #[test] fn window_levels_find_a_hole_in_a_tone() {
+    let mut x = tone(0, 48000); x[19200..33600].iter_mut().for_each(|s| *s = 0.0); // 300 ms of silence from 400 ms
+    let w = window_levels(&x, 440.0, 48000.0, 960);
+    assert_eq!(w.len(), 50);
+    for i in [0, 10, 19, 36, 49] { assert!((w[i] + 12.0).abs() < 0.6, "window {i}: {}", w[i]); }
+    for i in 21..34 { assert!(w[i] < -70.0, "window {i}: {}", w[i]); }
+    assert!(window_levels(&x, 440.0, 48000.0, 0).is_empty());
+    assert_eq!(window_levels(&x[..1000], 440.0, 48000.0, 960).len(), 1);
+    assert_eq!(w[0], (w[0] * 10.0).round() / 10.0);
+  }
+  #[test] fn a_timeline_reports_its_windows_and_when_it_started() {
+    let mut t = Timeline::new(1.0, 48000.0); packets(&mut t, 0, 48000);
+    assert_eq!(t.started_at_ms(), 0); t.mark_started(1_764_470_000_123); assert_eq!(t.started_at_ms(), 1_764_470_000_123);
+    let w = t.window_levels(440.0, 20); assert_eq!(w.len(), 50); assert!(w.iter().all(|&l| (l + 12.0).abs() < 0.6));
   }
 }

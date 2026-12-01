@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import { forwardKeys } from '../../../src/renderer/shared/keys';
 import type { UiKey } from '../../../src/main/keys/focusedKeySource';
+import { MACRO_CODES } from '../../../src/keys/keyIds';
 
 function fakeWin() {
   const target = new EventTarget(); let adds = 0;
@@ -21,6 +22,17 @@ test('keypad keys are forwarded and prevented; other keys are left alone', () =>
   ]);
   expect(down.defaultPrevented).toBe(true); expect(up.defaultPrevented).toBe(true); expect(other.defaultPrevented).toBe(false);
   w.fire('blur'); expect(blurs).toBe(1);
+});
+test('Home and F13 to F24 are forwarded and prevented as well', () => {
+  const w = fakeWin(); const keys: UiKey[] = []; forwardKeys(w.win, { key: (k) => keys.push(k), blurred: () => {} });
+  const f13 = w.fire('keydown', key('F13')); const home = w.fire('keydown', key('Home', { ctrlKey: true })); w.fire('keydown', key('F12'));
+  expect(keys.map((k) => k.code)).toEqual(['F13', 'Home']); expect(f13.defaultPrevented).toBe(true); expect(home.defaultPrevented).toBe(true);
+});
+// Beyond the plan: the main process decides what a macro key's modifiers mean, as for the keypad.
+test('every macro key is forwarded and prevented on its way up too, whatever the modifiers', () => {
+  const w = fakeWin(); const keys: UiKey[] = []; forwardKeys(w.win, { key: (k) => keys.push(k), blurred: () => {} });
+  for (const code of Object.keys(MACRO_CODES)) expect(w.fire('keyup', key(code, { shiftKey: true })).defaultPrevented, code).toBe(true);
+  expect(keys.map((k) => [k.type, k.code, k.shiftKey])).toEqual(Object.keys(MACRO_CODES).map((code) => ['keyup', code, true]));
 });
 
 test('listeners are registered once per window', () => {
