@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { EngineCore } from '../../../src/engine/core';
 import type { FromCore } from '../../../src/engine/protocol';
-import { DEFAULT_FEEL, MUSIC_ACTIONS, type MusicActionId } from '../../../src/shared/actions';
+import { DEFAULT_FEEL, DEFAULT_STEPS, MUSIC_ACTIONS, type MusicActionId } from '../../../src/shared/actions';
 import { Svf } from '../../../src/dsp/svf';
 import { LIMITER_LOOKAHEAD_FRAMES } from '../../../src/dsp/limiter';
 import { FX_ACTIONS } from '../../../src/dsp/fx/musicFx';
@@ -155,4 +155,28 @@ test("each hop's onset strength goes to the onset ring as one frame: the strengt
   const l = new Float32Array(n), r = new Float32Array(n); rd.read(l, r, n);
   expect([...r.subarray(0, 4)]).toEqual([0, 1, 2, 3]); expect(r[n - 1]).toBe(n - 1);
   expect(l.every((s) => s >= 0)).toBe(true); expect(Math.max(...l)).toBeGreaterThan(0);
+});
+test('the record ring gets exactly what goes out, after the limiter', () => {
+  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const f = feeder(1000); core.handle({ t: 'input', ring: f.ring, inputRate: SR });
+  run(core, 0.5, f.feed); const rec = createRing(SR); core.handle({ t: 'record', ring: rec });
+  const { out } = run(core, 0.5, f.feed);
+  const l = new Float32Array(SR), r = new Float32Array(SR); const n = new RingReader(rec).read(l, r, SR);
+  expect(n).toBe(out.length); expect(l.subarray(0, n)).toEqual(out);
+});
+test('a record ring that is full counts the frames that did not fit, and a new ring or none starts the count again', () => {
+  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); core.handle({ t: 'record', ring: createRing(1000) });
+  expect(states(run(core, 1).msgs).at(-1)!.recordDropped).toBe(46104); // the last state comes at 47104 frames; only the first 1000 fitted
+  core.handle({ t: 'record', ring: createRing(SR) }); expect(states(run(core, 0.5).msgs).at(-1)!.recordDropped).toBe(0);
+  core.handle({ t: 'record', ring: null }); expect(states(run(core, 0.1).msgs).at(-1)!.recordDropped).toBe(0);
+});
+test('a malformed record message is ignored', () => {
+  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); core.handle({ t: 'record', ring: createRing(1000) });
+  for (const m of [{ t: 'record' }, { t: 'record', ring: {} }, { t: 'record', ring: 'x' }]) expect(() => core.handle(m as never)).not.toThrow();
+  expect(states(run(core, 0.1).msgs).at(-1)!.recordDropped).toBeGreaterThan(0); // still the first ring, still counting
+});
+test('step sizes reach the music channel, at start and by message', () => {
+  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL, steps: { ...DEFAULT_STEPS, eqDb: 3 } });
+  const tapHigh = () => { core.handle({ t: 'action', ev: { id: 'high_up', phase: 'down' } }); core.handle({ t: 'action', ev: { id: 'high_up', phase: 'up' } }); };
+  tapHigh(); expect(states(run(core, 0.3).msgs).at(-1)!.music.eqHighDb).toBeCloseTo(3, 6);
+  core.handle({ t: 'steps', steps: { ...DEFAULT_STEPS, eqDb: 1 } }); tapHigh(); expect(states(run(core, 0.3).msgs).at(-1)!.music.eqHighDb).toBeCloseTo(4, 6);
 });

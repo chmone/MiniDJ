@@ -3,6 +3,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { release } from 'node:os';
 import { dirname, join } from 'node:path';
 import { handleAppProtocol, registerAppScheme } from './appProtocol';
+import { DEFAULT_STEPS } from '../shared/actions';
 import type { Settings } from '../shared/settings';
 import type { EngineState } from '../shared/state';
 import type { AppCommand } from './bus';
@@ -211,7 +212,7 @@ function start(): void {
     // moment. Routing takes the apps back by its own rules once audio flows again.
     let keptMusic: MusicSettings | null = null;
     const keeper = new EngineKeeper({
-      make: () => keptEngineWindow({ inputMatch: inputMatch(), feel: current.feel, music: keptMusic, tape: { loopEnd: current.loopEnd, holdLatch: current.holdLatch }, testMode }, (wc) => bus.attachEngine(wc)),
+      make: () => keptEngineWindow({ inputMatch: inputMatch(), feel: current.feel, music: keptMusic, tape: { loopEnd: current.loopEnd, holdLatch: current.holdLatch }, steps: DEFAULT_STEPS, output: null, record: null, testMode }, (wc) => bus.attachEngine(wc)),
       quitting: () => quitting || quit.ending,
       setStopped: (stopped) => bus.setEngineStopped(stopped),
     });

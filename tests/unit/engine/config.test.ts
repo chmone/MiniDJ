@@ -1,11 +1,11 @@
 import { expect, test } from 'vitest';
 import { parseEngineConfig } from '../../../src/engine/protocol';
-import { DEFAULT_FEEL } from '../../../src/shared/actions';
+import { DEFAULT_FEEL, DEFAULT_STEPS } from '../../../src/shared/actions';
 
-const defaults = { inputMatch: '', feel: DEFAULT_FEEL, music: null, tape: { loopEnd: 'rejoin', holdLatch: false }, testMode: false };
+const defaults = { inputMatch: '', feel: DEFAULT_FEEL, music: null, tape: { loopEnd: 'rejoin', holdLatch: false }, steps: DEFAULT_STEPS, output: null, record: null, testMode: false };
 
 test('a well-formed configuration is kept', () => {
-  const c = { inputMatch: 'Fake', feel: { tapSeconds: 0.1, holdDelaySeconds: 0.5, holdSecondsCentreToEnd: 8 }, music: null, tape: { loopEnd: 'continue', holdLatch: true }, testMode: true };
+  const c = { inputMatch: 'Fake', feel: { tapSeconds: 0.1, holdDelaySeconds: 0.5, holdSecondsCentreToEnd: 8 }, music: null, tape: { loopEnd: 'continue', holdLatch: true }, steps: { ...DEFAULT_STEPS, eqDb: 3 }, output: 'Speakers', record: 2, testMode: true };
   expect(parseEngineConfig(JSON.stringify(c))).toEqual(c);
 });
 
@@ -22,6 +22,9 @@ test('each wrong field falls back on its own', () => {
     feel: { ...DEFAULT_FEEL, tapSeconds: 0.2 },
     music: null,
     tape: { loopEnd: 'rejoin', holdLatch: false },
+    steps: DEFAULT_STEPS,
+    output: null,
+    record: null,
     testMode: false,
   });
   expect(parseEngineConfig(JSON.stringify({ inputMatch: 'Cable', feel: 3 }))).toEqual({ ...defaults, inputMatch: 'Cable' });
@@ -42,4 +45,8 @@ test('the loop end and the latch a new engine starts with are read field by fiel
   expect(parseEngineConfig(JSON.stringify({ tape: { loopEnd: 'sometimes', holdLatch: 'yes' } })).tape).toEqual({ loopEnd: 'rejoin', holdLatch: false });
   expect(parseEngineConfig(JSON.stringify({ tape: { holdLatch: true } })).tape).toEqual({ loopEnd: 'rejoin', holdLatch: true });
   expect(parseEngineConfig(JSON.stringify({ tape: 'loud' })).tape).toEqual({ loopEnd: 'rejoin', holdLatch: false });
+});
+test('the step sizes, the output device and the recording session a new engine starts with are read field by field', () => {
+  expect(parseEngineConfig(JSON.stringify({ steps: { eqDb: 3 }, output: 'Headphones (USB)', record: 4 }))).toMatchObject({ steps: { ...DEFAULT_STEPS, eqDb: 3 }, output: 'Headphones (USB)', record: 4 });
+  for (const bad of [{ output: '', record: 0 }, { output: 7, record: 1.5 }, { record: -2 }, {}]) expect(parseEngineConfig(JSON.stringify(bad)), JSON.stringify(bad)).toMatchObject({ steps: DEFAULT_STEPS, output: null, record: null });
 });

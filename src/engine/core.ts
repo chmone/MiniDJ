@@ -6,7 +6,7 @@ import { LoopDeck } from '../dsp/loopDeck';
 import { MusicChannel } from '../dsp/musicChannel';
 import { ProgramBus } from '../dsp/mixer';
 import { Probe } from '../dsp/probe';
-import type { ActionEvent, Feel } from '../shared/actions';
+import type { ActionEvent, Feel, Steps } from '../shared/actions';
 import { RingWriter, type RingHandles } from '../shared/ring';
 import { DEFAULT_TAPE, STATE_INTERVAL_FRAMES, type FromCore, type MusicSettings, type TapeSettings, type ToCore } from './protocol';
 
@@ -32,7 +32,7 @@ function toDb(peak: number): number {
 
 /**
  * Everything the audio thread does: input, the onset detector, the tape (loops, rolls, brake), the music
- * channel, the effects, the output limiter and the level probe.
+ * channel, the effects, the output limiter, the record tap and the level probe.
  */
 export class EngineCore {
   private readonly sampleRate: number;
@@ -58,6 +58,11 @@ export class EngineCore {
   /** Made once, so that no closure is made per block. */
   private readonly emitOnset: (hop: number, strength: number) => void;
 
+  /** Where the record tap writes what goes out; none until the host gives a ring. */
+  private recordWriter: RingWriter | null = null;
+  /** The frames the record ring had no room for since it was attached. */
+  private recordDropped = 0;
+
   private totalFrames = 0;
   private sinceState = 0;
   private sumSquares = 0;
@@ -67,11 +72,11 @@ export class EngineCore {
   private peakR = 0;
   private outbox: FromCore[] = [];
 
-  constructor(o: { sampleRate: number; feel: Feel; music?: MusicSettings | null; tape?: TapeSettings | null }) {
+  constructor(o: { sampleRate: number; feel: Feel; music?: MusicSettings | null; tape?: TapeSettings | null; steps?: Steps }) {
     this.sampleRate = o.sampleRate;
     this.onsets = new OnsetDetector(o.sampleRate);
     this.deck = new LoopDeck({ sampleRate: o.sampleRate });
-    this.channel = new MusicChannel(o.sampleRate, o.feel, o.music);
+    this.channel = new MusicChannel(o.sampleRate, o.feel, o.music, o.steps);
     this.fx = new MusicFx(o.sampleRate);
     this.bus = new ProgramBus(o.sampleRate);
     this.fadeFrames = Math.max(1, Math.round(DETACH_FADE_SECONDS * o.sampleRate));
@@ -121,7 +126,21 @@ export class EngineCore {
         this.deck.setLoopEnd(msg.loopEnd);
         this.fx.setLatch(msg.holdLatch);
         return;
+      case 'steps': if (msg.steps) this.channel.setSteps(msg.steps); return;
+      case 'record': return this.setRecord(msg.ring);
     }
+  }
+
+  /** A ring starts the record tap afresh, its count of lost frames at 0; null stops it; anything else changes nothing. */
+  private setRecord(ring: unknown): void {
+    if (ring === null) {
+      this.recordWriter = null;
+      this.recordDropped = 0;
+      return;
+    }
+    if (!isRing(ring)) return;
+    this.recordWriter = new RingWriter(ring);
+    this.recordDropped = 0;
   }
 
   /** Loops, rolls, the brake and catch-up go to the deck; the effects to the effects module; the rest to the music channel. */
@@ -225,6 +244,10 @@ export class EngineCore {
 
     this.bus.process(outL, outR, frames);
 
+    // The record tap: exactly what goes out, after the limiter. It never waits: what the ring has no room for is counted.
+    const rec = this.recordWriter;
+    if (rec !== null) this.recordDropped += frames - rec.write(outL, outR, frames);
+
     const result = this.probe.feed(outL, outR, frames);
     if (result) this.outbox.push({ t: 'probe', result });
 
@@ -284,6 +307,7 @@ export class EngineCore {
       tempo: g !== null && g.confident ? Math.round(bpmOf(g, this.sampleRate) * 10) / 10 : null,
       tape: this.deck.state(),
       fx: this.fx.state(),
+      recordDropped: this.recordDropped,
     };
   }
 

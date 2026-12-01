@@ -48,6 +48,9 @@ export class StepControl {
 
   setHoldDelaySeconds(s: number): void { this.holdDelaySeconds = s; }
 
+  /** Takes effect from the next press; a step already under way keeps its target. */
+  setStep(step: number): void { this.spec.step = step; }
+
   /** Takes effect from the next hold; a hold already turning keeps its rate. */
   setHoldRatePerSecond(r: number): void { this.spec.holdRatePerSecond = r; }
 

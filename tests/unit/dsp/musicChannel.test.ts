@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { MusicChannel } from '../../../src/dsp/musicChannel';
-import { DEFAULT_FEEL, type MusicActionId } from '../../../src/shared/actions';
+import { DEFAULT_FEEL, DEFAULT_STEPS, type MusicActionId, type Steps } from '../../../src/shared/actions';
 import { maxDelta, sine, toneDb } from '../../support/measure';
 const SR = 48000;
 const make = () => new MusicChannel(SR, DEFAULT_FEEL);
@@ -223,4 +223,17 @@ test('a 60 Hz tone at +12 on all three bands stays clean through the kill and th
     }
     expect(worst, id).toBeLessThanOrEqual(-45);
   }
+});
+const stepsOf = (o: Partial<Steps>): Steps => ({ ...DEFAULT_STEPS, ...o });
+test('taps and big moves go by the step sizes given, and holds keep their pace', () => {
+  const ch = new MusicChannel(SR, DEFAULT_FEEL, null, stepsOf({ eqDb: 1, volumeDb: 3, filter: 2, bigEqDb: 4, bigVolumeDb: 10, bigFilter: 6 }));
+  tap(ch, 'high_up'); expect(ch.state().eqHighDb).toBeCloseTo(1, 6); tap(ch, 'music_down'); expect(ch.state().gainDb).toBeCloseTo(-3, 6); tap(ch, 'filter_down'); expect(ch.state().filterPos).toBeCloseTo(-2, 6);
+  tap(ch, 'high_up_big'); expect(ch.state().eqHighDb).toBeCloseTo(5, 6); tap(ch, 'music_down_big'); expect(ch.state().gainDb).toBeCloseTo(-13, 6); tap(ch, 'filter_down_big'); expect(ch.state().filterPos).toBeCloseTo(-8, 6);
+  ch.handle({ id: 'mid_up', phase: 'down' }); run(ch, 0.25 + 1); ch.handle({ id: 'mid_up', phase: 'up' });
+  expect(ch.state().eqMidDb).toBeGreaterThan(1 + 5.7); expect(ch.state().eqMidDb).toBeLessThan(1 + 6.3); // one 1 dB tap, then 6 dB a second
+});
+test('new step sizes apply from the next press, and a bad one is the default', () => {
+  const ch = make(); tap(ch, 'high_up'); ch.setSteps(stepsOf({ eqDb: 3, bigEqDb: 2 })); tap(ch, 'high_up'); expect(ch.state().eqHighDb).toBeCloseTo(4.92, 6);
+  tap(ch, 'high_down_big'); expect(ch.state().eqHighDb).toBeCloseTo(2.92, 6);
+  ch.setSteps({ eqDb: 'x' } as unknown as Steps); tap(ch, 'high_up'); expect(ch.state().eqHighDb).toBeCloseTo(4.84, 6);
 });
