@@ -6,6 +6,7 @@ import type { LiveState } from '../../shared/stream';
 import type { AppCommand, Bus } from '../bus';
 import { liveMenuItems } from '../stream/liveMenu';
 import type { QuitState } from '../quitState';
+import { insertBeforeQuit, updateMenuItem, type UpdateMenuItem, type UpdateSource } from '../update/updateMenu';
 import { keepOnScreen, placeGuide, placeHud, resizeKeepingCorner, type Rect } from '../hudPlacement';
 import { GUIDE_SIZE, GuideWindow } from './guideWindow';
 import { IS_WINDOWS, uiWindowOptions, type UiLink } from './uiLink';
@@ -81,6 +82,13 @@ export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppComm
   ];
 }
 
+/** The HUD's menu with the update item just before Quit MiniDJ (a separator before it); `items` itself where updates are off. */
+export function hudMenuWithUpdate(items: MenuItemConstructorOptions[], update: UpdateMenuItem | null, send: (c: AppCommand) => void): MenuItemConstructorOptions[] {
+  if (!update) return items;
+  const { command } = update;
+  return insertBeforeQuit(items, { label: update.label, enabled: update.enabled, click: () => { if (command) send(command); } }, { type: 'separator' });
+}
+
 const rect = (r: Rectangle): Rect => ({ x: r.x, y: r.y, width: r.width, height: r.height });
 const workAreas = (): Rect[] => screen.getAllDisplays().map((d) => rect(d.workArea));
 
@@ -98,7 +106,7 @@ export class HudWindow extends EventEmitter {
   private shown = true;
   private readonly guide: GuideWindow;
 
-  constructor(private readonly bus: Bus, private readonly link: UiLink, settings: Settings, private readonly quit: QuitState) {
+  constructor(private readonly bus: Bus, private readonly link: UiLink, settings: Settings, private readonly quit: QuitState, private readonly updates: UpdateSource | null = null) {
     super();
     this.settings = settings;
     this.guide = new GuideWindow(link, bus, settings, quit);
@@ -237,7 +245,10 @@ export class HudWindow extends EventEmitter {
     if (!this.alive) return;
     const displays = screen.getAllDisplays().map((d) => rect(d.bounds));
     const routing: RoutingMenu = { state: this.bus.appState.routing, windows: IS_WINDOWS };
-    const menu = Menu.buildFromTemplate(hudMenuTemplate(this.settings, displays, (c) => this.bus.command(c), routing, this.bus.appState.live));
+    const send = (c: AppCommand) => this.bus.command(c);
+    const menu = Menu.buildFromTemplate(hudMenuWithUpdate(
+      hudMenuTemplate(this.settings, displays, send, routing, this.bus.appState.live),
+      this.updates ? updateMenuItem(this.updates.state) : null, send));
     // On Windows the menu needs a focusable window while it is open.
     if (IS_WINDOWS) this.win.setFocusable(true);
     menu.popup({
