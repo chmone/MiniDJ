@@ -53,8 +53,10 @@ test('Windows ending the session while recording finishes the file before the ha
     await flowing(h); await command(h, 'startRecording'); await secondsAtLeast(h, 2);
     // Under 10 s in, the header has not been brought up to date yet: only the end of the session can.
     await h.main('BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes("/hud/")).emit("session-end", { reasons: ["shutdown"] })');
-    const [file] = readdirSync(join(dir, 'MiniDJ', 'Recordings')); const f = readWav(join(dir, 'MiniDJ', 'Recordings', file!));
-    expect(f.dataSize).toBe(f.fileSize - 44); expect(f.riffSize).toBe(f.fileSize - 8); expect(f.dataSize / 192000).toBeGreaterThanOrEqual(2);
+    // A chunk whose write was under way as the session ended is counted, and lands a moment later as the app ends.
+    const [file] = readdirSync(join(dir, 'MiniDJ', 'Recordings')); const path = join(dir, 'MiniDJ', 'Recordings', file!);
+    await expect.poll(() => { const w = readWav(path); return w.fileSize - 44 - w.dataSize; }, { timeout: 5000 }).toBe(0);
+    const f = readWav(path); expect(f.riffSize).toBe(f.fileSize - 8); expect(f.dataSize / 192000).toBeGreaterThanOrEqual(2);
     expect((await recordOf(h))!.on).toBe(false);
     expect(readFileSync(join(data, 'minidj.log'), 'utf8')).toContain(` INFO Recording stopped as Windows ended the session: ${file}`);
   } finally { await h.close(); }

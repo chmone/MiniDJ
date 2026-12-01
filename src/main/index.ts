@@ -324,7 +324,7 @@ function start(): void {
       engine: (id) => bus.engineCommand({ cmd: 'record', id }),
       log: recordLog,
     });
-    attachRecording(bus, recorder, { showMessage, openFolder, mkdir: (d) => mkdirSync(d, { recursive: true }), log: recordLog });
+    attachRecording(bus, recorder, { showMessage, openFolder, log: recordLog });
     endRecording = () => recorder.endNow();
     if (testMode) globalThis.__minidj!.recorder = recorder;
     // VB-CABLE's own address (About's link), on every platform: nothing a page sends chooses it.
