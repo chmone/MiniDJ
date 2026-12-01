@@ -2985,3 +2985,6 @@ answered them all.
 - **F-8 30 s of sound waiting for the disk stops the recording as "could not be written".** *Cost:* a disk that comes back after a longer pause loses the rest of that recording.
 - **F-9 G-key names in the Corner HUD's file that are not F keys are left out of its message.** *Cost:* such a name goes unmentioned.
 
+## Review of pull request #1
+
+- **An app unticked while MiniDJ held the cable kept its route into it** (Codex's review, P1). The Apps section saved the new list, but the routing manager only ever looked at the apps chosen now: its poll never cleared the route of an app taken off the list, and letting go cleared only the chosen apps' routes. So an unticked app went on through MiniDJ (its effects, a recording and Go Live), and the route outlived a quit. Fixed in a8a9e52: the routing manager remembers which apps it sent into the cable during the current hold. Each poll clears the route of an app no longer chosen, once per process, and of any unchosen app found playing into the cable (a route Windows remembered); letting go clears both. Four unit tests pin it (R-c-pr1). *Cost:* an app someone routed to the cable by hand in Windows' volume mixer is sent back to its own device while MiniDJ holds the cable.

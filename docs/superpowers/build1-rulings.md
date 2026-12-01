@@ -492,6 +492,7 @@ These are the decisions taken on the owner's behalf while Build 1 was built (the
 36. **R-c-t5:** The freeze test's "held the cable after the thaw" figure and its 15 s check read MiniDJ's state from before the freeze, so they could not fail; they stay as they are in Build 1, parked as a test fix for the next build, because the take-back itself (the speakers silent within 15 s of the thaw, then MiniDJ hearing the late app) is checked for real and a fix needs a new Windows run. *If wrong:* until fixed, the runner's log prints a hold time that means nothing (the proofs document says so).
 37. **R-c-r9:** The engine window's settings, among them the Play on device's name and a chosen input's name, stay on the engine process's command line, where Electron already puts the user-data path (which holds the Windows user name); passing them by message after the window loads is parked for the next build (the recording re-review's out-of-scope note). *If wrong:* a program on the PC that reads process command lines can see those device names while MiniDJ runs; nothing is written to a file or the log.
 38. **R-c-d4:** The final hand-over names the rulings most likely to matter and points to this file for all of them, because the full list runs to about 15,000 words. *If wrong:* one file to open for the rest.
+39. **R-c-pr1:** An app unticked while MiniDJ holds the cable is sent back to its own device on the next poll (about 2 s), once per process; so is any unticked app found playing into the cable, and letting go clears both (Codex's review of pull request #1). *If wrong:* an app someone routed to the cable by hand in Windows' volume mixer is sent back to its own device while MiniDJ holds the cable.
 
 ---
 **Counts**
@@ -502,8 +503,8 @@ These are the decisions taken on the owner's behalf while Build 1 was built (the
 - Step 2, Go Live (streaming): 78
 - Step 3, recording, settings, tray, key editor, Corner HUD import: 173
 - Step 4, updates and runner tests: 66
-- The controller's own rulings: 38
-- Total: 475
+- The controller's own rulings: 39
+- Total: 476
 
 **Notes**
 - The tape plan's rulings R5.1 to R5.9 are under Step 1, where the loops design keeps them.
