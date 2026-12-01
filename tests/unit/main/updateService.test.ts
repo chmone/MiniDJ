@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { createRequire } from 'node:module';
 import { afterEach, expect, test, vi } from 'vitest';
-import { CHECK_EVERY_MS, FIRST_CHECK_MS, MAX_VERSION_CHARS, UpdateService, isNothingPublished, stripTestSettings, type UpdateState, type UpdaterLike } from '../../../src/main/update/updateService';
+import { CHECK_EVERY_MS, CHECK_LIMIT_MS, DOWNLOAD_QUIET_LIMIT_MS, FIRST_CHECK_MS, MAX_VERSION_CHARS, UpdateService, isNothingPublished, stripTestSettings, type UpdateState, type UpdaterLike } from '../../../src/main/update/updateService';
 
 /** An updater whose check does what `onCheck` says before its promise settles with `result`. */
 class Fake extends EventEmitter implements UpdaterLike {
@@ -150,6 +150,38 @@ test('no check starts once MiniDJ is quitting', async () => {
   const r = rig(); r.s.beforeQuit('ordinary'); await r.s.checkNow(); expect(r.u.checks).toBe(0); expect(r.s.state.status).toBe('idle');
 });
 
+test('no check starts from the schedule or the menu once the quit begins, before its shutdown steps end', async () => {
+  vi.useFakeTimers(); const r = rig(); r.u.onCheck = nothingNewer;
+  r.s.start(); r.s.quitBegins();
+  await vi.advanceTimersByTimeAsync(FIRST_CHECK_MS + 2 * CHECK_EVERY_MS); await r.s.checkNow();
+  r.s.start(); await vi.advanceTimersByTimeAsync(FIRST_CHECK_MS);
+  expect(r.u.checks).toBe(0); expect(r.s.state.status).toBe('idle');
+});
+
+test('an updater still loading as the quit begins is used, its check being under way; one that loads after the quit was decided is not kept', async () => {
+  const loading = () => {
+    const u = new Fake(); u.onCheck = nothingNewer; let loaded!: (x: Fake) => void;
+    const s = new UpdateService({ load: () => new Promise((res) => { loaded = res; }), log: () => {}, requestQuit: () => true });
+    return { u, s, loaded: () => loaded(u) };
+  };
+  const during = loading(); const a = during.s.checkNow();
+  during.s.quitBegins(); during.loaded(); await a;
+  expect([during.u.checks, during.u.autoInstallOnAppQuit, during.s.state.status]).toEqual([1, true, 'current']);
+  const after = loading(); const b = after.s.checkNow();
+  after.s.quitBegins(); after.s.beforeQuit('ordinary'); after.loaded(); await b;
+  expect([after.u.checks, after.u.autoInstallOnAppQuit, after.s.state.status]).toEqual([0, false, 'idle']);
+});
+
+test('a check under way as the quit begins still ends, and an update it downloads during the steps installs at that ordinary quit', async () => {
+  const r = rig(); r.u.onCheck = nothingNewer; await r.s.checkNow();
+  let settle!: () => void; r.u.result = new Promise((res) => { settle = () => res({ downloadPromise: null }); }); r.u.onCheck = () => {};
+  const check = r.s.checkNow(); expect(r.u.checks).toBe(2);
+  r.s.quitBegins(); found(r.u); downloaded(r.u); settle(); await check;
+  expect(r.s.state).toEqual({ status: 'ready', version: '0.2.1', percent: null });
+  r.s.beforeQuit('ordinary');
+  expect(r.u.autoInstallOnAppQuit).toBe(true); expect(r.log.at(-1)).toBe('Update: 0.2.1 installs as MiniDJ quits');
+});
+
 test('a failure once an update is ready leaves it ready', async () => {
   const r = rig(); r.u.onCheck = readyOnCheck; await r.s.checkNow();
   failed(r.u, 'something else broke');
@@ -161,6 +193,69 @@ test('a check that ends without any answer does not stay on checking', async () 
   const r = rig(); r.u.result = Promise.resolve(null); await r.s.checkNow();
   expect(r.s.state.status).toBe('error');
   expect(r.log).toEqual(['Update: the check or download failed: the check ended without an answer']);
+});
+
+test('a check that never settles counts as failed after five minutes, logged once, and the next check may start', async () => {
+  vi.useFakeTimers(); const r = rig(); expect([CHECK_LIMIT_MS, DOWNLOAD_QUIET_LIMIT_MS]).toEqual([300000, 600000]);
+  r.u.result = new Promise(() => {});
+  void r.s.checkNow(); await vi.advanceTimersByTimeAsync(CHECK_LIMIT_MS - 1);
+  expect(r.s.state.status).toBe('checking'); await r.s.checkNow(); expect(r.u.checks).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(r.s.state).toEqual({ status: 'error', version: null, percent: null });
+  expect(r.log).toEqual(['Update: the check or download failed: the check got no answer within 5 minutes']);
+  // electron-updater hands the next check the request still under way: it is timed again, and not logged again.
+  void r.s.checkNow(); expect([r.u.checks, r.s.state.status]).toEqual([2, 'checking']);
+  await vi.advanceTimersByTimeAsync(CHECK_LIMIT_MS);
+  expect(r.s.state.status).toBe('error'); expect(r.log).toHaveLength(1);
+});
+
+test('a check that settles after its time ran out changes nothing, even while a newer check runs', async () => {
+  vi.useFakeTimers(); const r = rig(); let settleFirst!: () => void;
+  r.u.result = new Promise((res) => { settleFirst = () => res(null); });
+  void r.s.checkNow(); await vi.advanceTimersByTimeAsync(CHECK_LIMIT_MS); expect(r.s.state.status).toBe('error');
+  let settleSecond!: () => void; r.u.result = new Promise((res) => { settleSecond = () => res({ downloadPromise: null }); });
+  const second = r.s.checkNow(); expect(r.s.state.status).toBe('checking');
+  settleFirst(); await vi.advanceTimersByTimeAsync(0);
+  // The first check's "no answer" is not the second's, and its end lets no third check start beside the second.
+  expect(r.s.state.status).toBe('checking'); await r.s.checkNow(); expect(r.u.checks).toBe(2);
+  nothingNewer(r.u); settleSecond(); await second;
+  expect(r.s.state.status).toBe('current'); expect(r.log).toEqual(['Update: the check or download failed: the check got no answer within 5 minutes']);
+  // An updater still loading when the check's time runs out is not kept: the next check loads its own.
+  const u = new Fake(); u.onCheck = nothingNewer; const resolvers: ((x: Fake) => void)[] = [];
+  const s = new UpdateService({ load: () => new Promise((res) => { resolvers.push(res); }), log: () => {}, requestQuit: () => true });
+  void s.checkNow(); await vi.advanceTimersByTimeAsync(CHECK_LIMIT_MS); expect(s.state.status).toBe('error');
+  const late = new Fake(); resolvers[0]!(late); await vi.advanceTimersByTimeAsync(0);
+  const next = s.checkNow(); resolvers[1]!(u); await next;
+  expect([late.checks, u.checks, s.state.status]).toEqual([0, 1, 'current']);
+});
+
+test('a download that tells nothing for ten minutes counts as failed; one that moves slowly does not, nor one that is done', async () => {
+  vi.useFakeTimers(); const r = rig(); r.u.onCheck = (u) => found(u); await r.s.checkNow();
+  // Any word now and then keeps it going, even one that moves nothing shown.
+  for (let i = 0; i < 3; i++) { await vi.advanceTimersByTimeAsync(DOWNLOAD_QUIET_LIMIT_MS - 1); progress(r.u, 37.2 + i * 0.1); }
+  expect(r.s.state).toEqual({ status: 'downloading', version: '0.2.1', percent: 37 });
+  await vi.advanceTimersByTimeAsync(DOWNLOAD_QUIET_LIMIT_MS - 1); expect(r.s.state.status).toBe('downloading');
+  await vi.advanceTimersByTimeAsync(1);
+  expect(r.s.state).toEqual({ status: 'error', version: null, percent: null });
+  expect(r.log.at(-1)).toBe('Update: the check or download failed: the download made no progress for 10 minutes');
+  // Should it end after all, the update is ready.
+  downloaded(r.u); expect(r.s.state.status).toBe('ready');
+  // One that never tells anything after it was found, likewise.
+  const n = rig(); n.u.onCheck = (u) => found(u); await n.s.checkNow();
+  await vi.advanceTimersByTimeAsync(DOWNLOAD_QUIET_LIMIT_MS); expect(n.s.state.status).toBe('error');
+  const q = rig(); q.u.onCheck = readyOnCheck; await q.s.checkNow();
+  await vi.advanceTimersByTimeAsync(2 * DOWNLOAD_QUIET_LIMIT_MS);
+  expect(q.s.state.status).toBe('ready'); expect(q.log.filter((l) => l.includes('failed'))).toEqual([]);
+});
+
+test('once MiniDJ is quitting, the time limits do nothing', async () => {
+  vi.useFakeTimers();
+  const a = rig(); a.u.onCheck = nothingNewer; await a.s.checkNow(); a.u.result = new Promise(() => {}); a.u.onCheck = () => {};
+  void a.s.checkNow(); a.s.quitBegins(); await vi.advanceTimersByTimeAsync(2 * CHECK_LIMIT_MS);
+  expect(a.s.state.status).toBe('checking'); expect(a.log).toEqual([]);
+  const b = rig(); b.u.onCheck = (u) => found(u); await b.s.checkNow(); b.s.beforeQuit('ordinary');
+  await vi.advanceTimersByTimeAsync(2 * DOWNLOAD_QUIET_LIMIT_MS);
+  expect(b.s.state.status).toBe('downloading'); expect(b.log.filter((l) => l.includes('failed') || l.includes('Setup'))).toEqual([]);
 });
 
 test('a check refused without an error event, and an updater that cannot be loaded, are failures; the next check loads again', async () => {

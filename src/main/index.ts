@@ -453,6 +453,8 @@ function start(): void {
       quitting = true;
       // Streaming: the end into the playlist and off at once, before anything waits.
       streaming.quitBegins();
+      // Updates: no check starts from now on, from the schedule or the menu.
+      updates.quitBegins();
       void shutdown.run().finally(() => {
         stepsDone = true;
         // Updates: decided once the steps have given the music back (or their 3 s limit passed), before the app quits.

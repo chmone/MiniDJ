@@ -13,6 +13,13 @@ export const MAX_VERSION_CHARS = 32;
 export const MAX_LOGGED_CHARS = 300;
 /** At most this many distinct lines are remembered as already logged; then the memory starts afresh. */
 const MAX_REMEMBERED = 50;
+/**
+ * A check that has not settled this long after it began counts as failed. Under Electron an updater request can hang
+ * without failing: electron-updater's own time limit starts on a `socket` event that Electron's requests never emit.
+ */
+export const CHECK_LIMIT_MS = 5 * 60_000;
+/** A download that has told nothing (no progress) for this long counts as failed, for the same reason. */
+export const DOWNLOAD_QUIET_LIMIT_MS = 10 * 60_000;
 
 export type UpdateStatus = 'off' | 'idle' | 'checking' | 'current' | 'downloading' | 'ready' | 'error';
 /** `version` is set only while downloading and ready; `percent` only while downloading, once known. */
@@ -83,6 +90,12 @@ export function isNothingPublished(e: unknown): boolean {
   return code === 'ERR_UPDATER_INVALID_RELEASE_FEED' && /please ensure a production release exists: (?:HttpError: )?404\b/.test(message);
 }
 
+/** `timer`, which then never keeps the process alive by itself. */
+function unref<T>(timer: T): T {
+  (timer as { unref?: () => void }).unref?.();
+  return timer;
+}
+
 /** The version an updater event carries, cut to MAX_VERSION_CHARS; `fallback` (or `?`) when it carries none. */
 function versionOf(arg: unknown, fallback: string | null): string {
   const version = typeof arg === 'object' && arg !== null ? (arg as { version?: unknown }).version : undefined;
@@ -93,26 +106,35 @@ function versionOf(arg: unknown, fallback: string | null): string {
  * The update state, the schedule and the quit rules. The state starts `off` (no `load`: nothing is
  * ever checked, shown or logged) or `idle`. `start()` checks FIRST_CHECK_MS later, then every
  * CHECK_EVERY_MS; `checkNow()` checks at once. No check starts while one runs, while a download runs,
- * once an update is ready, or once MiniDJ is quitting. A newer version is downloaded at once
- * (electron-updater's `autoDownload`); once it is ready it installs on Restart to update (the
- * shutdown steps, then Setup with the restart switch) or at an ordinary quit, never at a quit that a
- * second launch asked for or at the end of the session. Whether a quit installs is decided by the
- * first `beforeQuit`, which comes when that quit's shutdown steps end (the end of the session comes
- * at once): an update that finishes downloading after it waits for a later quit. Failures are
+ * once an update is ready, or once MiniDJ is quitting (from `quitBegins()`, as its shutdown steps
+ * start). A check that has not settled after CHECK_LIMIT_MS, and a download that has told nothing for
+ * DOWNLOAD_QUIET_LIMIT_MS, count as failed, so the menu never stays greyed. A newer version is
+ * downloaded at once (electron-updater's `autoDownload`); once it is ready it installs on Restart to
+ * update (the shutdown steps, then Setup with the restart switch) or at an ordinary quit, never at a
+ * quit that a second launch asked for or at the end of the session. Whether a quit installs is decided
+ * by the first `beforeQuit`, which comes when that quit's shutdown steps end (the end of the session
+ * comes at once): an update that finishes downloading after it waits for a later quit. Failures are
  * logged once per distinct first line; nothing published yet counts as up to date. Nothing here
  * throws into the updater or into the quit. Emits 'state' (an UpdateState, a copy) on every change.
  */
 export class UpdateService extends EventEmitter {
   private current: UpdateState;
   private readonly env: NodeJS.ProcessEnv;
-  /** Set once a load has succeeded (before MiniDJ began to quit); it is then kept for the run. */
+  /** Set once a load has succeeded (before MiniDJ's quit was decided); it is then kept for the run. */
   private updater: UpdaterLike | null = null;
   private firstTimer: ReturnType<typeof setTimeout> | null = null;
   private everyTimer: ReturnType<typeof setInterval> | null = null;
-  /** A `checkNow()` has not finished yet (its load or its check has not settled). */
+  /** A `checkNow()` has not finished yet (its load or its check has not settled, and its time has not run out). */
   private busy = false;
-  /** Set by the first `beforeQuit`: no check starts after it. */
-  private quitting = false;
+  /** The number of the latest check. One that is no longer the latest (its time ran out) changes nothing when it settles. */
+  private checkSerial = 0;
+  /** The time limits of the check under way and of the download under way. */
+  private checkLimit: ReturnType<typeof setTimeout> | null = null;
+  private downloadLimit: ReturnType<typeof setTimeout> | null = null;
+  /** Set once MiniDJ began to quit (`quitBegins()` or the first `beforeQuit`): no check starts after it. */
+  private quitBegun = false;
+  /** Set by the first `beforeQuit`, which decides what happens to a downloaded update. */
+  private decided = false;
   /** Restart to update has asked MiniDJ to quit, and it agreed. */
   private restartAsked = false;
   /** The version whose Setup `beforeQuit` let go ahead (started, or to start as MiniDJ quits); null before. */
@@ -132,7 +154,7 @@ export class UpdateService extends EventEmitter {
   }
 
   start(): void {
-    if (this.current.status === 'off' || this.firstTimer !== null || this.everyTimer !== null) return;
+    if (this.current.status === 'off' || this.quitBegun || this.firstTimer !== null || this.everyTimer !== null) return;
     this.firstTimer = setTimeout(() => {
       this.firstTimer = null;
       this.everyTimer = setInterval(() => { void this.checkNow(); }, CHECK_EVERY_MS);
@@ -147,20 +169,37 @@ export class UpdateService extends EventEmitter {
     this.everyTimer = null;
   }
 
+  /**
+   * MiniDJ begins to quit (its shutdown steps start; `beforeQuit` follows once they end): the schedule stops, and no
+   * check starts from now on, from the schedule or from the menu. A check or download under way goes on, no longer
+   * timed: an update it downloads before the steps end installs at that quit, if it is an ordinary one (R-u18).
+   */
+  quitBegins(): void {
+    this.quitBegun = true;
+    this.stop();
+    this.clearCheckLimit();
+    this.clearDownloadLimit();
+  }
+
   /** Checks now, unless a check may not start (see the class comment). Never rejects. */
   async checkNow(): Promise<void> {
     const from = this.current.status;
     const load = this.o.load;
-    if ((from !== 'idle' && from !== 'current' && from !== 'error') || !load || this.busy || this.quitting || this.restartAsked) return;
+    if ((from !== 'idle' && from !== 'current' && from !== 'error') || !load || this.busy || this.quitBegun || this.restartAsked) return;
     // Before the first await, so that a second call made at once is skipped.
     this.busy = true;
+    const check = ++this.checkSerial;
     this.setState({ status: 'checking', version: null, percent: null });
+    this.armCheckLimit(check);
     try {
       let u = this.updater;
       if (!u) {
         const loaded = await load(this.warn);
-        if (this.quitting) {
-          // MiniDJ began to quit while the updater loaded: no check starts now, and the updater is not kept.
+        // This check's time ran out while the updater loaded: it is not kept, and the next check loads again.
+        if (check !== this.checkSerial) return;
+        if (this.decided) {
+          // MiniDJ's quit was decided (its steps ended) while the updater loaded, without it: it is not kept, and no
+          // check starts. A check under way while the steps run goes on, as one past its load does.
           this.setState({ status: from, version: null, percent: null });
           return;
         }
@@ -172,19 +211,22 @@ export class UpdateService extends EventEmitter {
       const download = result?.downloadPromise;
       if (download) void Promise.resolve(download).catch(() => {});
       // An updater that turned out inactive, or a provider that resolved nothing, told nothing: the menu must not stay on "checking".
-      if (this.current.status === 'checking') this.fail(new Error('the check ended without an answer'));
+      if (check === this.checkSerial && this.current.status === 'checking') this.fail(new Error('the check ended without an answer'));
     } catch (e) {
       // A refused check (its 'error' event, if any, came first and settled the state) or an updater that could not be loaded; the next check loads again.
-      if (this.current.status === 'checking') this.fail(e);
+      if (check === this.checkSerial && this.current.status === 'checking') this.fail(e);
     } finally {
-      this.busy = false;
+      if (check === this.checkSerial) {
+        this.busy = false;
+        this.clearCheckLimit();
+      }
     }
   }
 
   /** Restart to update: asks MiniDJ to quit, once, while an update is ready; Setup starts in `beforeQuit('restart')`. */
   restartToUpdate(): void {
     const version = this.current.version;
-    if (this.current.status !== 'ready' || version === null || this.restartAsked || this.quitting) return;
+    if (this.current.status !== 'ready' || version === null || this.restartAsked || this.quitBegun) return;
     this.restartAsked = true;
     let agreed = false;
     try {
@@ -204,8 +246,9 @@ export class UpdateService extends EventEmitter {
    */
   beforeQuit(kind: QuitKind): void {
     try {
-      const first = !this.quitting;
-      this.quitting = true;
+      const first = !this.decided;
+      this.decided = true;
+      this.quitBegins();
       const u = this.updater;
       if (!u) return;
       if (!first) {
@@ -254,6 +297,40 @@ export class UpdateService extends EventEmitter {
     this.o.log(`Update: ${version} stays downloaded: ${STAYS_BECAUSE['session-end']}`);
   }
 
+  /** Counts the check numbered `check` as failed if it has not settled CHECK_LIMIT_MS after it began. */
+  private armCheckLimit(check: number): void {
+    this.clearCheckLimit();
+    this.checkLimit = unref(setTimeout(() => {
+      this.checkLimit = null;
+      if (check !== this.checkSerial || this.quitBegun) return;
+      // The check is no longer the latest, so it changes nothing when it settles at last; the next one may start.
+      this.checkSerial++;
+      this.busy = false;
+      if (this.current.status === 'checking') this.safely(() => this.fail(new Error(`the check got no answer within ${CHECK_LIMIT_MS / 60_000} minutes`)));
+    }, CHECK_LIMIT_MS));
+  }
+
+  private clearCheckLimit(): void {
+    if (this.checkLimit !== null) clearTimeout(this.checkLimit);
+    this.checkLimit = null;
+  }
+
+  /** Counts the download as failed if it tells nothing for DOWNLOAD_QUIET_LIMIT_MS from now. */
+  private armDownloadLimit(): void {
+    this.clearDownloadLimit();
+    if (this.quitBegun) return;
+    this.downloadLimit = unref(setTimeout(() => {
+      this.downloadLimit = null;
+      if (this.quitBegun || this.current.status !== 'downloading') return;
+      this.safely(() => this.fail(new Error(`the download made no progress for ${DOWNLOAD_QUIET_LIMIT_MS / 60_000} minutes`)));
+    }, DOWNLOAD_QUIET_LIMIT_MS));
+  }
+
+  private clearDownloadLimit(): void {
+    if (this.downloadLimit !== null) clearTimeout(this.downloadLimit);
+    this.downloadLimit = null;
+  }
+
   /** Logs an updater warning, once per distinct first line. */
   private readonly warn = (message: string): void => {
     try {
@@ -279,6 +356,7 @@ export class UpdateService extends EventEmitter {
     const version = versionOf(arg, null);
     this.o.log(`Update: found ${version}; downloading it`);
     this.setState({ status: 'downloading', version, percent: null });
+    this.armDownloadLimit();
   }
 
   private onNotAvailable(): void {
@@ -287,6 +365,8 @@ export class UpdateService extends EventEmitter {
 
   private onProgress(arg: unknown): void {
     if (this.current.status !== 'downloading') return;
+    // Any word from the download, even one that changes nothing shown, shows that it is not stuck.
+    this.armDownloadLimit();
     const percent = typeof arg === 'object' && arg !== null ? (arg as { percent?: unknown }).percent : undefined;
     if (typeof percent !== 'number' || !Number.isFinite(percent)) return;
     this.setState({ ...this.current, percent: Math.min(100, Math.max(0, Math.floor(percent))) });
@@ -326,6 +406,8 @@ export class UpdateService extends EventEmitter {
   }
 
   private setState(next: UpdateState): void {
+    // A download's time limit ends with the download.
+    if (next.status !== 'downloading') this.clearDownloadLimit();
     const c = this.current;
     if (c.status === next.status && c.version === next.version && c.percent === next.percent) return;
     this.current = next;
