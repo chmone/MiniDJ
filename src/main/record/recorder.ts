@@ -60,6 +60,15 @@ export class Recorder extends EventEmitter {
   /** The session the engine records into now (for a new engine window's configuration). */
   get session(): number | null { return this.id; }
 
+  /**
+   * A new engine page has reported for the first time. One that was still starting when it was told to record did not hear it
+   * (it listens only once its worklet has loaded): it is told again, as Go Live asks it to stream again (R-p30). Telling an
+   * engine that records into this session already changes nothing.
+   */
+  engineStarted(): void {
+    if (this.id !== null) this.deps.engine(this.id);
+  }
+
   private publish(s: RecordState): void {
     this.current = s;
     this.emit('state', { ...s });

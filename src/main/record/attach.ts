@@ -1,3 +1,4 @@
+import type { EngineState } from '../../shared/state';
 import type { Bus } from '../bus';
 import type { RecordFailure, Recorder } from './recorder';
 
@@ -37,6 +38,8 @@ export function attachRecording(bus: Bus, recorder: Recorder, deps: RecordingDep
     }
   });
   bus.on('record', (id: number, bytes: Uint8Array) => recorder.chunk(id, bytes));
+  // Each new engine page's first report (seq 1): one still starting when recording began did not hear it, so it is told again.
+  bus.on('engine', (s: EngineState | null) => { if (s?.seq === 1) recorder.engineStarted(); });
   recorder.on('failed', (f: RecordFailure) => {
     deps.showMessage(recordingStoppedMessage(f)).catch((e: unknown) => deps.log(`Recording: the message could not be shown (${codeOf(e)})`));
   });

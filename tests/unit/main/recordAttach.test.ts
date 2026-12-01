@@ -20,6 +20,15 @@ test('the bus carries a recording state from the start, and the commands start, 
   r.bus.command({ cmd: 'toggleRecording' }); expect(r.bus.appState.record!.on).toBe(false); r.bus.command({ cmd: 'toggleRecording' }); expect(r.bus.appState.record!.on).toBe(true);
   r.bus.command({ cmd: 'stopRecording' }); expect(r.engine).toEqual([1, null, 2, null]);
 });
+test("a new engine page's first report is told to record again while recording, and at no other time", () => { // the whole-step review, M-1
+  const r = rig(); const report = (seq: number) => r.bus.emit('engine', { seq }, false);
+  report(1); expect(r.engine).toEqual([]);
+  r.bus.command({ cmd: 'startRecording' }); expect(r.engine).toEqual([1]);
+  report(2); report(3); expect(r.engine).toEqual([1]);
+  report(1); expect(r.engine).toEqual([1, 1]); // a page that was still starting did not hear the first
+  r.bus.emit('engine', null, false); expect(r.engine).toEqual([1, 1]);
+  r.bus.command({ cmd: 'stopRecording' }); report(1); expect(r.engine).toEqual([1, 1, null]);
+});
 test('Open the recordings folder makes it first, then asks for it to be opened', async () => {
   const r = rig(); r.bus.command({ cmd: 'showRecordings' }); await new Promise((res) => setTimeout(res, 0));
   expect(r.opened).toEqual([r.recorder.folder]); expect(existsSync(r.recorder.folder)).toBe(true);

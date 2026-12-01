@@ -81,6 +81,17 @@ test('a sound engine that restarts while recording goes on in the same file', as
   expect(readWav(join(dir, 'MiniDJ', 'Recordings', files[0]!)).dataSize / 192000).toBeGreaterThanOrEqual(4);
 });
 
+// The whole-step review, M-1: a recording started while a new engine page was still starting showed ● REC 0:00 and recorded nothing.
+test('a recording started the moment MiniDJ starts records once the engine page has started', async () => {
+  const dir = music(); const h = await launchApp({ fakeCapture: wav, env: { MINIDJ_MUSIC_DIR: dir } });
+  try {
+    // As REC pressed as MiniDJ starts with Windows: the engine window is there, its page usually not listening yet.
+    await command(h, 'startRecording'); await secondsAtLeast(h, 2);
+    await command(h, 'stopRecording');
+  } finally { await h.close(); }
+  const [file] = readdirSync(join(dir, 'MiniDJ', 'Recordings')); expect(readWav(join(dir, 'MiniDJ', 'Recordings', file!)).dataSize / 192000).toBeGreaterThanOrEqual(2);
+});
+
 test('the record key starts and stops a recording, and Open the recordings folder makes it and asks for it', async () => {
   const dir = music(); const h = await launchApp({ fakeCapture: wav, env: { MINIDJ_MUSIC_DIR: dir } });
   try {
