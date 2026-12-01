@@ -23,11 +23,11 @@ import { basename, dirname, join } from 'node:path';
 import type { ExposedEngineBridge } from '../../src/preload/engine';
 import type { AppState, EngineState } from '../../src/shared/state';
 import type { LiveState } from '../../src/shared/stream';
-import { longestSilence, type GapRecording } from '../support/gaps';
+import { firstHeard, longestSilence, loudestBetween, type GapRecording } from '../support/gaps';
 import { guideCutOff } from '../support/guideFit';
 import { launchApp, type AppHandle } from '../support/launch';
 import { removeDir } from '../support/removeDir';
-import { killedMiniDJ } from '../support/taskkill';
+import { killedMiniDJ, type TaskkillResult } from '../support/taskkill';
 
 const exe = process.env.MINIDJ_E2E_EXE!;
 const leg = process.env.MINIDJ_E2E_CABLE as 'fresh' | 'preinstalled' | 'declined' | undefined;
@@ -705,6 +705,195 @@ test('Windows going to sleep lets go of the cable, and waking takes the routed a
     expect(cableState()).toBe('disabled');
     h = null; await app.close();
   } finally { await closeLeftOpen(h); tone.kill(); }
+});
+
+/**
+ * The routed players of the three fail-open tests below: L ("late") plays first and is started again after MiniDJ has
+ * gone; P ("playing") plays through MiniDJ when it goes. Copies of the job's helper under names no other test uses.
+ */
+const GONE = {
+  quit: { late: 'minidj-e2e-quit-late.exe', playing: 'minidj-e2e-quit-playing.exe' },
+  kill: { late: 'minidj-e2e-kill-late.exe', playing: 'minidj-e2e-kill-playing.exe' },
+  freeze: { late: 'minidj-e2e-freeze-late.exe', playing: 'minidj-e2e-freeze-playing.exe' },
+} as const;
+/** How long the freeze test keeps MiniDJ frozen. */
+const FREEZE_MS = 20000;
+/** When P stops after MiniDJ went: past the five seconds in which it must be back, and for the freeze long before the thaw. L starts half a second later. */
+const P_STOPS_AFTER_MS = { quit: 6000, kill: 6000, freeze: 8000 } as const;
+const FREEZE_REFUSED = 'test freeze runs only in a test run (MINIDJ_TEST=1)';
+/** The devices of the active sound sessions of `exeName`, as the job's helper lists them. */
+const activeDevices = (exeName: string) => ((runHelper(['audio', 'sessions'], jobHelper).json?.sessions ?? []) as SessionRow[])
+  .filter((x) => x.exe.toLowerCase() === exeName.toLowerCase() && x.active).map((x) => x.device);
+
+interface FrozenLine { frozen: number[]; threads: number; atMs: number }
+interface ResumedLine { resumed: number[]; threads: number; atMs: number; ms: number }
+/**
+ * Freezes every MiniDJ.exe for `ms` with the job's helper (`test freeze` runs only in a test run, so MINIDJ_TEST=1 is
+ * set for it alone). `frozen` resolves with its first line, once every thread is suspended; `done` once it has resumed
+ * them and ended. It is never killed: a killed freezer could not resume MiniDJ.
+ */
+function freezeMiniDJ(ms: number) {
+  const child = spawn(jobHelper, ['test', 'freeze', '--exe', 'MiniDJ.exe', '--ms', String(ms)], { windowsHide: true, env: { ...process.env, MINIDJ_TEST: '1' } });
+  let out = '';
+  child.stdout?.setEncoding('utf8');
+  const lines = () => out.split(/\r?\n/).filter((l) => l.trim()).map((l) => { try { return JSON.parse(l) as Record<string, unknown>; } catch { return { unreadable: l }; } });
+  const frozen = new Promise<FrozenLine>((resolve, reject) => {
+    child.stdout?.on('data', (chunk: string) => { out += chunk; const f = lines().find((j) => Array.isArray(j.frozen)); if (f) resolve(f as unknown as FrozenLine); });
+    child.once('close', (code) => reject(new Error(`test freeze ended (${code}) without freezing MiniDJ: ${clip(out) || 'no output'}`)));
+    child.once('error', (e) => reject(new Error(`test freeze could not run: ${e.message}`)));
+  });
+  frozen.catch(() => {});
+  const done = new Promise<{ status: number | null; resumed: ResumedLine | null }>((resolve) => {
+    child.once('close', (code) => resolve({ status: code, resumed: (lines().find((j) => Array.isArray(j.resumed)) as unknown as ResumedLine | undefined) ?? null }));
+    child.once('error', () => resolve({ status: null, resumed: null }));
+  });
+  return { frozen, done };
+}
+
+// Section 9's fail-open, with MiniDJ itself: quit, killed and frozen, each with a routed app playing when MiniDJ goes
+// (P) and one started only after it has gone (L), whose route Windows still remembers. Scream is recorded in 20 ms
+// windows from before MiniDJ goes; each five seconds is measured from it, after showing Scream silent where the
+// measurement begins, so that it could have failed. Nothing calls into MiniDJ while it is frozen: such a call would
+// wait for the thaw.
+async function musicBackWhenGone(how: 'quit' | 'kill' | 'freeze'): Promise<void> {
+  const names = GONE[how];
+  const late = playerCopy(names.late);
+  const playing = playerCopy(names.playing);
+  const tones: ChildProcess[] = [];
+  const play = (path: string) => { const t = spawn(path, ['test', 'tone', '--hz', '440', '--seconds', '190'], { windowsHide: true }); tones.push(t); return t; };
+  let h: AppHandle | null = null;
+  let freezer: ReturnType<typeof freezeMiniDJ> | null = null;
+  try {
+    // Before: L plays first and MiniDJ hears it, so its route to the cable is set and Windows remembers it; L stops.
+    const first = play(late); say(`L (${late}) started: ${await toneStarted(first)}`);
+    expect(onScreamJob(440)).toBeGreaterThan(-45);
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: `${names.late},${names.playing}`, MINIDJ_INPUT_MATCH: 'CABLE Output' } });
+    const app = h;
+    await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
+    await printSessionsAfter('when MiniDJ heard L', names.late, async () => { await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45); });
+    first.kill(); await sleep(1000);
+    // P plays through MiniDJ, which is muted, so that Scream is silent while P goes through MiniDJ.
+    const p = play(playing); say(`P (${playing}) started: ${await toneStarted(p)}`);
+    await printSessionsAfter('when MiniDJ heard P', names.playing, async () => { await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45); });
+    await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70);
+    if (how === 'freeze') {
+      // The freeze tool refuses outside a test run, and that leaves MiniDJ as it was.
+      expect(runHelper(['test', 'freeze', '--exe', 'MiniDJ.exe', '--ms', '100'], jobHelper)).toEqual({ status: 1, json: { error: FREEZE_REFUSED } });
+      expect((await routingNow(app)).holding).toBe(true);
+    }
+    const recording = runHelperAsync(['test', 'gaps', '--loopback', 'Scream', '--hz', '440', '--seconds', '18', '--window-ms', '20'], 80000, jobHelper);
+    await sleep(1500);
+    // MiniDJ goes.
+    let wentAt: number;
+    let kill: TaskkillResult | null = null;
+    if (how === 'quit') {
+      const exited = app.waitForExit(); wentAt = Date.now();
+      await app.main('__minidj.bus.command({ cmd: "quit" })');
+      expect(await exited).toBe(0);
+      expect(cableStateJob()).toBe('disabled');
+    } else if (how === 'kill') {
+      wentAt = Date.now();
+      kill = spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+      await expect.poll(cableStateJob, { timeout: 5000 }).toBe('disabled');
+    } else {
+      freezer = freezeMiniDJ(FREEZE_MS);
+      const frozen = await freezer.frozen; wentAt = frozen.atMs;
+      say(`test freeze: ${JSON.stringify(frozen)}`);
+      expect(frozen.frozen.length).toBeGreaterThan(0); expect(frozen.threads).toBeGreaterThan(0);
+      await expect.poll(cableStateJob, { timeout: 8000 }).toBe('disabled');
+    }
+    const offMs = Date.now() - wentAt;
+    // P stops; half a second later L starts again (for the freeze, while MiniDJ is still frozen).
+    await sleep(Math.max(0, wentAt + P_STOPS_AFTER_MS[how] - Date.now()));
+    const pStoppedAt = Date.now(); p.kill(); await sleep(500);
+    const lStartedAt = Date.now(); const again = play(late); say(`L started again: ${await toneStarted(again)}`);
+    const r = await recording; expect(r.status).toBe(0);
+    const rec = r.json as GapRecording;
+    const before = loudestBetween(rec, rec.startedAtMs, wentAt);
+    const pBack = firstHeard(rec, { fromMs: wentAt });
+    const between = loudestBetween(rec, pStoppedAt + 200, lStartedAt);
+    const lBack = firstHeard(rec, { fromMs: lStartedAt });
+    say(`MiniDJ ${how}: the cable read off ${offMs} ms after; P was first heard on Scream ${pBack === null ? 'never' : `${pBack - wentAt} ms after`}; L, started ${lStartedAt - wentAt} ms after, was first heard ${lBack === null ? 'never' : `${lBack - lStartedAt} ms after its start`}; before: ${before.windows} windows, loudest ${before.db.toFixed(1)} dB; between P and L: loudest ${between.db.toFixed(1)} dB`);
+    expect(before.windows).toBeGreaterThanOrEqual(25); expect(before.db).toBeLessThan(-70);
+    expect(between.db).toBeLessThan(-70);
+    expect(pBack).not.toBeNull(); expect(pBack!).toBeLessThan(pStoppedAt); expect(pBack! - wentAt).toBeLessThan(5000);
+    expect(lBack).not.toBeNull(); expect(lBack! - lStartedAt).toBeLessThan(5000);
+    if (how !== 'freeze') {
+      // That L's figure could have failed: Windows still remembered L's route. Switched on, the cable takes L by itself,
+      // onto the cable itself, while Scream stays the default (so it is L's own route, not a default that moved).
+      runJob('audio', 'cable', 'on'); await expect.poll(cableStateJob, { timeout: 15000 }).toBe('active');
+      await expect.poll(() => onScreamJob(440), { timeout: 10000 }).toBeLessThan(-70);
+      printSessions('with the cable switched on by the test', names.late);
+      expect(defaultsNow().renderName).toContain('Scream');
+      expect(activeDevices(names.late)).toEqual([expect.stringContaining('CABLE Input')]);
+      runJob('audio', 'route', 'clear', '--exe', names.late);
+      runJob('audio', 'cable', 'off'); await expect.poll(cableStateJob, { timeout: 15000 }).toBe('disabled');
+    }
+    if (how === 'quit') {
+      // MiniDJ switched the cable off itself; its guard did nothing.
+      expect(await app.guardLog()).not.toContain('cable-off');
+    }
+    if (how === 'kill') {
+      say(`taskkill /F /T /IM MiniDJ.exe: ${kill!.error ? `could not run (${kill!.error.message})` : `exit ${kill!.status}`}: ${clip(`${kill!.stdout ?? ''}${kill!.stderr ?? ''}`.trim(), 2000)}`);
+      expect(kill!.error).toBeUndefined(); expect(killedMiniDJ(kill!), 'taskkill ended MiniDJ itself').toBe(true);
+      const ended = await Promise.race([app.waitForExit().then((code) => `exit code ${code}`), sleep(10000).then(() => null)]);
+      say(`the app's process: ${ended ?? 'still running 10 s after the kill'}`); expect(ended).not.toBeNull();
+      expect(guardEvents(await app.guardLog())).toContainEqual({ event: 'cable-off', reason: 'parent' });
+    }
+    if (how === 'freeze') {
+      const done = await freezer!.done; freezer = null;
+      say(`test freeze ended: exit ${done.status}, ${JSON.stringify(done.resumed)}`);
+      expect(done.status).toBe(0); expect(done.resumed).not.toBeNull();
+      const thawedAt = done.resumed!.atMs;
+      // After the thaw MiniDJ takes the music back by its usual rules: it holds the cable again within 15 s and takes L, still playing.
+      await expect.poll(async () => (await routingNow(app)).holding, { timeout: Math.max(2000, thawedAt + 15000 - Date.now()) }).toBe(true);
+      const holdMs = Date.now() - thawedAt;
+      say(`after the thaw: MiniDJ held the cable ${holdMs} ms after it`);
+      expect(holdMs).toBeLessThan(15000);
+      // MiniDJ is still muted (its probe measures after the mute, so it would read silence): L through MiniDJ shows as
+      // Scream falling silent; unmuted, MiniDJ hears L and Scream plays MiniDJ's output.
+      await printSessionsAfter('after the thaw, when Scream fell silent', names.late, async () => { await expect.poll(() => onScreamJob(440), { timeout: 15000 }).toBeLessThan(-70); });
+      await app.dispatch({ id: 'music_mute', phase: 'down' });
+      await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
+      await expect.poll(() => onScreamLevelJob()).toBeGreaterThan(-30);
+      const exited = app.waitForExit(); await app.main('__minidj.bus.command({ cmd: "quit" })'); await exited;
+      expect(cableStateJob()).toBe('disabled');
+      const events = guardEvents(await app.guardLog());
+      expect(events).toContainEqual({ event: 'cable-off', reason: 'heartbeat' }); expect(events).not.toContainEqual({ event: 'cable-off', reason: 'parent' });
+    }
+    h = null; await app.close();
+  } finally {
+    if (freezer) {
+      // A test that failed during the freeze: MiniDJ is ended by force (a suspended process can still be ended), and the freezer runs out by itself.
+      spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { timeout: 15000, windowsHide: true });
+      await Promise.race([freezer.done, sleep(FREEZE_MS + 30000)]);
+    }
+    await closeLeftOpen(h);
+    // The players' routes are cleared while they still play: `route clear --exe` finds a program by its sound
+    // sessions, which end with it.
+    for (const name of [names.late, names.playing]) runHelper(['audio', 'route', 'clear', '--exe', name], jobHelper);
+    for (const t of tones) t.kill();
+    // runHelper never throws, so nothing here can hide the test's own error.
+    if (runHelper(['audio', 'cable', 'status'], jobHelper).json?.render?.state !== 'disabled') runHelper(['audio', 'cable', 'off'], jobHelper);
+  }
+}
+
+test('MiniDJ quit: a routed app is back on the speakers within five seconds, and so is one started after MiniDJ has gone', async () => {
+  test.skip(!managed, 'the declined leg: MiniDJ may not use the cable');
+  test.setTimeout(200000);
+  await musicBackWhenGone('quit');
+});
+
+test('MiniDJ killed: a routed app is back on the speakers within five seconds, and so is one started after MiniDJ has gone', async () => {
+  test.skip(!managed, 'the declined leg: MiniDJ may not use the cable');
+  test.setTimeout(200000);
+  await musicBackWhenGone('kill');
+});
+
+test('MiniDJ frozen: a routed app is back on the speakers within five seconds, and so is one started while it is frozen; MiniDJ takes the music back when it thaws', async () => {
+  test.skip(!managed, 'the declined leg: MiniDJ may not use the cable');
+  test.setTimeout(200000);
+  await musicBackWhenGone('freeze');
 });
 
 // The brief's keypad test, in every leg: the keypad needs no cable. Besides the brief's checks: whether
