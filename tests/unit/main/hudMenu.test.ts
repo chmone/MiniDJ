@@ -154,3 +154,9 @@ test('the loop-end choice and the latch sit after Opacity, reflect the settings 
   expect((plain.find('When a loop ends').submenu as MenuItemConstructorOptions[]).map((m) => m.checked)).toEqual([true, false]);
   expect(plain.find('Hold effects stay on after a double press').checked).toBe(false);
 });
+
+test("the guide's labels follow the step sizes", () => {
+  const keys = guideKeys(sanitizeSettings({ steps: { eqDb: 3, bigEqDb: 9 } }));
+  expect(keys).toContainEqual({ key: '9', label: 'Highs +3 dB' }); expect(keys).toContainEqual({ key: '*+9', label: 'Highs +9 dB' });
+  expect(guideKeys(sanitizeSettings(null))).toContainEqual({ key: '9', label: 'Highs +1.92 dB' });
+});

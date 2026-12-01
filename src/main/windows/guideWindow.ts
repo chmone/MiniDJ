@@ -1,6 +1,6 @@
 import { BrowserWindow } from 'electron';
 import type { GuideKey } from '../../preload/ui';
-import { ACTION_LABELS } from '../../shared/actions';
+import { actionLabel } from '../../shared/actions';
 import { KEY_LAYERS, layerInUse } from '../../keys/layers';
 import { ENTER_LAYER_KEYS, KEYPAD_KEYS, STAR_LAYER_KEYS, type Settings } from '../../shared/settings';
 import type { Bus } from '../bus';
@@ -19,12 +19,12 @@ export function guideKeys(s: Settings): GuideKey[] {
   const star = KEY_LAYERS.find((l) => l.key === '*')!;
   const keys = KEYPAD_KEYS.map((key) => ({
     key,
-    label: key === '*' && s.musicKeys['*'] === 'none' && layerInUse(star, s) ? STAR_KEY_LABEL : ACTION_LABELS[s.musicKeys[key]],
+    label: key === '*' && s.musicKeys['*'] === 'none' && layerInUse(star, s) ? STAR_KEY_LABEL : actionLabel(s.musicKeys[key], s.steps),
   }));
   return [
     ...keys,
-    ...STAR_LAYER_KEYS.map((k) => ({ key: `*+${k}`, label: ACTION_LABELS[s.musicStarKeys[k]] })),
-    ...ENTER_LAYER_KEYS.map((k) => ({ key: `enter+${k}`, label: ACTION_LABELS[s.musicEnterKeys[k]] })),
+    ...STAR_LAYER_KEYS.map((k) => ({ key: `*+${k}`, label: actionLabel(s.musicStarKeys[k], s.steps) })),
+    ...ENTER_LAYER_KEYS.map((k) => ({ key: `enter+${k}`, label: actionLabel(s.musicEnterKeys[k], s.steps) })),
   ];
 }
 
