@@ -23,11 +23,11 @@ on:
 # The proofs run third-party driver tools as administrator; nothing here writes to the repository.
 permissions:
   contents: read
-# A newer push to the same branch makes an older run of these proofs pointless: it is cancelled, so the
-# newest commit gets the runners.
+# One run of these proofs at a time per branch: a run that has started finishes, and of the pushes made
+# meanwhile only the newest waits its turn (GitHub drops an older waiting run when a newer one arrives).
 concurrency:
   group: windows-proofs-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   proofs:
     runs-on: windows-latest
