@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { guideCutOff } from '../support/guideFit';
-import { launchApp, type AppHandle } from '../support/launch';
+import { launchApp } from '../support/launch';
 import { mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; import { testSignal } from '../support/wav';
 const wav = join(mkdtempSync(join(tmpdir(), 'minidj-')), 'signal.wav'); testSignal(wav);
 test('the HUD shows live values and stays out of the way', async () => {
@@ -254,28 +254,9 @@ test('the HUD and the guide have a look of their own: graphite, ivory, vermilion
   } finally { await h.close(); }
 });
 
-/**
- * Until the app has a recorder of its own on the bus (the wiring task makes it), the test plays its part: each
- * toggleRecording turns recording on or off, and while on, the time counts whole seconds as the recorder's does.
- * Once the app has one (its bus carries a recording state from the start), this does nothing.
- */
-const standInRecorder = (h: AppHandle) => h.main(`(() => {
-  const m = globalThis.__minidj; if (m.recorder || m.bus.appState.record) return;
-  let on = false, seconds = 0, timer;
-  const say = () => m.bus.setRecord({ on, seconds, file: on ? 'MiniDJ 2026-12-01 21-05-09.wav' : null, reason: null });
-  m.bus.on('command', (c) => {
-    if (c.cmd !== 'toggleRecording') return;
-    on = !on; seconds = 0; clearInterval(timer);
-    if (on) timer = setInterval(() => { seconds++; say(); }, 1000);
-    say();
-  });
-  say();
-})()`);
-
 test('the REC mark: grey at rest, vermilion with the time while recording, a click toggles it, and the input name is gone', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'minidj-music-')); const h = await launchApp({ fakeCapture: wav, env: { MINIDJ_MUSIC_DIR: dir } }); const hud = await h.windowByPath('/hud/');
   try {
-    await standInRecorder(h);
     const mark = hud.getByTestId('rec-mark'); const colour = () => mark.evaluate((el) => getComputedStyle(el).color);
     await expect(hud.getByTestId('status-text')).toHaveText('PLAYING', { timeout: 10000 });
     await expect(mark).toHaveText('○ REC'); expect(await colour()).toBe('rgb(163, 154, 139)'); await expect(hud.getByTestId('footer-marks')).not.toContainText('Fake');

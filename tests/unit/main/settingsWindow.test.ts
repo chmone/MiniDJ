@@ -19,7 +19,7 @@ const { SettingsWindow, settingsWindowOptions, SETTINGS_TITLE } = await import('
 const { Bus } = await import('../../../src/main/bus');
 const { SettingsStore } = await import('../../../src/main/settingsStore');
 
-const INFO = { version: '1', windows: false, inputs: [], outputs: [], outputMissing: false, apps: [], appsListable: false, displays: [], cornerHudFile: false };
+const INFO = { version: '1', windows: false, inputs: [], outputs: [], outputMissing: false, outputFailed: false, inUse: null, apps: [], appsListable: false, displays: [], cornerHudFile: false };
 function rig() {
   FakeWin.made.length = 0; const store = new SettingsStore(mkdtempSync(join(tmpdir(), 'minidj-sw-'))); const bus = new Bus(store);
   const hooks: { loaded?: () => void }[] = []; const link = { attach: (_wc: unknown, h: { loaded?: () => void } = {}) => void hooks.push(h) };

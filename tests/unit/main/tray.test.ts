@@ -13,7 +13,7 @@ test('the tray menu: the HUD and Settings, Go Live, recording, the keypad, then 
   expect(on[0]!.label).toBe('Show HUD'); expect(on.find((i) => i.command?.cmd === 'stopRecording')!.label).toBe('Stop recording');
   expect(on.find((i) => i.label === 'Keypad keys')).toMatchObject({ type: 'checkbox', checked: false }); expect(on.some((i) => /\d:\d\d/.test(i.label))).toBe(false);
 });
-const playing = (): AppState => ({ ...state(true), engine: { seq: 1, audioFlowing: true, input: { status: 'ok', label: 'CABLE Output', fillMs: 80, underruns: 0 }, music: { gainDb: 0, muted: false, clutched: false, fadedOut: false, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, peakDb: [-20, -20] } } });
+const playing = (): AppState => ({ ...state(true), engine: { seq: 1, audioFlowing: true, input: { status: 'ok', fillMs: 80, underruns: 0 }, music: { gainDb: 0, muted: false, clutched: false, fadedOut: false, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, peakDb: [-20, -20] } } });
 test('the tooltip says what the music is doing', () => {
   expect(trayToolTip(state(true))).toBe('MiniDJ · STARTING');
   expect(trayToolTip(playing())).toBe('MiniDJ · PLAYING');

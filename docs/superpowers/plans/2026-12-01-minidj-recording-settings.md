@@ -2942,3 +2942,46 @@ The design's rulings R-r1 to R-r27 and the draft's R7.1 to R7.5 stand. These wer
 
 (None yet.)
 
+## Whole-step review and its fix wave
+
+The whole-step review found no Critical findings, three Important and nine Minor, and three flaky tests. One fix wave
+answered them all.
+
+**Each finding, and what changed**
+
+- **I-1, a chosen output that fails while Windows still lists it was never noticed.** `src/engine/output.ts` watches it: the audio context's `error` event, a refused switch to it, or 2 s without sound on it while the context runs each play the Windows default at once. The context never restarts on the failed device. The device is tried again on a device change or a new choice. An error on the Windows default is retried each second. The lists carry `outputFailed`, and the Sound section marks the device "(not working)".
+- **I-2, a recording at a Windows session end kept a short header.** The session-end handler ends it after the cable step, before returning. The waiting sound is written and the header counts it all. The file closes without an fsync.
+- **I-3, an input other than VB-CABLE silenced Spotify.** Routing holds the cable only while the input setting is the cable's (`listensToCable`). With another input it lets go and takes nothing, and the Sound section says Spotify plays straight to the speakers. Back on the cable, routing works as before.
+- **M-1, a record command lost while a new engine window loads.** Each new engine page's first report asks it to record again (as R-p30).
+- **M-2, WAV writer edge cases.** A failed header write closes and removes its file. Sizes count whole frames, and a short write's stray bytes are cut off. Part names take ` (2)` like the first file. The failure box names every part.
+- **M-3, the Corner HUD file's text in the message box.** Only F-key names are listed, at most twelve plus a count. The monitor is copied up to Monitor 16. The byte-order mark is an escape.
+- **M-4, a letter or F12 held as the letter preset came on could lose its release.** The hook hands the decider every press of the preset's 17 keys. It reads modifiers only for a new press while the chords are on. A release-all keeps the letters that passed.
+- **M-5, input device names in the log and the AppState.** The log says "the cable" or "the chosen input". The AppState carries the engine state without the input's name. "Now in use" comes on the settings window's own channel (`EngineDevices.inUse`, `SettingsInfo.inUse`).
+- **M-6, fallbacks send Spotify to the Windows default.** No change; see the rulings.
+- **M-7, a recording that cannot start is reported only in the settings window.** No change; see the rulings.
+- **M-8, file calls on the main thread.** Every file call of a recording is asynchronous, one at a time, in order, each write at a fixed position (R-p9). The session end alone stays synchronous (I-2).
+- **M-9, cleanups.** The unused step constants and the HUD test's stand-in recorder are gone. The HUD menu reads `Macro keys: Ctrl + keypad, Ctrl+Home, F13 to F24`.
+- **Flaky tests.** `keys.spec` waits for the engine's first state. `livePanel.spec` waits for the closed page, and treats a click that closes its own page as done. `routing.spec`'s session-end test delays the Corner HUD check and counts only cable commands, with 2 s of margin. The settings and live-panel window lookups skip a window whose page is being destroyed, which failed about one run in ten here.
+
+**The controller's rulings**
+
+- **I-1:** play on the Windows default at once, say so in the settings window, and retry on a device change. The user must never hear nothing because of the chosen output.
+- **I-2:** the session-end path finishes the recording before it returns.
+- **I-3:** with an input other than the cable, routing sends no apps into the cable and gives back what it holds. The Sound section says so. Choosing the cable again restores routing.
+- **M-1:** ask the new engine to record again once it reports.
+- **M-6:** kept as it is. Giving Spotify back means back to normal Windows playback, and the hand-over's README will say so.
+- **M-7:** the earlier ruling stands: no message box over a game.
+- **M-8:** asynchronous and in order, keeping R-p9.
+
+**The fix wave's own rulings**, each with its cost if wrong
+
+- **F-1 "Another input" goes by the input setting, also in a test run.** A setting change reaches the engine as at start, so a test run's engine keeps hearing `MINIDJ_INPUT_MATCH`. *Cost:* a typed setting naming the cable other than "CABLE Output" or "VB-Audio Virtual Cable" counts as another input.
+- **F-2 2 s without sound on a running chosen device counts as a failure too.** *Cost:* a device that is slow to start is marked not working until the next device change.
+- **F-3 Any device change Windows reports retries the device, with no back-off.** *Cost:* a device that keeps failing gives a short gap at each retry.
+- **F-4 The input's name stays in the engine's state to the main process (`bus.engineState`), and is stripped from the AppState.** The runner's checks, in another wave's file, read it there. *Cost:* the name is held in the main process's memory, and never logged or saved.
+- **F-5 M-1 asks again for the recording only, as ruled.** *Cost:* Play on, step and feel changes made while a new engine window loads wait for the next change.
+- **F-6 A release-all keeps passed letters.** *Cost:* after a desktop switch that ate a passed letter's key-up, its next press cannot be a chord.
+- **F-7 A stop waits at most 1 s, from its call, for every file still closing before quitting gives the music back.** That includes a file stopped just before. *Cost:* on a slower disk at quit, the header can be up to 10 s short, as after a crash.
+- **F-8 30 s of sound waiting for the disk stops the recording as "could not be written".** *Cost:* a disk that comes back after a longer pause loses the rest of that recording.
+- **F-9 G-key names in the Corner HUD's file that are not F keys are left out of its message.** *Cost:* such a name goes unmentioned.
+

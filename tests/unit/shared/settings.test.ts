@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { DEFAULT_FEEL, DEFAULT_STEPS } from '../../../src/shared/actions';
-import { DEFAULT_SETTINGS, ENTER_LAYER_KEYS, isLoopEnd, KEYPAD_KEYS, LOOP_ENDS, MACRO_KEYS, STAR_LAYER_KEYS, sanitizeSettings } from '../../../src/shared/settings';
+import { DEFAULT_SETTINGS, ENTER_LAYER_KEYS, isLoopEnd, KEYPAD_KEYS, listensToCable, LOOP_ENDS, MACRO_KEYS, STAR_LAYER_KEYS, sanitizeSettings } from '../../../src/shared/settings';
 test('garbage becomes defaults', () => { for (const raw of [null, 5, 'x', [], { hud: 7, musicKeys: 'no', feel: null }]) expect(sanitizeSettings(raw)).toEqual(DEFAULT_SETTINGS); });
 test('valid fields survive and invalid ones are replaced one by one', () => {
   const s = sanitizeSettings({ hud: { view: 'compact', opacity: 7, corner: 'top', x: 10, y: 'a' }, macroKeys: true, musicKeys: { '8': 'clutch', '9': 'explode' }, feel: { tapSeconds: 99, holdDelaySeconds: 0.5 }, routedApps: ['a.exe', '', 3] });
@@ -137,4 +137,9 @@ test('MiniDJ itself is never one of the apps sent through MiniDJ', () => {
 test('the two loop ends are the only ones there are', () => {
   expect(LOOP_ENDS).toEqual(['rejoin', 'continue']); for (const e of LOOP_ENDS) expect(isLoopEnd(e)).toBe(true);
   for (const bad of ['sometimes', '', 'Rejoin', null, undefined, 1]) expect(isLoopEnd(bad)).toBe(false);
+});
+test('the cable is the input when the setting names it: the default, the full device name, or the cable by its family name', () => {
+  for (const m of ['CABLE Output', 'cable output', 'CABLE Output (VB-Audio Virtual Cable)', 'VB-Audio Virtual Cable']) expect(listensToCable(m), m).toBe(true);
+  for (const m of ['Microphone (USB Mic)', 'Line In (Realtek Audio)', 'Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)', 'CABLE-A Output (VB-Audio Cable A)', 'Fake Audio Input 1']) expect(listensToCable(m), m).toBe(false);
+  expect(listensToCable(DEFAULT_SETTINGS.musicInputMatch)).toBe(true);
 });

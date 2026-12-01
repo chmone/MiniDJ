@@ -4,8 +4,9 @@ import { panelStatus } from '../../src/renderer/live/words';
 import type { LiveState, StreamSettings } from '../../src/shared/stream';
 import { launchApp, type AppHandle } from '../support/launch';
 
-const byPage = (part: string) => `BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes("/${part}/"))`;
-const count = (part: string) => `BrowserWindow.getAllWindows().filter(w => w.webContents.getURL().includes("/${part}/")).length`;
+// A window being destroyed can still be listed, its page gone first: it is skipped (reading the page throws "Object has been destroyed").
+const byPage = (part: string) => `BrowserWindow.getAllWindows().find(w => !w.isDestroyed() && !w.webContents.isDestroyed() && w.webContents.getURL().includes("/${part}/"))`;
+const count = (part: string) => `BrowserWindow.getAllWindows().filter(w => !w.isDestroyed() && !w.webContents.isDestroyed() && w.webContents.getURL().includes("/${part}/")).length`;
 const PANEL = byPage('live'); const ENGINE = byPage('engine');
 const URL1 = 'https://test-abcd1234.trycloudflare.com', LAN = 'http://192.168.1.23:47474/';
 const STREAM: StreamSettings = { kbps: 256, cap: 25, lan: true, dj: 'MiniDJ' };
@@ -119,8 +120,11 @@ test('Escape and × close the panel, and closing it sends nothing', async () => 
     // The window closes on the key going down, so the press itself may find its page gone.
     await panel.keyboard.press('Escape').catch(() => {});
     await expect.poll(() => h.main<number>(count('live')), { timeout: 3000 }).toBe(0);
+    // Playwright too has seen that page go, so the next panel found is the new one.
+    const first = panel; await expect.poll(() => first.isClosed(), { timeout: 3000 }).toBe(true);
     panel = await openPanel(h); await expect(panel.getByTestId('live-root')).toBeVisible();
-    await panel.getByTestId('live-close').click();
+    // The click closes the page it is in, so the click itself may find its page gone: then the page must be closed.
+    const second = panel; await second.getByTestId('live-close').click().catch(async () => { await expect.poll(() => second.isClosed(), { timeout: 3000 }).toBe(true); });
     await expect.poll(() => h.main<number>(count('live')), { timeout: 3000 }).toBe(0);
     expect(await commands(h)).toEqual([{ cmd: 'showLivePanel' }, { cmd: 'showLivePanel' }]);
   } finally { await h.close(); }

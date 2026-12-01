@@ -46,6 +46,22 @@ test('quitting while recording closes the file with everything in its header', a
   expect(f.dataSize).toBe(f.fileSize - 44); expect(f.riffSize).toBe(f.fileSize - 8); expect(f.dataSize / 192000).toBeGreaterThanOrEqual(2);
 });
 
+// The whole-step review, I-2: at the end of the Windows session no shutdown step runs, and a recording's header stayed up to 10 s short.
+test('Windows ending the session while recording finishes the file before the handler returns: its header counts everything recorded', async () => {
+  const dir = music(); const data = mkdtempSync(join(tmpdir(), 'minidj-data-')); const h = await launchApp({ fakeCapture: wav, env: { MINIDJ_MUSIC_DIR: dir, MINIDJ_USER_DATA: data } });
+  try {
+    await flowing(h); await command(h, 'startRecording'); await secondsAtLeast(h, 2);
+    // Under 10 s in, the header has not been brought up to date yet: only the end of the session can.
+    await h.main('BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes("/hud/")).emit("session-end", { reasons: ["shutdown"] })');
+    // A chunk whose write was under way as the session ended is counted, and lands a moment later as the app ends.
+    const [file] = readdirSync(join(dir, 'MiniDJ', 'Recordings')); const path = join(dir, 'MiniDJ', 'Recordings', file!);
+    await expect.poll(() => { const w = readWav(path); return w.fileSize - 44 - w.dataSize; }, { timeout: 5000 }).toBe(0);
+    const f = readWav(path); expect(f.riffSize).toBe(f.fileSize - 8); expect(f.dataSize / 192000).toBeGreaterThanOrEqual(2);
+    expect((await recordOf(h))!.on).toBe(false);
+    expect(readFileSync(join(data, 'minidj.log'), 'utf8')).toContain(` INFO Recording stopped as Windows ended the session: ${file}`);
+  } finally { await h.close(); }
+});
+
 test('a recordings folder that cannot be made: nothing starts, the reason is given, and the music goes on', async () => { // Review Focus 1
   const base = music(); writeFileSync(join(base, 'MiniDJ'), 'a file where the folder should be');
   const h = await launchApp({ fakeCapture: wav, env: { MINIDJ_MUSIC_DIR: base } });
@@ -65,6 +81,17 @@ test('a sound engine that restarts while recording goes on in the same file', as
   } finally { await h.close(); }
   const files = readdirSync(join(dir, 'MiniDJ', 'Recordings')); expect(files).toHaveLength(1);
   expect(readWav(join(dir, 'MiniDJ', 'Recordings', files[0]!)).dataSize / 192000).toBeGreaterThanOrEqual(4);
+});
+
+// The whole-step review, M-1: a recording started while a new engine page was still starting showed ● REC 0:00 and recorded nothing.
+test('a recording started the moment MiniDJ starts records once the engine page has started', async () => {
+  const dir = music(); const h = await launchApp({ fakeCapture: wav, env: { MINIDJ_MUSIC_DIR: dir } });
+  try {
+    // As REC pressed as MiniDJ starts with Windows: the engine window is there, its page usually not listening yet.
+    await command(h, 'startRecording'); await secondsAtLeast(h, 2);
+    await command(h, 'stopRecording');
+  } finally { await h.close(); }
+  const [file] = readdirSync(join(dir, 'MiniDJ', 'Recordings')); expect(readWav(join(dir, 'MiniDJ', 'Recordings', file!)).dataSize / 192000).toBeGreaterThanOrEqual(2);
 });
 
 test('the record key starts and stops a recording, and Open the recordings folder makes it and asks for it', async () => {

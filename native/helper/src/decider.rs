@@ -124,12 +124,15 @@ impl Decider {
 
     /// Forgets every held key and the Enter and `*` layers, for when key-ups may have been lost.
     /// Returns a release for each held key that was reported, with the modifiers of its press, and
-    /// for each held letter chord, with `MOD_LETTER`. Armed letter chords stay armed.
+    /// for each held letter chord, with `MOD_LETTER`. Armed letter chords stay armed. A letter of the
+    /// preset (or F12) whose press passed is kept: its release must still reach the program in front,
+    /// and if that key-up was lost, its next press passes as a repeat would (it cannot be a chord).
     pub fn release_all(&mut self) -> Vec<KeyOut> {
         self.enter_swallowed = false;
         self.star_swallowed = false;
         let keys = self.down.drain().filter_map(|(key, p)| p.emitted_mods.map(|mods| KeyOut { key, mods, down: false }));
-        let chords = self.letters_down.drain().filter_map(|(_, h)| h.chord.map(|key| KeyOut { key, mods: MOD_LETTER, down: false }));
+        let chords: Vec<KeyOut> = self.letters_down.values().filter_map(|h| h.chord.map(|key| KeyOut { key, mods: MOD_LETTER, down: false })).collect();
+        self.letters_down.retain(|_, h| !h.swallow);
         keys.chain(chords).collect()
     }
 
@@ -190,17 +193,25 @@ impl Decider {
     pub fn letters_on(&self) -> bool { self.config.letters && self.config.switch_on }
 
     /// Whether the hook must hand `letter` this key, one `identify` does not know: a letter of the
-    /// preset or F12 while the letter chords are on, and any key `letter` saw go down and not yet up,
-    /// so that its repeats and its release go the way its press went, also once the chords are off.
-    /// The hook reads the modifiers of no other key, every letter while the chords are off included.
+    /// preset or F12, whatever the letter chords' state, so that every press of theirs is remembered
+    /// and its repeats and its release go the way the press went however the preset changes
+    /// meanwhile: a key that went down to the program in front always comes up there too.
     pub fn wants_letter(&self, vk: u32) -> bool {
-        self.letters_down.contains_key(&vk) || (self.letters_on() && (vk == VK_F12 || letter_key(vk).is_some()))
+        vk == VK_F12 || letter_key(vk).is_some() || self.letters_down.contains_key(&vk)
+    }
+
+    /// Whether `letter` needs the modifiers for this event: only for a new press while the letter
+    /// chords are on (a repeat and a release go the way their press went). The hook reads them for
+    /// nothing else, every letter while the chords are off included.
+    pub fn letter_reads_mods(&self, vk: u32, down: bool) -> bool {
+        down && self.letters_on() && !self.letters_down.contains_key(&vk)
     }
 
     /// Decides a letter of the preset or F12. While the letter chords are on, F12 pressed with exactly
     /// Ctrl and Alt arms or disarms them; once armed, a letter pressed with exactly Ctrl and Alt is its
     /// keypad key, reported with `MOD_LETTER` whatever Num Lock says. A repeat, and the release whatever
-    /// the modifiers are by then, go the way the press went. Anything else passes.
+    /// the modifiers are by then, go the way the press went. Anything else passes, and is remembered.
+    /// `mods` counts only where `letter_reads_mods` says so (the hook gives 0 elsewhere).
     pub fn letter(&mut self, vk: u32, down: bool, mods: u8) -> LetterDecision {
         if !down {
             return match self.letters_down.remove(&vk) {
@@ -525,15 +536,155 @@ pub fn letters_line(armed: bool) -> String {
     assert_eq!(d.set_config(lcfg(false)), Some(false)); assert_eq!(d.set_config(lcfg(false)), None);
     assert_eq!(d.set_config(lcfg(true)), None); assert_eq!(d.letter(QV, true, CA), NONE);
   }
-  #[test] fn the_hook_hands_over_the_preset_keys_only_while_it_is_on_and_the_releases_it_owes() {
+  #[test] fn the_hook_hands_over_every_preset_key_and_reads_modifiers_only_for_a_new_press_while_the_chords_are_on() {
+    // The whole-step review, M-4: every press of the preset's keys is remembered, but no modifier is read while the chords are off.
     let mut d = Decider::new(false); d.set_config(lcfg(false));
-    assert!(!d.wants_letter(QV) && !d.wants_letter(F12)); // the preset off: a letter is not even read
-    let mut off = lcfg(true); off.switch_on = false; d.set_config(off); assert!(!d.wants_letter(QV) && !d.wants_letter(F12)); // R-p8
-    d.set_config(lcfg(true));
     assert!(d.wants_letter(QV) && d.wants_letter(GV) && d.wants_letter(F12)); assert!(!d.wants_letter(0x4A) && !d.wants_letter(0x7A)); // J, F11
+    assert!(!d.letter_reads_mods(QV, true) && !d.letter_reads_mods(F12, true)); // the preset off
+    let mut off = lcfg(true); off.switch_on = false; d.set_config(off); assert!(!d.letter_reads_mods(QV, true) && !d.letter_reads_mods(F12, true)); // R-p8
+    d.set_config(lcfg(true));
+    assert!(d.letter_reads_mods(QV, true) && d.letter_reads_mods(F12, true) && !d.letter_reads_mods(QV, false));
+    d.letter(QV, true, 0); assert!(!d.letter_reads_mods(QV, true)); d.letter(QV, false, 0); assert!(d.letter_reads_mods(QV, true)); // a repeat is not read
     let mut d = armed(false); d.letter(QV, true, CA); d.set_config(lcfg(false)); // the preset off, the keypad switch still on
-    assert!(d.wants_letter(QV) && !d.wants_letter(GV));
-    assert_eq!(d.letter(QV, false, 0).emit, out(KeyId::Kp(9), MOD_LETTER, false)); assert!(!d.wants_letter(QV));
+    assert_eq!(d.letter(QV, false, 0).emit, out(KeyId::Kp(9), MOD_LETTER, false));
     assert_eq!(letters_line(true), r#"{"lettersArmed":true}"#); assert_eq!(letters_line(false), r#"{"lettersArmed":false}"#);
+  }
+  #[test] fn a_letter_or_f12_pressed_while_the_chords_are_off_keeps_passing_however_the_preset_changes_while_it_is_held() { // M-4
+    for preset_off in [true, false] {
+      let off = |d: &mut Decider| { if preset_off { d.set_config(lcfg(false)); } else { let mut c = lcfg(true); c.switch_on = false; d.set_config(c); } };
+      // A letter held from before the preset came on, then Ctrl+Alt+F12 arming it, then Ctrl and Alt with the letter's repeat.
+      let mut d = Decider::new(false); off(&mut d);
+      assert_eq!(d.letter(QV, true, 0), NONE, "{preset_off}"); // as the hook gives it: no modifiers read
+      d.set_config(lcfg(true)); assert_eq!(d.letter(F12, true, CA).armed, Some(true)); d.letter(F12, false, 0);
+      assert_eq!(d.letter(QV, true, CA), NONE, "{preset_off}"); // its repeat is no chord
+      assert_eq!(d.letter(QV, false, CA), NONE, "{preset_off}"); // and its release reaches the program in front
+      assert!(d.letter(QV, true, CA).swallow); d.letter(QV, false, 0); // a new press is a chord
+      // F12 held from before: its repeat with Ctrl and Alt neither arms nor disarms, and its release passes.
+      let mut d = Decider::new(false); off(&mut d);
+      assert_eq!(d.letter(F12, true, 0), NONE); d.set_config(lcfg(true));
+      assert_eq!(d.letter(F12, true, CA), NONE, "{preset_off}"); assert_eq!(d.letter(F12, false, CA), NONE, "{preset_off}");
+      assert_eq!(d.letter(F12, true, CA).armed, Some(true));
+    }
+  }
+  #[test] fn a_release_all_keeps_a_letter_that_passed_so_its_release_still_passes() { // M-4
+    let mut d = armed(false);
+    assert_eq!(d.letter(QV, true, 0), NONE); assert_eq!(d.letter(GV, true, CA).emit, out(KeyId::KpMul, MOD_LETTER, true));
+    assert_eq!(d.release_all(), vec![KeyOut { key: KeyId::KpMul, mods: MOD_LETTER, down: false }]); // the chord ends; the passed letter stays
+    assert_eq!(d.letter(QV, true, CA), NONE); assert_eq!(d.letter(QV, false, CA), NONE);
+    assert_eq!(d.letter(GV, false, 0), NONE); // the chord's release was given already, and its key-up passes
+  }
+
+  /// A small, fixed random source for the randomized check below.
+  struct Rng(u64);
+  impl Rng {
+    fn next(&mut self) -> u64 { self.0 ^= self.0 << 13; self.0 ^= self.0 >> 7; self.0 ^= self.0 << 17; self.0 }
+    fn below(&mut self, n: u64) -> u64 { self.next() % n }
+    fn chance(&mut self, pct: u64) -> bool { self.below(100) < pct }
+  }
+  #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)] enum Phys { Key(KeyId), Vk(u32) }
+
+  /// Drives the decider as the hook does, after the whole-step review's fuzz: keypad and macro keys through `key`, the preset's
+  /// letters and F12 through `letter` (with modifiers only where `letter_reads_mods` says), a configuration that turns the
+  /// switch off releasing everything first (as `configure` does), Num Lock, and release-all (a desktop switch). It checks that
+  /// every reported press gets exactly one release with the same key and modifiers, nothing passed is reported, nothing stays
+  /// reported once every key is up, and a press the program in front received never has its release swallowed: for the
+  /// preset's keys always (M-4); for keypad keys except after a release-all forgot them (older than this step, not judged).
+  #[test] fn a_randomized_check_pairs_every_press_and_never_swallows_the_release_of_a_letter_that_passed() {
+    const KEYPAD: [KeyId; 16] = [KeyId::Kp(0), KeyId::Kp(1), KeyId::Kp(2), KeyId::Kp(3), KeyId::Kp(4), KeyId::Kp(5), KeyId::Kp(6), KeyId::Kp(7),
+      KeyId::Kp(8), KeyId::Kp(9), KeyId::KpDot, KeyId::KpDiv, KeyId::KpMul, KeyId::KpSub, KeyId::KpAdd, KeyId::KpEnter];
+    let config = |r: &mut Rng| -> Config {
+      let mut entries: Vec<Entry> = KEYPAD.iter().filter(|_| r.chance(60)).map(|&key| Entry { key, mods: 0, num_lock_off: true }).collect();
+      if r.chance(50) {
+        let plain: Vec<KeyId> = entries.iter().map(|e| e.key).collect();
+        entries.extend(plain.into_iter().map(|key| Entry { key, mods: MOD_CTRL, num_lock_off: false }));
+        if r.chance(70) { entries.push(Entry { key: KeyId::Home, mods: MOD_CTRL, num_lock_off: false }); }
+        for n in 13..=15u8 { if r.chance(60) { entries.push(Entry { key: KeyId::F(n), mods: 0, num_lock_off: false }); } }
+      }
+      Config { switch_on: r.chance(85), entries, letters: r.chance(60) }
+    };
+    let mut phys: Vec<Phys> = KEYPAD.iter().map(|k| Phys::Key(*k)).collect();
+    phys.extend([Phys::Key(KeyId::Home), Phys::Key(KeyId::F(13)), Phys::Key(KeyId::F(14)), Phys::Key(KeyId::F(15))]);
+    phys.extend([b'Q', b'A', b'G', b'T', b'W', b'K'].iter().map(|c| Phys::Vk(u32::from(*c))));
+    phys.push(Phys::Vk(F12));
+    type Reported = HashMap<Phys, KeyOut>;
+    type Cleared = std::collections::HashSet<Phys>;
+    /// One reported line: a press must be new, a release must match its press.
+    fn check(seed: u64, emit: Option<KeyOut>, src: Phys, reported: &mut Reported, reports: &mut u64) {
+      let Some(o) = emit else { return };
+      *reports += 1;
+      if o.down { assert!(reported.insert(src, o).is_none(), "seed {seed}: a second press reported for {src:?}"); }
+      else {
+        let had = reported.remove(&src).unwrap_or_else(|| panic!("seed {seed}: a release with no press for {src:?}"));
+        assert_eq!((had.key, had.mods), (o.key, o.mods), "seed {seed}: a release unlike its press for {src:?}");
+      }
+    }
+    /// A release-all, as a desktop switch or a configuration turning the switch off brings it: the keypad keys held are forgotten.
+    fn released_all(seed: u64, d: &mut Decider, down: &HashMap<Phys, bool>, cleared: &mut Cleared, reported: &mut Reported, reports: &mut u64) {
+      for k in down.keys() { if matches!(k, Phys::Key(_)) { cleared.insert(*k); } }
+      for o in d.release_all() {
+        let src = *reported.iter().find(|(_, v)| v.key == o.key && v.mods == o.mods).map(|(k, _)| k).expect("a release for something not reported");
+        check(seed, Some(o), src, reported, reports);
+      }
+    }
+    /// One key event, as the hook hands it over.
+    fn event(d: &mut Decider, p: Phys, go_down: bool, mods: u8) -> (bool, Option<KeyOut>) {
+      match p {
+        Phys::Key(k) => { let x = d.key(k, go_down, mods); (x.swallow, x.emit) }
+        Phys::Vk(vk) => {
+          // Every key of the preset is handed over; any other letter (K here) passes the hook untouched.
+          assert_eq!(d.wants_letter(vk), vk == F12 || letter_key(vk).is_some(), "{vk:#x}");
+          if !d.wants_letter(vk) { return (false, None); }
+          let given = if d.letter_reads_mods(vk, go_down) { mods } else { 0 };
+          let x = d.letter(vk, go_down, given); (x.swallow, x.emit)
+        }
+      }
+    }
+    let (mut presses, mut reports) = (0u64, 0u64);
+    for seed in 1..=60u64 {
+      let mut r = Rng(0x9E37_79B9_7F4A_7C15 ^ seed.wrapping_mul(0x2545_F491_4F6C_DD1D));
+      let mut d = Decider::new(r.chance(50)); let c = config(&mut r); d.set_config(c);
+      let mut down: HashMap<Phys, bool> = HashMap::new(); // whether its press reached the program in front
+      let mut cleared = Cleared::new();
+      let mut reported = Reported::new();
+      let mut mods = 0u8;
+      for _ in 0..20_000 {
+        let roll = r.below(1000);
+        if roll < 15 {
+          let c = config(&mut r);
+          if !c.switch_on { released_all(seed, &mut d, &down, &mut cleared, &mut reported, &mut reports); }
+          d.set_config(c);
+        } else if roll < 20 {
+          d.set_num_lock(r.chance(50));
+        } else if roll < 23 {
+          released_all(seed, &mut d, &down, &mut cleared, &mut reported, &mut reports);
+        } else if roll < 120 {
+          let bit = [MOD_CTRL, MOD_ALT, MOD_SHIFT, MOD_WIN][r.below(4) as usize];
+          if r.chance(if bit == MOD_WIN { 20 } else { 50 }) { mods |= bit; } else { mods &= !bit; }
+        } else {
+          let p = phys[r.below(phys.len() as u64) as usize];
+          let is_down = down.contains_key(&p);
+          let go_down = if is_down { r.chance(40) } else { true }; // a repeat, or the release
+          let (swallow, emit) = event(&mut d, p, go_down, mods);
+          assert!(emit.is_none() || swallow, "seed {seed}: reported but passed: {p:?}");
+          check(seed, emit, p, &mut reported, &mut reports);
+          if go_down {
+            if !is_down { presses += 1; down.insert(p, !swallow); }
+          } else {
+            let passed = down.remove(&p).unwrap();
+            let was_cleared = cleared.remove(&p);
+            // Keypad keys a release-all forgot can lose a key-up: the class older than this step, not judged here.
+            assert!(!(passed && swallow) || (matches!(p, Phys::Key(_)) && was_cleared), "seed {seed}: the program in front got {p:?} down but its release was swallowed");
+          }
+        }
+      }
+      for p in down.keys().copied().collect::<Vec<_>>() {
+        let (swallow, emit) = event(&mut d, p, false, mods);
+        let passed = down.remove(&p).unwrap();
+        assert!(!(passed && swallow) || (matches!(p, Phys::Key(_)) && cleared.contains(&p)), "seed {seed} (at the end): {p:?} stuck in the program in front");
+        check(seed, emit, p, &mut reported, &mut reports);
+      }
+      assert!(reported.is_empty(), "seed {seed}: left reported once every key was up: {reported:?}");
+    }
+    assert!(presses > 300_000 && reports > 100_000, "{presses} presses, {reports} lines"); // about 400,000 and 140,000
   }
 }

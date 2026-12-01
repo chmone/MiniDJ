@@ -17,6 +17,8 @@ export type EngineCommand =
   | { cmd: 'resume' }
   | { cmd: 'test:dropInput' }
   | { cmd: 'test:restoreInput' }
+  // Test mode only: as if the audio device in use reported an error.
+  | { cmd: 'test:outputError' }
   // What a loop's end does and whether hold effects latch, when they change.
   | { cmd: 'tape'; loopEnd: LoopEnd; holdLatch: boolean }
   // Streaming: encode the program bus at this quality, or stop (null).

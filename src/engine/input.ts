@@ -1,4 +1,5 @@
 import { createRing, type RingHandles } from '../shared/ring';
+import { listensToCable } from '../shared/settings';
 import type { InputStatus } from '../shared/state';
 import type { CoreInputState, ToCore } from './protocol';
 import type { WorkerReport, WorkerStart } from './input.worker';
@@ -14,6 +15,9 @@ export function pickInput(devices: DeviceInfo[], match: string): string | null {
 function matches(label: string, match: string): boolean {
   return match !== '' && label.toLowerCase().includes(match.toLowerCase());
 }
+
+/** How the log names an input: never by its name, which can carry a person's name ("Headset (Chris's AirPods)"). */
+const named = (label: string): string => (listensToCable(label) ? 'the cable' : 'the chosen input');
 
 // The DOM library has no types for this yet.
 declare class MediaStreamTrackProcessor {
@@ -175,7 +179,7 @@ export class InputCapture {
 
   /** The open input delivers no frames: closes it, and opens it again if it is still listed. */
   private reopenStalled(): void {
-    if (!this.stalled) console.warn(`input: "${this.current?.label ?? ''}" has delivered no sound for ${STALLED_AFTER_MS / 1000} s; opening it again`);
+    if (!this.stalled) console.warn(`input: ${named(this.current?.label ?? '')} has delivered no sound for ${STALLED_AFTER_MS / 1000} s; opening it again`);
     this.stalled = true;
     this.close();
     this.reconcile();
@@ -238,14 +242,14 @@ export class InputCapture {
         audio: { deviceId: { exact: deviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2 },
       });
     } catch (e) {
-      this.report(`could not open "${label}"`, e);
+      this.report(`could not open ${named(label)}`, e);
       return;
     }
     const track = stream.getAudioTracks()[0];
     const inputRate = track?.getSettings().sampleRate;
     if (!track || !(inputRate && inputRate > 0)) {
       for (const t of stream.getTracks()) t.stop();
-      this.report(`could not open "${label}"`, new Error('no audio track with a sample rate'));
+      this.report(`could not open ${named(label)}`, new Error('no audio track with a sample rate'));
       return;
     }
     let toldCore = false;
@@ -262,7 +266,7 @@ export class InputCapture {
       input = opened;
       const lost = (why: string) => {
         if (this.current !== opened) return;
-        console.warn(`input: "${label}" ${why}`);
+        console.warn(`input: ${named(label)} ${why}`);
         this.close();
       };
       track.addEventListener('ended', () => lost('ended'));
@@ -275,7 +279,7 @@ export class InputCapture {
       if (toldCore) this.o.toCore({ t: 'input', ring: null, inputRate: 0 });
       worker?.terminate();
       for (const t of stream.getTracks()) t.stop();
-      this.report(`could not start "${label}"`, e);
+      this.report(`could not start ${named(label)}`, e);
       return;
     }
     this.lastError = '';

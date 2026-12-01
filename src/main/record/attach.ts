@@ -1,3 +1,5 @@
+import { mkdir as makeDir } from 'node:fs/promises';
+import type { EngineState } from '../../shared/state';
 import type { Bus } from '../bus';
 import type { RecordFailure, Recorder } from './recorder';
 
@@ -8,7 +10,8 @@ export function recordingStoppedMessage(f: RecordFailure) {
 export interface RecordingDeps {
   showMessage(o: ReturnType<typeof recordingStoppedMessage>): Promise<void>;
   openFolder(dir: string): Promise<void>;
-  mkdir(dir: string): void;
+  /** Makes the recordings folder; asynchronous by default, so a slow disk never holds up the main process. */
+  mkdir?: (dir: string) => Promise<void> | void;
   log(line: string): void;
 }
 
@@ -21,22 +24,22 @@ const codeOf = (e: unknown): string => {
 export function attachRecording(bus: Bus, recorder: Recorder, deps: RecordingDeps): void {
   bus.setRecord(recorder.state);
   recorder.on('state', () => bus.setRecord(recorder.state));
+  const mkdir = deps.mkdir ?? (async (d: string) => { await makeDir(d, { recursive: true }); });
   bus.on('command', (c: { cmd: string }) => {
     switch (c.cmd) {
-      case 'startRecording': recorder.start(); break;
-      case 'stopRecording': recorder.stop(); break;
-      case 'toggleRecording': recorder.toggle(); break;
+      case 'startRecording': void recorder.start(); break;
+      case 'stopRecording': void recorder.stop(); break;
+      case 'toggleRecording': void recorder.toggle(); break;
       case 'showRecordings': {
         const failed = (e: unknown) => deps.log(`Recording: the recordings folder could not be opened (${codeOf(e)})`);
-        try {
-          deps.mkdir(recorder.folder);
-          deps.openFolder(recorder.folder).catch(failed);
-        } catch (e) { failed(e); }
+        void Promise.resolve().then(() => mkdir(recorder.folder)).then(() => deps.openFolder(recorder.folder)).catch(failed);
         break;
       }
     }
   });
   bus.on('record', (id: number, bytes: Uint8Array) => recorder.chunk(id, bytes));
+  // Each new engine page's first report (seq 1): one still starting when recording began did not hear it, so it is told again.
+  bus.on('engine', (s: EngineState | null) => { if (s?.seq === 1) recorder.engineStarted(); });
   recorder.on('failed', (f: RecordFailure) => {
     deps.showMessage(recordingStoppedMessage(f)).catch((e: unknown) => deps.log(`Recording: the message could not be shown (${codeOf(e)})`));
   });

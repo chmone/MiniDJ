@@ -93,6 +93,16 @@ export const DEFAULT_SETTINGS: Settings = deepFreeze<Settings>({
   stream: { ...DEFAULT_STREAM },
 });
 
+/**
+ * Whether an input setting listens to VB-CABLE's recording side, `CABLE Output (VB-Audio Virtual Cable)`: the
+ * default `CABLE Output`, or any setting naming the cable. While the engine listens to another input, nothing is
+ * sent into the cable: Spotify plays straight to the speakers, and MiniDJ plays what comes from that input.
+ */
+export function listensToCable(match: string): boolean {
+  const m = match.toLowerCase();
+  return m.includes('cable output') || m.includes('vb-audio virtual cable');
+}
+
 const MAX_ROUTED_APPS = 16;
 const MAX_APP_NAME = 260;
 const MAX_INPUT_MATCH = 200;

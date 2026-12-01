@@ -38,6 +38,12 @@ export type MicAccess = 'granted' | 'denied' | 'unknown';
 export interface RoutingOptions {
   routedApps: () => string[];
   enabled: () => boolean;
+  /**
+   * Whether the engine listens to the cable (true when not given). While it listens to another input nothing is
+   * sent into the cable: a hold is let go (routes cleared, then the cable off) and none is taken, so Spotify plays
+   * straight to the speakers. Back on the cable, the cable is taken again once the engine flows.
+   */
+  cableInput?: () => boolean;
   /** Whether a guard is watching, ready to switch the cable off if MiniDJ goes. Without one the cable is not held. */
   guarded?: () => boolean;
   /** Milliseconds on a clock that cannot jump; `performance.now()` unless a test gives its own. */
@@ -52,11 +58,12 @@ export interface RoutingOptions {
 }
 
 /**
- * Why the cable is not held: the engine stopped (retake when it flows again), routing is off, no
- * guard is watching (retake once one is), MiniDJ is ending, Windows is going to sleep or asleep
- * (nothing is taken until it wakes), or wait for the next try.
+ * Why the cable is not held: the engine stopped (retake when it flows again), routing is off, the
+ * engine listens to another input than the cable, no guard is watching (retake once one is), MiniDJ
+ * is ending, Windows is going to sleep or asleep (nothing is taken until it wakes), or wait for the
+ * next try.
  */
-type Released = 'engine' | 'disabled' | 'unguarded' | 'stopped' | 'asleep' | 'retry';
+type Released = 'engine' | 'disabled' | 'input' | 'unguarded' | 'stopped' | 'asleep' | 'retry';
 
 /** At most this many distinct messages are remembered as already logged. */
 const MAX_LOGGED = 50;
@@ -71,7 +78,8 @@ const MAX_LOGGED = 50;
  * is routed, and again every ROUTE_POLL_MS while holding. It lets go (clears the routes, then
  * switches the cable off) when the engine stops flowing, Windows stops letting MiniDJ record (the
  * microphone is blocked), the input goes missing, no playback device but the cable is left, routing
- * is switched off, no guard is watching, the cable is found switched off by someone else (see
+ * is switched off, the engine listens to another input than the cable (`cableInput`), no guard is
+ * watching, the cable is found switched off by someone else (see
  * `recheckCable()`), Windows goes to sleep (`suspend()`, until the wake: `resume()`, or AWAKE_BY_FLOW_MS
  * of flowing engine reports that kept coming while asleep), or `stop()` is called. All decisions happen
  * in `tick()`; `onEngine()` only records.
@@ -82,6 +90,7 @@ const MAX_LOGGED = 50;
 export class RoutingManager extends EventEmitter {
   private readonly now: () => number;
   private readonly guarded: () => boolean;
+  private readonly cableInput: () => boolean;
   private readonly micAccess: () => MicAccess;
   private readonly log: (message: string) => void;
 
@@ -140,6 +149,7 @@ export class RoutingManager extends EventEmitter {
     // every wait here (the let-go, the retake, the thirty-second retry).
     this.now = o.now ?? (() => performance.now());
     this.guarded = o.guarded ?? (() => true);
+    this.cableInput = o.cableInput ?? (() => true);
     this.micAccess = o.micAccess ?? (() => 'granted');
     this.log = o.log ?? ((m) => console.warn(m));
     this.flowSince = this.now();
@@ -172,16 +182,17 @@ export class RoutingManager extends EventEmitter {
   }
 
   /**
-   * Takes hold of the cable now (unless it is held already, routing is off, MiniDJ is ending, or
-   * Windows is asleep: then it is only marked started, and the wake takes hold).
+   * Takes hold of the cable now (unless it is held already, routing is off, the engine listens to
+   * another input, MiniDJ is ending, or Windows is asleep: then it is only marked started, and the
+   * wake takes hold).
    */
   async start(): Promise<void> {
     if (this.stopped) return;
     this.started = true;
     await this.exclusive(async () => {
       if (this.holding || this.released === 'asleep') return;
-      if (!this.o.enabled()) {
-        this.released = 'disabled';
+      if (!this.o.enabled() || !this.cableInput()) {
+        this.released = this.o.enabled() ? 'input' : 'disabled';
         this.waking = false;
         await this.offIfOn();
         return;
@@ -350,6 +361,15 @@ export class RoutingManager extends EventEmitter {
       this.waking = false;
       return;
     }
+    // Another input than the cable: nothing is sent into a cable that MiniDJ does not listen to.
+    if (!this.cableInput()) {
+      if (this.holding) await this.letGo('input', 'MiniDJ listens to another input than the cable');
+      else if (this.needOff) await this.switchOff();
+      this.released = 'input';
+      this.problem = null;
+      this.waking = false;
+      return;
+    }
     // No guard, no hold: if MiniDJ died now, nothing would give the music back to the speakers.
     if (!this.guarded()) {
       if (this.holding) await this.letGo('unguarded', 'no guard is watching');
@@ -399,12 +419,14 @@ export class RoutingManager extends EventEmitter {
     // tick. After a wake, `retakeNotBefore` holds the take-hold back for RETAKE_AFTER_MS (see `resume()`).
     const due = this.flowing && (
       this.released === 'disabled'
+      || this.released === 'input'
       || this.released === 'unguarded'
       || (this.released === 'engine' && now - this.flowSince >= RETAKE_AFTER_MS && now >= this.retakeNotBefore)
       || (this.released === 'retry' && now >= this.retryAt)
       || (this.released === 'retry' && this.problem === 'mic-blocked' && this.micAccess() !== 'denied'));
     if (!due) return;
     const why = this.released === 'disabled' ? 'routing was switched on'
+      : this.released === 'input' ? 'MiniDJ listens to the cable again'
       : this.released === 'unguarded' ? 'a guard is watching again'
       : this.released === 'engine' ? (this.waking ? 'Windows has woken up' : 'the engine passes audio again')
       : this.problem === 'mic-blocked' ? 'the microphone may be used again'

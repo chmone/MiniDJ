@@ -44,7 +44,7 @@ export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppComm
     { label: 'Settings…', click: () => send({ cmd: 'showSettings' }) },
     { type: 'separator' },
     { label: 'Keypad keys', type: 'checkbox', checked: s.keypadSwitchOn, click: () => send({ cmd: 'setKeypadSwitch', on: !s.keypadSwitchOn }) },
-    { label: 'Macro keys: Ctrl + keypad, F13 to F24', type: 'checkbox', checked: s.macroKeys, click: () => send({ cmd: 'setMacroKeys', on: !s.macroKeys }) },
+    { label: 'Macro keys: Ctrl + keypad, Ctrl+Home, F13 to F24', type: 'checkbox', checked: s.macroKeys, click: () => send({ cmd: 'setMacroKeys', on: !s.macroKeys }) },
     { type: 'separator' },
     { label: 'Compact view', type: 'radio', checked: s.hud.view === 'compact', click: () => { if (s.hud.view !== 'compact') send({ cmd: 'toggleHudView' }); } },
     { label: 'Large view', type: 'radio', checked: s.hud.view === 'large', click: () => { if (s.hud.view !== 'large') send({ cmd: 'toggleHudView' }); } },

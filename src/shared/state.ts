@@ -24,6 +24,7 @@ export type InputStatus = 'starting' | 'ok' | 'silent' | 'missing';
 export interface EngineState {
   seq: number;
   audioFlowing: boolean;
+  /** `label`: the name of the input device; for the main process only, never in the app's state (see AppEngineState). */
   input: { status: InputStatus; label: string | null; fillMs: number; underruns: number };
   music: MusicState;
   // The tape and the effects (absent until an engine that has them reports).
@@ -31,6 +32,19 @@ export interface EngineState {
   tempo?: number | null;
   tape?: LoopDeckState;
   fx?: FxState;
+}
+
+/**
+ * The engine's state as the app's state carries it: without the input device's name, which can carry a person's name
+ * ("Headset (Chris's AirPods)"). The settings window shows it from its own channel (`SettingsInfo.inUse`); design 6.6.
+ */
+export type AppEngineState = Omit<EngineState, 'input'> & { input: Omit<EngineState['input'], 'label'> };
+
+/** The engine's state without the input device's name (a state without an input, which the engine never sends, is copied as it is). */
+export function appEngineState(s: EngineState): AppEngineState {
+  if (typeof s.input !== 'object' || s.input === null) return { ...s };
+  const { label: _name, ...input } = s.input;
+  return { ...s, input };
 }
 
 /**
@@ -55,7 +69,7 @@ export const initialRouting = (): RoutingState => ({ cable: 'off', holding: fals
 export interface RecordState { on: boolean; seconds: number; file: string | null; reason: string | null }
 
 export interface AppState {
-  engine: EngineState | null;
+  engine: AppEngineState | null;
   /**
    * There (true) only while the audio engine has stopped again and again soon after being started
    * anew (see src/main/engineKeeper.ts): MiniDJ should be restarted. Absent otherwise.
