@@ -29,6 +29,7 @@ import { musicSettingsOf, type MusicSettings } from '../engine/protocol';
 import { EngineKeeper } from './engineKeeper';
 import { keptEngineWindow } from './windows/engineWindow';
 import { HudWindow } from './windows/hudWindow';
+import { LiveWindow } from './windows/liveWindow';
 import { guardWebContents, UiLink } from './windows/uiLink';
 
 const testMode = process.env.MINIDJ_TEST === '1';
@@ -224,6 +225,9 @@ function start(): void {
     const hud = new HudWindow(bus, link, current, quit);
     showHud = () => { if (!hud.visible) bus.command({ cmd: 'toggleHud' }); };
     createTray(bus, join(app.getAppPath(), 'resources/icon.png'), hud);
+    // Streaming: the Go Live panel, one window at a time, opened by "Go Live panel…" (and by Go Live).
+    const livePanel = new LiveWindow(link, quit);
+    bus.on('command', (c: AppCommand) => { if (c.cmd === 'showLivePanel') livePanel.show(); });
     // Keys: on Windows from the helper's keyboard hook, so the keypad works whatever program is in
     // front (MINIDJ_FORCE_HELPER_KEYS=1 asks for it on any platform, in tests); elsewhere from
     // MiniDJ's own windows. One source at a time: while the hook is used, the windows' keys are not
