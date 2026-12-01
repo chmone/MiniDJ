@@ -1100,7 +1100,9 @@ async function launchForStreaming(): Promise<{ app: AppHandle; tone: ChildProces
   const tone = managed ? spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '280'], { windowsHide: true }) : null;
   if (tone) say(`test tone started: ${await toneStarted(tone)}`);
   const app = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: process.env.MINIDJ_ROUTED_APPS ?? 'minidj-helper.exe', MINIDJ_INPUT_MATCH: process.env.MINIDJ_INPUT_MATCH ?? 'CABLE Output' } });
-  await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
+  // In the managed legs the engine records the cable; in the declined leg it may not, has no input, and plays silence.
+  if (managed) await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
+  else await expect.poll(async () => (await engineNow(app))?.audioFlowing ?? false, { timeout: 30000 }).toBe(true);
   return { app, tone };
 }
 /** Go Live, live within 45 s with a trycloudflare.com link; one more try after a failure, with cloudflared's last lines printed. */

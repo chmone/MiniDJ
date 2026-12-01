@@ -114,6 +114,20 @@ test('stop ends it, says nothing, and removes the pid file', async () => {
   expect(await endsWithin(pid, 3000)).toBe(true); expect(exits).toEqual([]); expect(existsSync(pidFile)).toBe(false); expect(t.running).toBe(false);
 });
 
+test('a start while a stop is under way waits for the old program to end, and the new one keeps its pid file', async () => {
+  const { t, log, pidFile } = setUp('');
+  expect((await t.start('http://127.0.0.1:1234')).ok).toBe(true);
+  const first = events(log).find((e) => e.event === 'start')!.pid;
+  const stopping = t.stop();
+  const again = await t.start('http://127.0.0.1:1234');
+  await stopping;
+  expect(again.ok).toBe(true);
+  const second = events(log).filter((e) => e.event === 'start')[1]!.pid;
+  expect(alive(first)).toBe(false);
+  expect(alive(second)).toBe(true);
+  expect(Number(readFileSync(pidFile, 'utf8'))).toBe(second);
+});
+
 test('only the last 50 lines are kept', async () => {
   const { t } = setUp('', { FAKE_CLOUDFLARED_LINES: '80' });
   expect((await t.start('http://127.0.0.1:1234')).ok).toBe(true);

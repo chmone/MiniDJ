@@ -6,6 +6,7 @@ on:
       - 'native/**'
       - 'tests/windows/**'
       - 'scripts/fetch-vendor.mjs'
+      - 'scripts/pinned-file.mjs'
       - 'vendor/**'
       - '.github/workflows/windows.yml'
       # What the installer is built from.

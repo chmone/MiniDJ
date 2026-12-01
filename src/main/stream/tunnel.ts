@@ -112,6 +112,8 @@ export function cleanUpLeftoverTunnel(pidFile: string, programName: string, deps
 /** Emits 'exit' (code: number | null) when a ready tunnel's program ends by itself (never after stop()). */
 export class Tunnel extends EventEmitter {
   private child: ChildProcess | null = null;
+  /** The end of a program being stopped, while it is under way. */
+  private ending: Promise<void> | null = null;
   private lines: string[] = [];
   /** Children being ended on purpose: their end is not news. */
   private readonly stopping = new WeakSet<ChildProcess>();
@@ -218,35 +220,46 @@ export class Tunnel extends EventEmitter {
     });
   }
 
-  /** Ends the program, if it runs, waiting for its end (at most 2 s), and removes the pid file. */
-  async stop(): Promise<void> {
+  /**
+   * Ends the program, if it runs, waiting for its end (at most 2 s), and removes the pid file. While a stop is
+   * under way, a second call (and so every start) waits for it: two programs never overlap, and the old one's
+   * end never removes the pid file of a newer one.
+   */
+  stop(): Promise<void> {
     const child = this.child;
-    if (child === null) return;
+    if (child === null) return this.ending ?? Promise.resolve();
     this.child = null;
     this.stopping.add(child);
-    if (child.exitCode === null && child.signalCode === null) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
+    const ending = (async () => {
+      if (child.exitCode === null && child.signalCode === null) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // Gone.
+            }
+            resolve();
+          }, STOP_WAIT_MS);
+          child.once('exit', () => {
+            clearTimeout(timer);
+            resolve();
+          });
           try {
-            child.kill('SIGKILL');
+            child.kill();
           } catch {
-            // Gone.
+            clearTimeout(timer);
+            resolve();
           }
-          resolve();
-        }, STOP_WAIT_MS);
-        child.once('exit', () => {
-          clearTimeout(timer);
-          resolve();
         });
-        try {
-          child.kill();
-        } catch {
-          clearTimeout(timer);
-          resolve();
-        }
-      });
-    }
-    this.removePidFile();
+      }
+      if (this.child === null) this.removePidFile();
+    })();
+    this.ending = ending;
+    void ending.finally(() => {
+      if (this.ending === ending) this.ending = null;
+    });
+    return ending;
   }
 
   /** The program's last error line, scrubbed of links and addresses, or null. */
