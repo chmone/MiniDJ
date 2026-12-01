@@ -1,4 +1,4 @@
-export const MUSIC_ACTIONS = ['low_down','low_up','mid_down','mid_up','high_down','high_up','filter_down','filter_up','filter_toggle','music_down','music_up','music_mute','clutch','music_fade_up','music_fade_down','music_clutch_fade','music_bass_drop','music_normalize','bass_cut_boost','bass_reset','high_down_big','high_up_big','mid_down_big','mid_up_big','low_down_big','low_up_big','filter_down_big','filter_up_big','music_down_big','music_up_big','eq_kill','eq_reset','filter_center','reset_all'] as const;
+export const MUSIC_ACTIONS = ['low_down','low_up','mid_down','mid_up','high_down','high_up','filter_down','filter_up','filter_toggle','music_down','music_up','music_mute','clutch','music_fade_up','music_fade_down','music_clutch_fade','music_bass_drop','music_normalize','bass_cut_boost','bass_reset','high_down_big','high_up_big','mid_down_big','mid_up_big','low_down_big','low_up_big','filter_down_big','filter_up_big','music_down_big','music_up_big','eq_kill','eq_reset','filter_center','reset_all','loop_toggle','loop_halve','loop_double','roll_1','roll_1_2','roll_1_4','sweep_lp','sweep_hp','echo','reverb','brake','bass_kill','catch_up','fx_next','fx_hold'] as const;
 export type MusicActionId = (typeof MUSIC_ACTIONS)[number];
 export interface ActionEvent { id: MusicActionId; phase: 'down' | 'up' }
 
@@ -38,6 +38,21 @@ export const ACTION_LABELS: Record<MusicActionId | 'none', string> = {
   eq_reset: 'EQ reset',
   filter_center: 'Filter to centre',
   reset_all: 'Reset all',
+  loop_toggle: 'Loop on / off',
+  loop_halve: 'Loop ÷ 2',
+  loop_double: 'Loop × 2',
+  roll_1: 'Roll 1 beat',
+  roll_1_2: 'Roll ½ beat',
+  roll_1_4: 'Roll ¼ beat',
+  sweep_lp: 'LP sweep',
+  sweep_hp: 'HP sweep',
+  echo: 'Echo',
+  reverb: 'Reverb',
+  brake: 'Brake / back',
+  bass_kill: 'Bass kill',
+  catch_up: 'Catch up',
+  fx_next: 'Next effect',
+  fx_hold: 'Hold effect',
 };
 
 export interface Feel { tapSeconds: number; holdDelaySeconds: number; holdSecondsCentreToEnd: number }
