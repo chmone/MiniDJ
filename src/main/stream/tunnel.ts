@@ -1,0 +1,273 @@
+// Runs cloudflared as a Cloudflare quick tunnel to the stream's loopback socket, reads its link, and ends it.
+// It runs as an ordinary child of MiniDJ's main process (not detached), so Windows ends it with MiniDJ through
+// the job Node puts its children in (R-s7); its process id waits in a file while it runs, so the next start can
+// end one left over, and the app's last moment ends any still running. Its output stays in memory (the last 50
+// lines) and is written nowhere; its home folder is its own, so a user's own .cloudflared set-up is never read,
+// and no TUNNEL_* variable reaches it (R-p12). No Electron import.
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+import type { LiveProblem } from '../../shared/stream';
+import { scrubTunnelLine } from './scrub';
+
+export type TunnelProblem = Extract<LiveProblem, 'tunnel-missing' | 'tunnel-blocked' | 'tunnel-failed' | 'tunnel-timeout'>;
+export type TunnelStart = { ok: true; url: string; ms: number } | { ok: false; problem: TunnelProblem; detail: string | null };
+
+export interface TunnelOptions {
+  /** cloudflared, or in a test run the stand-in (a .mjs file runs with this executable as Node); null: there is none. */
+  program: string | null;
+  /** The program's own home folder, emptied at each start. */
+  homeDir: string;
+  /** Holds the running program's process id. */
+  pidFile: string;
+  /** From the start to a link that works (30 s). */
+  readyMs?: number;
+  /** The environment to start from (this process's by default). */
+  env?: NodeJS.ProcessEnv;
+}
+
+/** The program's lines kept in memory. */
+export const TUNNEL_LINES_KEPT = 50;
+const READY_MS = 30000;
+const STOP_WAIT_MS = 2000;
+
+/** Every tunnel program running, for the app's last moment. */
+const runningChildren = new Set<ChildProcess>();
+
+/** For the app's last moment: kills every tunnel program still running, synchronously. */
+export function endTunnelsForExit(): void {
+  for (const child of runningChildren) {
+    try {
+      child.kill();
+    } catch {
+      // Gone already.
+    }
+  }
+  runningChildren.clear();
+}
+
+const LINK = /https:\/\/([a-z0-9-]+)\.trycloudflare\.com(?=[\s|"']|$)/gi;
+
+/** The first quick-tunnel link in a line (never Cloudflare's own api.trycloudflare.com), or null. */
+export function parseTunnelUrl(line: string): string | null {
+  for (const m of line.matchAll(LINK)) if (m[1]!.toLowerCase() !== 'api') return m[0];
+  return null;
+}
+
+export function isRegisteredLine(line: string): boolean {
+  return /Registered tunnel connection/.test(line);
+}
+
+/** Whether `pid` is still running as the tunnel program: on Windows by its image name, elsewhere by its command line. */
+export function isTunnelProcess(pid: number, programName: string): boolean {
+  if (process.platform === 'win32') {
+    const r = spawnSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: 5000 });
+    const image = /^"([^"]+)"/m.exec(r.stdout ?? '')?.[1];
+    return image !== undefined && image.toLowerCase() === programName.toLowerCase();
+  }
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(programName);
+  } catch {
+    return false;
+  }
+}
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * At start: a process named in `pidFile` that is still running as the tunnel program is ended; the file is
+ * removed either way. True when one was ended.
+ */
+export function cleanUpLeftoverTunnel(pidFile: string, programName: string, deps: { isTunnel?: (pid: number, name: string) => boolean; kill?: (pid: number) => void } = {}): boolean {
+  let text: string;
+  try {
+    text = readFileSync(pidFile, 'utf8');
+  } catch {
+    return false;
+  }
+  try {
+    rmSync(pidFile, { force: true });
+  } catch {
+    // Written over by the next start.
+  }
+  const pid = Number(text.trim());
+  if (!Number.isInteger(pid) || pid <= 0 || !alive(pid)) return false;
+  if (!(deps.isTunnel ?? isTunnelProcess)(pid, programName)) return false;
+  try {
+    (deps.kill ?? ((p: number) => process.kill(p)))(pid);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Emits 'exit' (code: number | null) when a ready tunnel's program ends by itself (never after stop()). */
+export class Tunnel extends EventEmitter {
+  private child: ChildProcess | null = null;
+  private lines: string[] = [];
+  /** Children being ended on purpose: their end is not news. */
+  private readonly stopping = new WeakSet<ChildProcess>();
+
+  constructor(private readonly o: TunnelOptions) {
+    super();
+  }
+
+  get running(): boolean {
+    return this.child !== null;
+  }
+
+  get lastLines(): readonly string[] {
+    return [...this.lines];
+  }
+
+  /** Starts the program for `localUrl` (a running one is stopped first) and resolves once it has a link that works, or why not. */
+  async start(localUrl: string): Promise<TunnelStart> {
+    await this.stop();
+    const program = this.o.program;
+    if (program === null || !existsSync(program)) return { ok: false, problem: 'tunnel-missing', detail: null };
+    try {
+      rmSync(this.o.homeDir, { recursive: true, force: true });
+      mkdirSync(this.o.homeDir, { recursive: true });
+    } catch (e) {
+      return { ok: false, problem: 'tunnel-failed', detail: `its folder could not be made (${(e as NodeJS.ErrnoException).code ?? 'error'})` };
+    }
+    const env: NodeJS.ProcessEnv = {};
+    for (const [k, v] of Object.entries(this.o.env ?? process.env)) if (!/^TUNNEL_/i.test(k)) env[k] = v;
+    env.HOME = this.o.homeDir;
+    env.USERPROFILE = this.o.homeDir;
+    const args = ['tunnel', '--no-autoupdate', '--url', localUrl];
+    const script = program.toLowerCase().endsWith('.mjs');
+    if (script) env.ELECTRON_RUN_AS_NODE = '1';
+    this.lines = [];
+    const t0 = performance.now();
+
+    return new Promise<TunnelStart>((resolve) => {
+      let settled = false;
+      let timedOut = false;
+      let url: string | null = null;
+      let registered = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (r: TunnelStart) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(r);
+      };
+      let child: ChildProcess;
+      try {
+        child = spawn(script ? process.execPath : program, script ? [program, ...args] : args, { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      } catch (e) {
+        finish(spawnProblem(e));
+        return;
+      }
+      child.once('error', (e) => {
+        // An error before the program ever ran means it could not be started.
+        if (child.pid === undefined) finish(spawnProblem(e));
+      });
+      if (child.pid === undefined) return;
+      runningChildren.add(child);
+      this.child = child;
+      try {
+        writeFileSync(this.o.pidFile, String(child.pid));
+      } catch {
+        // The app's own end still ends it.
+      }
+      const onLine = (line: string) => {
+        this.lines.push(line);
+        if (this.lines.length > TUNNEL_LINES_KEPT) this.lines.splice(0, this.lines.length - TUNNEL_LINES_KEPT);
+        url ??= parseTunnelUrl(line);
+        if (isRegisteredLine(line)) registered = true;
+        if (url !== null && registered) finish({ ok: true, url, ms: Math.round(performance.now() - t0) });
+      };
+      createInterface({ input: child.stdout! }).on('line', onLine);
+      createInterface({ input: child.stderr! }).on('line', onLine);
+      child.once('exit', (code) => {
+        runningChildren.delete(child);
+        if (this.child === child) {
+          this.child = null;
+          this.removePidFile();
+        }
+        if (timedOut) finish({ ok: false, problem: 'tunnel-timeout', detail: this.errorLine() });
+        else if (!settled) finish({ ok: false, problem: 'tunnel-failed', detail: this.errorLine() ?? (this.stopping.has(child) ? 'stopped' : `exit code ${code ?? 'none'}`) });
+        else if (!this.stopping.has(child)) this.emit('exit', code);
+      });
+      // Not ready in time: ended, and the answer given once it has gone (or STOP_WAIT_MS later, killed outright).
+      timer = setTimeout(() => {
+        if (settled) return;
+        timedOut = true;
+        this.stopping.add(child);
+        child.kill();
+        setTimeout(() => {
+          if (settled) return;
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Gone.
+          }
+          finish({ ok: false, problem: 'tunnel-timeout', detail: this.errorLine() });
+        }, STOP_WAIT_MS);
+      }, this.o.readyMs ?? READY_MS);
+    });
+  }
+
+  /** Ends the program, if it runs, waiting for its end (at most 2 s), and removes the pid file. */
+  async stop(): Promise<void> {
+    const child = this.child;
+    if (child === null) return;
+    this.child = null;
+    this.stopping.add(child);
+    if (child.exitCode === null && child.signalCode === null) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          try {
+            child.kill('SIGKILL');
+          } catch {
+            // Gone.
+          }
+          resolve();
+        }, STOP_WAIT_MS);
+        child.once('exit', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        try {
+          child.kill();
+        } catch {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    }
+    this.removePidFile();
+  }
+
+  /** The program's last error line, scrubbed of links and addresses, or null. */
+  private errorLine(): string | null {
+    for (let i = this.lines.length - 1; i >= 0; i--) {
+      const line = this.lines[i]!;
+      if (/\bERR\b|error=/i.test(line)) return scrubTunnelLine(line.trim());
+    }
+    return null;
+  }
+
+  private removePidFile(): void {
+    try {
+      rmSync(this.o.pidFile, { force: true });
+    } catch {
+      // The next start's clean-up finds a process that is no longer there.
+    }
+  }
+}
+
+function spawnProblem(e: unknown): TunnelStart {
+  const code = (e as NodeJS.ErrnoException).code ?? null;
+  return { ok: false, problem: code === 'ENOENT' ? 'tunnel-missing' : 'tunnel-blocked', detail: code };
+}

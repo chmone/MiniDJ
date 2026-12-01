@@ -1,0 +1,144 @@
+import { spawn } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, expect, test } from 'vitest';
+import { cleanUpLeftoverTunnel, endTunnelsForExit, isRegisteredLine, parseTunnelUrl, Tunnel, type TunnelOptions } from '../../../../src/main/stream/tunnel';
+
+const FAKE = resolve(import.meta.dirname, '../../../support/fake-cloudflared.mjs');
+const LINK = /^https:\/\/test-[a-z0-9]{8}\.trycloudflare\.com$/;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Whether `pid` runs; one that has ended but not been reaped yet does not. */
+function alive(pid: number): boolean {
+  try { process.kill(pid, 0); } catch { return false; }
+  try { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z'; } catch { return true; }
+}
+async function endsWithin(pid: number, ms: number): Promise<boolean> {
+  const until = Date.now() + ms;
+  while (alive(pid) && Date.now() < until) await sleep(50);
+  return !alive(pid);
+}
+type Event = { pid: number; event: string; args?: string[]; home?: { HOME?: string; USERPROFILE?: string }; tunnelVars?: string[]; url?: string };
+const events = (log: string): Event[] => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Event) : []);
+
+const tunnels: Tunnel[] = []; const strays: number[] = [];
+afterEach(async () => {
+  for (const t of tunnels.splice(0)) await t.stop();
+  for (const pid of strays.splice(0)) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
+});
+function setUp(mode: string, extra: Record<string, string> = {}, o: Partial<TunnelOptions> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'minidj-tunnel-'));
+  const log = join(dir, 'fake.log'); const homeDir = join(dir, 'tunnel-home'); const pidFile = join(dir, 'tunnel.pid');
+  const env = { ...process.env, FAKE_CLOUDFLARED: mode, FAKE_CLOUDFLARED_LOG: log, TUNNEL_TOKEN: 'x', ...extra };
+  if (mode === '') delete (env as Record<string, string | undefined>).FAKE_CLOUDFLARED;
+  const t = new Tunnel({ program: FAKE, homeDir, pidFile, env, ...o }); tunnels.push(t);
+  return { t, dir, log, homeDir, pidFile };
+}
+
+test('the link is the first trycloudflare.com address, never the API’s; a registered connection is recognised', () => {
+  expect(parseTunnelUrl('2026-12-01T10:00:00Z INF |  https://test-ab12cd34.trycloudflare.com    |')).toBe('https://test-ab12cd34.trycloudflare.com');
+  expect(parseTunnelUrl('ERR failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": i/o timeout')).toBeNull();
+  expect(parseTunnelUrl('INF |  https://API.trycloudflare.com  |')).toBeNull();
+  expect(parseTunnelUrl('INF |  http://x.trycloudflare.com  |')).toBeNull();
+  expect(parseTunnelUrl('INF see https://x.trycloudflare.com.evil.example now')).toBeNull();
+  expect(parseTunnelUrl('INF Thank you for trying Cloudflare Tunnel. (https://www.cloudflare.com/website-terms/) https://developers.cloudflare.com/x')).toBeNull();
+  expect(isRegisteredLine('INF Registered tunnel connection connIndex=0 connection=0f6e1a2b event=0 ip=198.41.200.13 location=ams08 protocol=quic')).toBe(true);
+  expect(isRegisteredLine('INF Requesting new quick Tunnel on trycloudflare.com...')).toBe(false);
+});
+
+test('a tunnel is ready with its link once a connection is registered, and runs with a home of its own and no TUNNEL_ variables', async () => {
+  const { t, log, homeDir, pidFile } = setUp('');
+  mkdirSync(homeDir, { recursive: true }); writeFileSync(join(homeDir, 'config.yaml'), 'tunnel: someone-elses');
+  const r = await t.start('http://127.0.0.1:1234');
+  expect(r.ok).toBe(true); if (!r.ok) return;
+  expect(r.url).toMatch(LINK); expect(r.ms).toBeLessThan(3000);
+  const start = events(log).find((e) => e.event === 'start')!;
+  expect(start.args).toEqual(['tunnel', '--no-autoupdate', '--url', 'http://127.0.0.1:1234']);
+  expect(start.home).toEqual({ HOME: homeDir, USERPROFILE: homeDir }); expect(start.tunnelVars).toEqual([]);
+  expect(existsSync(join(homeDir, 'config.yaml'))).toBe(false);
+  expect(Number(readFileSync(pidFile, 'utf8'))).toBe(start.pid);
+  expect(t.running).toBe(true); expect(t.lastLines.some(isRegisteredLine)).toBe(true);
+});
+
+for (const mode of ['silent', 'no-connection']) {
+  test(`${mode}: ended at the time limit`, async () => {
+    const { t, log, pidFile } = setUp(mode, {}, { readyMs: 1000 });
+    const t0 = Date.now(); const r = await t.start('http://127.0.0.1:1234');
+    expect(r).toMatchObject({ ok: false, problem: 'tunnel-timeout' }); expect(Date.now() - t0).toBeLessThan(3000);
+    const pid = events(log).find((e) => e.event === 'start')!.pid;
+    expect(await endsWithin(pid, 3000)).toBe(true); expect(existsSync(pidFile)).toBe(false); expect(t.running).toBe(false);
+  });
+}
+
+test('die: failed, with the scrubbed error line', async () => {
+  const { t } = setUp('die');
+  const r = await t.start('http://127.0.0.1:1234');
+  expect(r).toMatchObject({ ok: false, problem: 'tunnel-failed' }); if (r.ok) return;
+  expect(r.detail).toContain('<link>'); expect(r.detail).toContain('<address>'); expect(r.detail).toContain('location=<place>');
+  for (const raw of ['198.41.', 'https:', 'fra12']) expect(r.detail).not.toContain(raw);
+});
+
+test('missing: a program that is not there, or none', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'minidj-tunnel-'));
+  const a = new Tunnel({ program: join(dir, 'nope.exe'), homeDir: join(dir, 'h'), pidFile: join(dir, 'p') }); tunnels.push(a);
+  expect(await a.start('http://127.0.0.1:1')).toEqual({ ok: false, problem: 'tunnel-missing', detail: null });
+  const b = new Tunnel({ program: null, homeDir: join(dir, 'h'), pidFile: join(dir, 'p') }); tunnels.push(b);
+  expect(await b.start('http://127.0.0.1:1')).toEqual({ ok: false, problem: 'tunnel-missing', detail: null });
+});
+
+test.skipIf(process.platform === 'win32')('blocked: a program that is there but cannot be started', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'minidj-tunnel-')); const program = join(dir, 'cloudflared.bin');
+  writeFileSync(program, '#!/bin/sh\nexit 0\n'); chmodSync(program, 0o644);
+  const t = new Tunnel({ program, homeDir: join(dir, 'h'), pidFile: join(dir, 'p') }); tunnels.push(t);
+  expect(await t.start('http://127.0.0.1:1')).toEqual({ ok: false, problem: 'tunnel-blocked', detail: 'EACCES' });
+});
+
+test('a ready tunnel whose program ends by itself says so once; the next one stays', async () => {
+  const { t, pidFile, log, dir } = setUp('die-later', { FAKE_CLOUDFLARED_DIE_MS: '500' });
+  const exits: (number | null)[] = []; t.on('exit', (code: number | null) => exits.push(code));
+  expect((await t.start('http://127.0.0.1:1234')).ok).toBe(true);
+  const until = Date.now() + 3000; while (exits.length === 0 && Date.now() < until) await sleep(50);
+  expect(exits).toEqual([1]); expect(t.running).toBe(false); expect(existsSync(pidFile)).toBe(false);
+  const again = new Tunnel({ program: FAKE, homeDir: join(dir, 'tunnel-home'), pidFile, env: { ...process.env, FAKE_CLOUDFLARED: 'die-later', FAKE_CLOUDFLARED_LOG: log, FAKE_CLOUDFLARED_DIE_MS: '500' } }); tunnels.push(again);
+  expect((await again.start('http://127.0.0.1:1234')).ok).toBe(true);
+  await sleep(1500); expect(again.running).toBe(true); expect(exits).toEqual([1]);
+});
+
+test('stop ends it, says nothing, and removes the pid file', async () => {
+  const { t, log, pidFile } = setUp('');
+  const exits: unknown[] = []; t.on('exit', (c: unknown) => exits.push(c));
+  expect((await t.start('http://127.0.0.1:1234')).ok).toBe(true);
+  const pid = events(log).find((e) => e.event === 'start')!.pid;
+  await t.stop();
+  expect(await endsWithin(pid, 3000)).toBe(true); expect(exits).toEqual([]); expect(existsSync(pidFile)).toBe(false); expect(t.running).toBe(false);
+});
+
+test('only the last 50 lines are kept', async () => {
+  const { t } = setUp('', { FAKE_CLOUDFLARED_LINES: '80' });
+  expect((await t.start('http://127.0.0.1:1234')).ok).toBe(true);
+  expect(t.lastLines.length).toBe(50); expect(isRegisteredLine(t.lastLines.at(-1)!)).toBe(true);
+});
+
+test('endTunnelsForExit kills every tunnel still running', async () => {
+  const a = setUp(''), b = setUp('');
+  expect((await a.t.start('http://127.0.0.1:1')).ok).toBe(true); expect((await b.t.start('http://127.0.0.1:2')).ok).toBe(true);
+  const pids = [...events(a.log), ...events(b.log)].filter((e) => e.event === 'start').map((e) => e.pid);
+  endTunnelsForExit();
+  for (const pid of pids) expect(await endsWithin(pid, 3000)).toBe(true);
+});
+
+test('a leftover from an earlier run is ended at start; anything else named in the file is left alone', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'minidj-tunnel-')); const pidFile = join(dir, 'tunnel.pid');
+  const env = { ...process.env }; delete env.FAKE_CLOUDFLARED;
+  const fake = spawn(process.execPath, [FAKE, 'tunnel'], { env, stdio: 'ignore' }); strays.push(fake.pid!);
+  writeFileSync(pidFile, String(fake.pid));
+  expect(cleanUpLeftoverTunnel(pidFile, 'fake-cloudflared.mjs')).toBe(true);
+  expect(await endsWithin(fake.pid!, 3000)).toBe(true); expect(existsSync(pidFile)).toBe(false);
+  const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); strays.push(other.pid!);
+  writeFileSync(pidFile, String(other.pid));
+  expect(cleanUpLeftoverTunnel(pidFile, 'fake-cloudflared.mjs')).toBe(false);
+  await sleep(200); expect(alive(other.pid!)).toBe(true); expect(existsSync(pidFile)).toBe(false);
+  writeFileSync(pidFile, String(fake.pid)); expect(cleanUpLeftoverTunnel(pidFile, 'fake-cloudflared.mjs')).toBe(false); expect(existsSync(pidFile)).toBe(false);
+  expect(cleanUpLeftoverTunnel(pidFile, 'fake-cloudflared.mjs')).toBe(false);
+});
