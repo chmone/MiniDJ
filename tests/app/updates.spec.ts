@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -22,9 +22,9 @@ function rig() {
   };
 }
 const READY: UpdateState = { status: 'ready', version: '9.9.9', percent: null };
-/** MiniDJ running with Spotify routed, and 9.9.9 downloaded. */
-async function readyApp(r: ReturnType<typeof rig>): Promise<AppHandle> {
-  const h = await launchApp({ env: r.env });
+/** MiniDJ running with Spotify routed, and 9.9.9 downloaded. `env` is the app's environment (the rig's by default). */
+async function readyApp(r: ReturnType<typeof rig>, env: Record<string, string> = r.env): Promise<AppHandle> {
+  const h = await launchApp({ env });
   await expect.poll(() => r.helper().calls.some((c) => c.join(' ') === 'audio route set --pid 10'), { timeout: 10000 }).toBe(true);
   await h.main('__minidj.updates.checkNow()');
   await expect.poll(() => h.main<UpdateState>('__minidj.updates.state'), { timeout: 10000 }).toEqual(READY);
@@ -98,3 +98,53 @@ test('an update that finishes downloading while an ordinary quit gives the music
     for (const line of ['Update: 9.9.9 is downloaded; it installs when MiniDJ restarts or quits', 'Update: 9.9.9 installs as MiniDJ quits']) expect(log).toContain(line);
   } finally { await h.close(); }
 });
+
+/**
+ * A helper that holds every `audio cable off` until `release()` (10 s at most), having said so in a file first: the
+ * shutdown steps wait on that switch-off, so a test can act while they run. `holding()` says whether one has begun.
+ */
+function heldSwitchOff(r: ReturnType<typeof rig>) {
+  const dir = mkdtempSync(join(tmpdir(), 'minidj-held-'));
+  const script = join(dir, 'held-helper.mjs'); const holding = join(dir, 'holding'); const released = join(dir, 'released');
+  writeFileSync(script, [
+    "import { existsSync, writeFileSync } from 'node:fs';",
+    "if (process.argv.slice(2).join(' ') === 'audio cable off') {",
+    `  writeFileSync(${JSON.stringify(holding)}, '');`,
+    '  const until = Date.now() + 10000;',
+    `  while (!existsSync(${JSON.stringify(released)}) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);`,
+    '}',
+    `await import(${JSON.stringify(pathToFileURL(resolve('tests/support/fake-helper.mjs')).href)});`,
+    '',
+  ].join('\n'));
+  return { env: { ...r.env, MINIDJ_HELPER: script }, holding: () => existsSync(holding), release: () => writeFileSync(released, '') };
+}
+
+// The whole-step review's M1: a --quit from Setup or the uninstaller that comes while another quit's shutdown steps run
+// can never be MiniDJ's own update's Setup (that starts only once they are done), so the update must not install at
+// that quit, whichever quit it was. The steps are held at the cable's switch-off while a second launch asks MiniDJ to
+// quit, and let go once it has.
+for (const [first, what] of [['quit', 'an ordinary quit'], ['restartToUpdate', 'Restart to update']] as const) {
+  test(`a --quit that comes while ${what} gives the music back keeps the update from installing at that quit`, async () => {
+    const r = rig(); const held = heldSwitchOff(r);
+    const h = await readyApp(r, held.env);
+    try {
+      expect(held.holding()).toBe(false);
+      const exited = h.waitForExit();
+      await h.main(`__minidj.bus.command({ cmd: "${first}" })`);
+      await expect.poll(held.holding, { timeout: 2000 }).toBe(true);
+      const askedAt = Date.now();
+      const second = await launchApp({ env: r.env, args: ['--quit'], expectExit: true });
+      console.log(`${what}: the second launch's --quit was heard and it ended ${Date.now() - askedAt} ms after it started`);
+      expect(second.exitCode).toBe(0);
+      held.release();
+      expect(await exited).toBe(0);
+      expect(r.record().installs).toEqual([]);
+      expect(r.helper().cable).toBe('off');
+      const log = r.log();
+      for (const line of ['A second launch asked MiniDJ to quit (--quit)', 'Update: 9.9.9 stays downloaded: Setup or the uninstaller asked MiniDJ to quit']) expect(log).toContain(line);
+      expect(log).not.toContain('installs as MiniDJ quits');
+      // The --quit came while the steps ran, not after their 3 s limit.
+      expect(log).not.toContain('Shutdown: the steps did not finish');
+    } finally { held.release(); await h.close(); }
+  });
+}

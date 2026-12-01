@@ -113,9 +113,10 @@ function versionOf(arg: unknown, fallback: string | null): string {
  * update (the shutdown steps, then Setup with the restart switch) or at an ordinary quit, never at a
  * quit that a second launch asked for or at the end of the session. Whether a quit installs is decided
  * by the first `beforeQuit`, which comes when that quit's shutdown steps end (the end of the session
- * comes at once): an update that finishes downloading after it waits for a later quit. Failures are
- * logged once per distinct first line; nothing published yet counts as up to date. Nothing here
- * throws into the updater or into the quit. Emits 'state' (an UpdateState, a copy) on every change.
+ * comes at once; a second launch's --quit during the steps is passed as that quit's kind): an update
+ * that finishes downloading after it waits for a later quit. Failures are logged once per distinct
+ * first line; nothing published yet counts as up to date. Nothing here throws into the updater or
+ * into the quit. Emits 'state' (an UpdateState, a copy) on every change.
  */
 export class UpdateService extends EventEmitter {
   private current: UpdateState;
@@ -139,7 +140,7 @@ export class UpdateService extends EventEmitter {
   private restartAsked = false;
   /** The version whose Setup `beforeQuit` let go ahead (started, or to start as MiniDJ quits); null before. */
   private installing: string | null = null;
-  /** An ordinary quit let the update install as MiniDJ quits, which the end of the session can still undo. */
+  /** An ordinary quit let the update install as MiniDJ quits, which the end of the session, or a later --quit, can still undo. */
   private installAtQuit = false;
   private readonly logged = new Set<string>();
 
@@ -242,7 +243,9 @@ export class UpdateService extends EventEmitter {
   /**
    * Called as MiniDJ quits: when a quit's shutdown steps have ended (or at once, for the end of the
    * session). The first call decides what happens to a downloaded update; a later one changes
-   * nothing, except that the end of the session still turns installing at quit off. Never throws.
+   * nothing, except that the end of the session, or a second launch's --quit, still turns installing
+   * at quit off. (MiniDJ passes a --quit only until the app's `quit` event, when an update that
+   * installs at quit has its Setup started.) Never throws.
    */
   beforeQuit(kind: QuitKind): void {
     try {
@@ -252,7 +255,7 @@ export class UpdateService extends EventEmitter {
       const u = this.updater;
       if (!u) return;
       if (!first) {
-        if (kind === 'session-end') this.sessionEndsLater(u);
+        if (kind === 'session-end' || kind === 'second-launch') this.laterQuitKeepsIt(u, kind);
         return;
       }
       const version = this.current.status === 'ready' ? this.current.version : null;
@@ -287,14 +290,18 @@ export class UpdateService extends EventEmitter {
     }
   }
 
-  /** The end of the session after another quit began: never install now; say so if that quit was to install. */
-  private sessionEndsLater(u: UpdaterLike): void {
+  /**
+   * The end of the session, or a second launch's --quit, after another quit's steps ended: never install at this quit
+   * (Windows could cut the install short; Setup or the uninstaller would race MiniDJ's own Setup); say so if that quit
+   * was to install it.
+   */
+  private laterQuitKeepsIt(u: UpdaterLike, kind: 'second-launch' | 'session-end'): void {
     u.autoInstallOnAppQuit = false;
     if (!this.installAtQuit) return;
     const version = this.installing;
     this.installAtQuit = false;
     this.installing = null;
-    this.o.log(`Update: ${version} stays downloaded: ${STAYS_BECAUSE['session-end']}`);
+    this.o.log(`Update: ${version} stays downloaded: ${STAYS_BECAUSE[kind]}`);
   }
 
   /** Counts the check numbered `check` as failed if it has not settled CHECK_LIMIT_MS after it began. */

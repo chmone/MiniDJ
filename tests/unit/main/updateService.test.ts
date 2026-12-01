@@ -329,13 +329,27 @@ test('a quit that Setup, the uninstaller or the end of the session asked for nev
   }
 });
 
-test('an update that finishes downloading during a quit does not install at that quit', async () => {
+test('an update that finishes downloading after a quit\'s shutdown steps ended does not install at that quit', async () => {
   for (const kind of ['ordinary', 'second-launch'] as const) {
     const r = rig(); r.u.onCheck = (u) => found(u); await r.s.checkNow();
     r.s.beforeQuit(kind); downloaded(r.u);
     expect(r.u.autoInstallOnAppQuit).toBe(false); expect(r.env).toHaveProperty('MINIDJ_TEST');
     expect(r.log.filter((l) => l.includes('installs as MiniDJ quits'))).toEqual([]);
   }
+});
+
+// A second launch's --quit after an ordinary quit's steps ended, but before the app's quit event (when electron-updater
+// would start Setup), is Setup run by hand or the uninstaller: the update must not install at that quit either.
+test('a --quit after an ordinary quit\'s steps ended keeps the update from installing at that quit, and says so once; after Restart to update it changes nothing', async () => {
+  const r = rig(); r.u.onCheck = readyOnCheck; await r.s.checkNow();
+  r.s.beforeQuit('ordinary'); expect(r.u.autoInstallOnAppQuit).toBe(true);
+  r.s.beforeQuit('second-launch'); r.s.beforeQuit('second-launch'); r.s.beforeQuit('session-end');
+  expect(r.u.autoInstallOnAppQuit).toBe(false); expect(r.u.installs).toEqual([]);
+  expect(r.log.filter((l) => l.includes('stays downloaded'))).toEqual(['Update: 0.2.1 stays downloaded: Setup or the uninstaller asked MiniDJ to quit']);
+  // Restart to update started Setup when the steps ended; that Setup's own --quit comes later and changes nothing.
+  const q = rig(); q.u.onCheck = readyOnCheck; await q.s.checkNow(); q.s.restartToUpdate(); q.s.beforeQuit('restart');
+  q.s.beforeQuit('second-launch');
+  expect(q.u.installs).toEqual([[true, true]]); expect(q.log.filter((l) => l.includes('stays downloaded') || l.includes('could not'))).toEqual([]);
 });
 
 test('the version shown is at most 32 characters', async () => {

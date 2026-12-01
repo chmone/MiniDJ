@@ -445,9 +445,14 @@ function start(): void {
     // Last: what the steps above told the log is in the file before the app ends.
     shutdown.add('write the log', () => log.flush());
     let stepsDone = false;
+    // A second launch's --quit that came while another quit's steps ran (Updates, below).
+    let secondLaunchDuringSteps = false;
+    // Set at the app's quit event, when electron-updater starts the Setup of an update that installs at an ordinary quit.
+    let appQuitCame = false;
+    app.once('quit', () => { appQuitCame = true; });
     // The kind of quit says what happens to a downloaded update (Updates): an ordinary quit installs it as MiniDJ
     // quits, a second launch's --quit never does, Restart to update starts its Setup. False while MiniDJ is
-    // already quitting: a later ask, of whatever kind, changes nothing.
+    // already quitting: a later ask starts no second quit (a --quit is still heard, below).
     const quitAfterSteps = (kind: 'ordinary' | 'second-launch' | 'restart' = 'ordinary'): boolean => {
       if (quitting) return false;
       quitting = true;
@@ -457,8 +462,11 @@ function start(): void {
       updates.quitBegins();
       void shutdown.run().finally(() => {
         stepsDone = true;
-        // Updates: decided once the steps have given the music back (or their 3 s limit passed), before the app quits.
-        updates.beforeQuit(kind);
+        // Updates: decided once the steps have given the music back (or their 3 s limit passed), before the app quits;
+        // a --quit that came meanwhile decides it as a --quit. The decision is written to the log at once: an update's
+        // Setup may start before the log's last flush, and the runner's tests read it.
+        updates.beforeQuit(secondLaunchDuringSteps ? 'second-launch' : kind);
+        log.flushSync();
         app.quit();
       });
       return true;
@@ -467,7 +475,16 @@ function start(): void {
     // A second launch with --quit (MiniDJ Setup or its uninstaller): the shutdown steps, as for any quit.
     quitAsSecondLaunchAsks = () => {
       log.write('info', 'A second launch asked MiniDJ to quit (--quit)');
-      quitAfterSteps('second-launch');
+      if (quitAfterSteps('second-launch')) return;
+      // Another quit is under way. MiniDJ's own update starts its Setup only once that quit's steps are done (Restart
+      // to update), or at the app's quit event (an ordinary quit), so a --quit before then is Setup run by hand or the
+      // uninstaller: the update must not install at this quit either, or the two would race (R-u4). During the steps
+      // it decides this quit's kind; after them it can still turn installing at quit off, until the quit event.
+      if (!stepsDone) secondLaunchDuringSteps = true;
+      else if (!appQuitCame) {
+        updates.beforeQuit('second-launch');
+        log.flushSync();
+      }
     };
     if (quitAskedEarly) quitAsSecondLaunchAsks();
     // A quit from anywhere else (a signal, the last window, app.quit()) is held once for the steps.
