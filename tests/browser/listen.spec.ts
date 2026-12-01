@@ -103,6 +103,38 @@ test('says the room is full', async ({ page }) => {
   } finally { await feed.close(); }
 });
 
+test('a listener whose seat went to someone else while they were away hears the room is full when back, not Reconnecting… for ever', async ({ page }) => {
+  const feed = await startLiveFeed({ kbps: 128, cap: 1 });
+  try {
+    await page.goto(feed.url); await page.getByTestId('listen-play').click(); await playing(page, 5000);
+    // Away (a phone between networks): every request fails, long enough for the seat to lapse (10 s without a playlist).
+    await page.route('**/*', (route) => route.abort('internetdisconnected'));
+    await expect(status(page)).toHaveText('Reconnecting…', { timeout: 10000 });
+    await page.waitForTimeout(12000);
+    const other = await page.context().browser()!.newContext();
+    try {
+      const friend = await other.newPage(); await friend.goto(feed.url); await friend.getByTestId('listen-play').click(); await playing(friend, 5000);
+      await page.unroute('**/*');
+      await expect(status(page)).toHaveText('The room is full', { timeout: 15000 });
+      await expect(page.getByTestId('listen-retry')).toBeVisible();
+      expect((await L(friend)).playing).toBe(true);
+    } finally { await other.close(); }
+  } finally { await feed.close(); }
+});
+
+test('a reconnect long after joining keeps its own seat in a full room: its playlists renewed it', async ({ page }) => {
+  const feed = await startLiveFeed({ kbps: 128, cap: 1 });
+  try {
+    await page.goto(feed.url); await page.getByTestId('listen-play').click(); await playing(page, 5000);
+    await page.waitForTimeout(15000); // well past 10 s since it joined: only its playlists say its seat is still its own
+    await page.route('**/*', (route) => route.abort('internetdisconnected'));
+    await expect(status(page)).toHaveText('Reconnecting…', { timeout: 10000 });
+    await page.unroute('**/*');
+    await expect(status(page)).toHaveText('Playing', { timeout: 15000 });
+    await expect(page.getByTestId('listen-retry')).toBeHidden();
+  } finally { await feed.close(); }
+});
+
 test('says the stream has ended', async ({ page }) => {
   const feed = await startLiveFeed({ kbps: 128 });
   try {
