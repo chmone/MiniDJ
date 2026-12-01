@@ -1349,11 +1349,13 @@ test('with the microphone blocked for desktop apps the app never switches the ca
     // would have been seen. A shorter one could slip between reads: at launch MiniDJ would take hold at
     // once, and the next routing tick could let go again 0.1 to 0.3 s later. That the cable is never
     // switched on while access is denied is pinned by the routing unit tests; a tighter bound here would
-    // only make the test flaky on a slow runner.
+    // only make the test flaky on a slow runner. Reads are usually about 0.2 s apart, but one can wait for
+    // its helper to start while MiniDJ itself starts (560 ms in run 46688754993, #109), so gaps may reach
+    // 2 s: a cable left on for the 5 s MiniDJ waits for an input before it lets go would still be seen.
     expect(reads.length).toBeGreaterThanOrEqual(10);
     expect(reads[0]!.atMs).toBeLessThanOrEqual(launchAt);
     expect(reads.at(-1)!.atMs).toBeGreaterThan(checksEndAt - 500);
-    expect(longest).toBeLessThan(500);
+    expect(longest).toBeLessThan(2000);
     expect(active).toEqual([]);
     expect(unread).toEqual([]);
     say(`Scream over the same time: ${scream.results.map((r) => `${r.toneDb.toFixed(1)} dB (ending ${r.endMs} ms)`).join(', ')}`);
