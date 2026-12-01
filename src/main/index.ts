@@ -211,7 +211,7 @@ function start(): void {
     // moment. Routing takes the apps back by its own rules once audio flows again.
     let keptMusic: MusicSettings | null = null;
     const keeper = new EngineKeeper({
-      make: () => keptEngineWindow({ inputMatch: inputMatch(), feel: current.feel, music: keptMusic, testMode }, (wc) => bus.attachEngine(wc)),
+      make: () => keptEngineWindow({ inputMatch: inputMatch(), feel: current.feel, music: keptMusic, tape: { loopEnd: current.loopEnd, holdLatch: current.holdLatch }, testMode }, (wc) => bus.attachEngine(wc)),
       quitting: () => quitting || quit.ending,
       setStopped: (stopped) => bus.setEngineStopped(stopped),
     });
@@ -287,6 +287,8 @@ function start(): void {
       current = next;
       if (JSON.stringify(next.feel) !== JSON.stringify(prev.feel)) bus.engineCommand({ cmd: 'feel', feel: next.feel });
       if (next.musicInputMatch !== prev.musicInputMatch) bus.engineCommand({ cmd: 'inputMatch', match: engineInputMatch(next.musicInputMatch, cableAllowed) });
+      // The tape's choices reach the engine at once (and each new engine starts with them, above).
+      if (next.loopEnd !== prev.loopEnd || next.holdLatch !== prev.holdLatch) bus.engineCommand({ cmd: 'tape', loopEnd: next.loopEnd, holdLatch: next.holdLatch });
     });
   });
 }

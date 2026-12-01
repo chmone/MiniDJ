@@ -268,3 +268,11 @@ test('choosing a corner or a monitor drops the dragged position, so the HUD goes
   bus.command({ cmd: 'setHudPosition', x: 100, y: 200, monitor: 0 });
   bus.command({ cmd: 'setMonitor', index: 1 }); expect(store.get().hud).toMatchObject({ x: null, y: null, monitor: 1 });
 });
+test('setLoopEnd and setHoldLatch change the settings, and only with good values', () => {
+  const { store, bus, settings } = appBus();
+  bus.command({ cmd: 'setLoopEnd', end: 'continue' }); expect(store.get().loopEnd).toBe('continue');
+  bus.command({ cmd: 'setHoldLatch', on: true }); expect(store.get().holdLatch).toBe(true);
+  for (const bad of [{ cmd: 'setLoopEnd', end: 'sometimes' }, { cmd: 'setLoopEnd' }, { cmd: 'setHoldLatch', on: 'yes' }, { cmd: 'setHoldLatch' }]) bus.command(bad as unknown as AppCommand);
+  expect(store.get()).toMatchObject({ loopEnd: 'continue', holdLatch: true }); expect(settings).toHaveLength(2);
+  bus.command({ cmd: 'setLoopEnd', end: 'rejoin' }); expect(store.get().loopEnd).toBe('rejoin');
+});
