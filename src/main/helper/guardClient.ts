@@ -64,6 +64,8 @@ export interface GuardOptions {
   onGuarded?: (guarded: boolean) => void;
   /** Called when the guard is found gone: it may have switched the cable off. */
   onGone?: () => void;
+  /** A clock in milliseconds that cannot jump, for telling a late beat (`performance.now()` by default). */
+  now?: () => number;
 }
 
 /**
@@ -73,9 +75,19 @@ export interface GuardOptions {
  * guard is believed to be watching and the beats are reaching it (not two writes failed in a row); without that, MiniDJ must not
  * hold the cable. A beat is written before anything else and never waits for a launch; launches do
  * not overlap. Nothing here throws: failures are logged once per distinct message.
+ *
+ * The guard is looked after every tenth beat, and at once after a late beat: one that runs more than
+ * GUARD_TIMEOUT_MS after the beat before (the first beat is never late), because MiniDJ was frozen or
+ * the PC slept. After a freeze the guard has switched the cable off and gone. Finding that at once,
+ * before routing gives up on the silent cable and waits half a minute, makes MiniDJ let go of the
+ * cable it believed it held and take it again by its usual rules, about 2 to 7 s after the thaw,
+ * rather than by chance up to about 35 s after it. After a sleep the guard is still there, and the
+ * late beat changes nothing.
  */
 export class GuardClient {
   private n = 0;
+  /** When the last beat ran, on `now`; null before the first. */
+  private lastBeatAt: number | null = null;
   private pid: number | null = null;
   /** A guard is believed to be watching (launched and not found gone, or being launched again). */
   private watching = false;
@@ -86,10 +98,12 @@ export class GuardClient {
   private stopped = false;
   private reported = false;
   private readonly log: (message: string) => void;
+  private readonly now: () => number;
   private readonly logged = new Set<string>();
 
   constructor(private readonly deps: GuardDeps, private readonly o: GuardOptions) {
     this.log = o.log ?? ((m) => console.warn(m));
+    this.now = o.now ?? (() => performance.now());
   }
 
   /** How many launches have been started. */
@@ -108,12 +122,16 @@ export class GuardClient {
     await this.launch();
   }
 
-  /** Writes the next beat, then, every GUARD_CHECK_EVERY_BEATS beats, looks after the guard. */
+  /**
+   * Writes the next beat, then looks after the guard every GUARD_CHECK_EVERY_BEATS beats, and at once
+   * when this beat runs more than GUARD_TIMEOUT_MS after the one before.
+   */
   async beat(): Promise<void> {
     if (this.stopped) return;
     this.n++;
     this.write(`${this.isHealthy() ? 'ok' : 'bad'} ${this.n}`);
-    if (this.n % GUARD_CHECK_EVERY_BEATS === 0) await this.check();
+    const late = this.noteBeatTime();
+    if (late || this.n % GUARD_CHECK_EVERY_BEATS === 0) await this.check();
   }
 
   /** Tells the guard to stand down. Call it only once the cable is known not to be on. Nothing is written after. */
@@ -179,6 +197,23 @@ export class GuardClient {
       this.report(e);
     }
     if (!this.stopped) this.changed();
+  }
+
+  /**
+   * Notes when this beat runs and says whether that is more than GUARD_TIMEOUT_MS after the beat
+   * before. A clock that fails says not late: the tenth beat still looks after the guard.
+   */
+  private noteBeatTime(): boolean {
+    let at: number;
+    try {
+      at = this.now();
+    } catch (e) {
+      this.report(e);
+      return false;
+    }
+    const late = this.lastBeatAt !== null && at - this.lastBeatAt > GUARD_TIMEOUT_MS;
+    this.lastBeatAt = at;
+    return late;
   }
 
   private alive(pid: number): boolean {

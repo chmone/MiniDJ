@@ -113,6 +113,54 @@ test('nothing throws: not a beat that cannot be written, not a stop that cannot 
   expect(() => g.stop()).not.toThrow();
 });
 
+// R-u12: a beat more than GUARD_TIMEOUT_MS after the last one (MiniDJ was frozen, or the PC slept) looks after the guard at once.
+test('a beat more than three seconds after the last one looks after the guard at once', async () => {
+  const r = rig(); let t = 0; let gone = 0;
+  const g = new GuardClient(r.deps, { pid: 1, beatFile: 'f', healthy: () => true, now: () => t, onGone: () => { gone++; } });
+  await g.start(); t = 500; await g.beat();
+  r.alive = false;
+  t = 3500; await g.beat();
+  expect([gone, r.launches.length]).toEqual([0, 1]);
+  t = 6501; await g.beat();
+  expect([gone, r.launches.length]).toEqual([1, 2]); expect(g.guarded).toBe(true);
+});
+
+test('after a sleep the late beat finds the guard alive and changes nothing', async () => {
+  const r = rig(); let t = 0; let gone = 0; const states: boolean[] = [];
+  const g = new GuardClient(r.deps, { pid: 1, beatFile: 'f', healthy: () => true, now: () => t, onGone: () => { gone++; }, onGuarded: (v) => { states.push(v); } });
+  await g.start(); t = 500; await g.beat(); t = 3_600_500; await g.beat();
+  expect([gone, r.launches.length]).toEqual([0, 1]); expect(states).toEqual([true]); expect(r.beats).toEqual(['bad 0', 'ok 1', 'ok 2']);
+});
+
+test('a late beat while things are unhealthy finds the guard gone, and the new one waits for health', async () => {
+  const r = rig(); let t = 0; let healthy = true;
+  const g = new GuardClient(r.deps, { pid: 1, beatFile: 'f', healthy: () => healthy, now: () => t });
+  await g.start(); t = 500; await g.beat();
+  r.alive = false; healthy = false; t = 20500; await g.beat();
+  expect(g.guarded).toBe(false); expect(r.launches).toHaveLength(1);
+  healthy = true; for (let i = 0; i < 8; i++) { t += 500; await g.beat(); }
+  expect(r.launches).toHaveLength(2); expect(g.guarded).toBe(true);
+});
+
+// Beyond the brief: a late beat is late against the beat before it, never against the start or the clock's zero.
+test('the first beat is never late, however long after the start it runs and whatever the clock reads', async () => {
+  const r = rig(); let t = 1_000_000; let gone = 0;
+  const g = new GuardClient(r.deps, { pid: 1, beatFile: 'f', healthy: () => true, now: () => t, onGone: () => { gone++; } });
+  await g.start(); r.alive = false; t += 10_000; await g.beat();
+  expect([gone, r.launches.length]).toEqual([0, 1]);
+});
+
+test('a clock that throws is logged once and the beats go on, the guard looked after every tenth beat as before', async () => {
+  const r = rig(); let gone = 0; const log: string[] = [];
+  const g = new GuardClient(r.deps, { pid: 1, beatFile: 'f', healthy: () => true, now: () => { throw new Error('clock broke'); }, log: (m) => { log.push(m); }, onGone: () => { gone++; } });
+  await g.start(); r.alive = false;
+  for (let i = 0; i < 9; i++) await expect(g.beat()).resolves.toBeUndefined();
+  expect([gone, r.launches.length]).toEqual([0, 1]);
+  await g.beat();
+  expect([gone, r.launches.length]).toEqual([1, 2]); expect(r.beats.at(-1)).toBe('ok 10');
+  expect(log.filter((l) => l.includes('clock broke'))).toHaveLength(1);
+});
+
 // Beyond the brief: the client's deps against the fake helper's guard, which behaves like the real one.
 
 import { spawn } from 'node:child_process';
