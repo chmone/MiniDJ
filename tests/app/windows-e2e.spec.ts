@@ -720,6 +720,8 @@ const GONE = {
 const FREEZE_MS = 20000;
 /** When P stops after MiniDJ went: past the five seconds in which it must be back, and for the freeze long before the thaw. L starts half a second later. */
 const P_STOPS_AFTER_MS = { quit: 6000, kill: 6000, freeze: 8000 } as const;
+/** From P's process ending to L's start: Scream must be silent over the second half of it. */
+const P_TO_L_MS = 1000;
 const FREEZE_REFUSED = 'test freeze runs only in a test run (MINIDJ_TEST=1)';
 /** The devices of the active sound sessions of `exeName`, as the job's helper lists them. */
 const activeDevices = (exeName: string) => ((runHelper(['audio', 'sessions'], jobHelper).json?.sessions ?? []) as SessionRow[])
@@ -822,18 +824,20 @@ async function musicBackWhenGone(how: 'quit' | 'kill' | 'freeze'): Promise<void>
       await expect.poll(cableStateJob, { timeout: 8000 }).toBe('disabled');
     }
     const offMs = Date.now() - wentAt;
-    // P stops; half a second later L starts again (for the freeze, while MiniDJ is still frozen).
+    // P stops; a second later L starts again (for the freeze, while MiniDJ is still frozen). P's last sound can still
+    // play out for a few hundred ms after its process ends (runs 46579372820 and 46581232377), so the gap is a second
+    // and Scream must be silent over its last half: L's first sound still comes out of silence.
     await sleep(Math.max(0, wentAt + P_STOPS_AFTER_MS[how] - Date.now()));
     // P stops when its process has ended, not when it is asked to: the gap before L must be silent from then on.
     const askedAt = Date.now(); p.kill(); const pExited = await exitedWithin(p, 5000); const pStoppedAt = Date.now();
     say(`P asked to stop ${askedAt - wentAt} ms after; ${pExited ? `its process ended ${pStoppedAt - askedAt} ms later` : 'its process had not ended 5 s later'}; ${playersRunning(names.playing)} still running`);
-    await sleep(500);
+    await sleep(P_TO_L_MS);
     const lStartedAt = Date.now(); const again = play(late); say(`L started again: ${await toneStarted(again)}`);
     const r = await recording; expect(r.status).toBe(0);
     const rec = r.json as GapRecording;
     const before = loudestBetween(rec, rec.startedAtMs, wentAt);
     const pBack = firstHeard(rec, { fromMs: wentAt });
-    const between = loudestBetween(rec, pStoppedAt + 200, lStartedAt);
+    const between = loudestBetween(rec, lStartedAt - P_TO_L_MS / 2, lStartedAt);
     say(`Scream around P's stop and L's start (20 ms windows, dB, from 300 ms before P stopped): ${levelsBetween(rec, pStoppedAt - 300, lStartedAt + 300)}`);
     const lBack = firstHeard(rec, { fromMs: lStartedAt });
     say(`MiniDJ ${how}: the cable read off ${offMs} ms after; P was first heard on Scream ${pBack === null ? 'never' : `${pBack - wentAt} ms after`}; L, started ${lStartedAt - wentAt} ms after, was first heard ${lBack === null ? 'never' : `${lBack - lStartedAt} ms after its start`}; before: ${before.windows} windows, loudest ${before.db.toFixed(1)} dB; between P and L: loudest ${between.db.toFixed(1)} dB`);
