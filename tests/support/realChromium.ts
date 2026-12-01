@@ -11,8 +11,10 @@ import { removeDir } from './removeDir';
 
 export async function launchRealChromium(): Promise<{ context: BrowserContext; close(): Promise<void> }> {
   const profile = mkdtempSync(join(tmpdir(), 'minidj-chromium-'));
-  const root = typeof process.getuid === 'function' && process.getuid() === 0;
-  const args = ['--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', ...(root ? ['--no-sandbox'] : []), 'about:blank'];
+  // On Linux a Chromium started directly needs --no-sandbox unless its sandbox helper is set up: not as root, and not
+  // on CI runners that restrict unprivileged user namespaces (Ubuntu's, which ended it at start). The sandbox has
+  // nothing to do with how a background tab is throttled, which is what this browser is for.
+  const args = ['--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', ...(process.platform === 'linux' ? ['--no-sandbox'] : []), 'about:blank'];
   const child = spawn(chromium.executablePath(), args, { stdio: ['ignore', 'ignore', 'pipe'] });
   const ws = await new Promise<string>((resolve, reject) => {
     let err = '';
