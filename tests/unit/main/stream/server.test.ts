@@ -145,6 +145,24 @@ test('the Wi-Fi socket takes the next port when 47474 is taken, moves, and close
   const lan = s.lanPort!; await s.close(); expect(await refused(port)).toBe(true); expect(await refused(lan)).toBe(true);
 });
 
+test('a Wi-Fi socket still opening when the server closes, or when the link is switched off or moved, closes again', async () => {
+  const a = await serve();
+  const opening = a.s.setLan('127.0.0.1'); await a.s.close();
+  expect(await opening).toBeNull(); expect(a.s.lanPort).toBeNull(); expect(await refused(LAN_PORT)).toBe(true);
+  expect(await a.s.setLan('127.0.0.1')).toBeNull(); expect(await refused(LAN_PORT)).toBe(true);
+  const b = await serve();
+  const second = b.s.setLan('127.0.0.1'); expect(await b.s.setLan(null)).toBeNull();
+  expect(await second).toBeNull(); expect(b.s.lanPort).toBeNull(); expect(await refused(LAN_PORT)).toBe(true);
+  const older = b.s.setLan('127.0.0.1'); const newer = b.s.setLan('127.0.0.2');
+  expect(await older).toBeNull(); expect(await newer).toBe(LAN_PORT); expect(b.s.lanPort).toBe(LAN_PORT);
+  expect(await refused(LAN_PORT, '127.0.0.1')).toBe(true); expect(await refused(LAN_PORT, '127.0.0.2')).toBe(false);
+  // The loopback socket too: a server closed while it was opening listens nowhere.
+  const c = new StreamServer({ pageDir: page(), source: source(5) }); servers.push(c);
+  const starting = c.startLoopback(); await c.close();
+  await expect(starting).rejects.toThrow('closed'); expect(c.loopbackPort).toBeNull();
+  await expect(c.startLoopback()).rejects.toThrow('closed');
+});
+
 test('at most 2 segment answers at a time per session and 150 in all', async () => {
   const a = await serve({ source: big() });
   const a1 = await hold(a.port, '/s/abc/0.mp3?l=A'); const a2 = await hold(a.port, '/s/abc/0.mp3?l=A'); held.push(a1.req, a2.req);

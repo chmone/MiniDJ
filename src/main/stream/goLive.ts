@@ -328,9 +328,11 @@ export class GoLive {
       else if (r.lanPort !== null) this.goLive(r);
       else this.fail(r, 'no-network');
     })().catch((e: unknown) => {
+      // A Go Live that has ended meanwhile closed its server itself: nothing went wrong.
+      if (this.run !== r) return;
       this.oops(e);
       // MiniDJ's own stream server could not start: said as MiniDJ's failure, not Cloudflare's.
-      if (this.run === r) this.fail(r, 'stream-failed');
+      this.fail(r, 'stream-failed');
     });
   }
 

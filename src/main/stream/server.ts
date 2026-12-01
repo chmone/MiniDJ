@@ -87,6 +87,10 @@ export class StreamServer extends EventEmitter {
   private totalInFlight = 0;
   private loopback: Server | null = null;
   private lan: { server: Server; address: string; port: number } | null = null;
+  /** Set by close(): nothing listens again afterwards. */
+  private closed = false;
+  /** Counts the Wi-Fi socket's changes: a socket still opening when a newer change (or close) comes is closed again. */
+  private lanTurn = 0;
   private readonly sweep: ReturnType<typeof setInterval>;
 
   constructor(o: StreamServerOptions) {
@@ -136,32 +140,52 @@ export class StreamServer extends EventEmitter {
     this.info = { dj: info.dj, cap: info.cap };
   }
 
-  /** Listens on 127.0.0.1, on a free port (or `port`, which the tests use to serve again where they were), and resolves with it. */
+  /**
+   * Listens on 127.0.0.1, on a free port (or `port`, which the tests use to serve again where they were), and resolves
+   * with it. Refused once the server is closed, even when close() came while the socket was opening (it closes again).
+   */
   async startLoopback(port = 0): Promise<number> {
+    if (this.closed) throw new Error('the stream server is closed');
     if (!this.loopback) {
       const server = this.makeServer();
       await this.listen(server, port, '127.0.0.1');
+      if (this.closed) {
+        await this.closeServer(server);
+        throw new Error('the stream server is closed');
+      }
       this.loopback = server;
     }
     return this.loopbackPort!;
   }
 
-  /** Opens, moves or closes the Wi-Fi socket: LAN_PORT…LAN_PORT_LAST, else a free port. Null when closed or it could not listen. */
+  /**
+   * Opens, moves or closes the Wi-Fi socket: LAN_PORT…LAN_PORT_LAST, else a free port. Null when closed or it could
+   * not listen. A socket still opening when the server closes, or when a newer call switches it off or moves it, is
+   * closed again (and its call gives null): no Wi-Fi socket outlives Stop or the switch.
+   */
   async setLan(address: string | null): Promise<number | null> {
+    if (this.closed) return null;
     if (this.lan && this.lan.address === address) return this.lan.port;
+    const turn = ++this.lanTurn;
+    const outdated = () => this.closed || turn !== this.lanTurn;
     if (this.lan) {
       const old = this.lan.server;
       this.lan = null;
       await this.closeServer(old);
     }
-    if (address === null) return null;
+    if (address === null || outdated()) return null;
     for (let port = LAN_PORT; port <= LAN_PORT_LAST + 1; port++) {
       const server = this.makeServer();
       try {
         await this.listen(server, port > LAN_PORT_LAST ? 0 : port, address);
       } catch (e) {
+        if (outdated()) return null;
         if ((e as NodeJS.ErrnoException).code === 'EADDRINUSE' && port <= LAN_PORT_LAST) continue;
         this.log('Stream server: could not share on the Wi-Fi');
+        return null;
+      }
+      if (outdated()) {
+        await this.closeServer(server);
         return null;
       }
       const a = server.address();
@@ -172,8 +196,10 @@ export class StreamServer extends EventEmitter {
     return null;
   }
 
-  /** Closes both sockets and every open connection. */
+  /** Closes both sockets and every open connection, and any socket still opening. */
   async close(): Promise<void> {
+    this.closed = true;
+    this.lanTurn++;
     clearInterval(this.sweep);
     const servers = [this.loopback, this.lan?.server].filter((s): s is Server => s !== null && s !== undefined);
     this.loopback = null;
