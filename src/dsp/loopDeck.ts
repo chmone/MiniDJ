@@ -416,13 +416,13 @@ export class LoopDeck {
 
   /**
    * Whether a stretch can be cut from `from` now. From the tape, always. From a loop's cycle, once it can give
-   * every frame: a loop cut from the tape once its end is recorded (until then its cycle would read frames the
-   * tape has not written); a loop cut from another loop once its own copy holds all of it, so that a chain is
-   * one loop deep at most.
+   * every frame: once its own copy holds all of its stretch, or, for a loop cut from the tape, once its end is
+   * recorded (until then its cycle would read frames the tape has not written). A loop cut from another loop
+   * waits for its own copy, so that a chain is one loop deep at most.
    */
   private canCutFrom(from: LoopCopy | null): boolean {
     if (from === null) return true;
-    return from.source === null ? from.end <= this.tape.written : this.complete(from);
+    return this.complete(from) || (from.source === null && from.end <= this.tape.written);
   }
 
   /** A copy that neither the playing head nor what it is cut from uses (startLoop runs only between crossfades). */
