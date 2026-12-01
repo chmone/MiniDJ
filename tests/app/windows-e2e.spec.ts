@@ -872,9 +872,10 @@ async function musicBackWhenGone(how: 'quit' | 'kill' | 'freeze'): Promise<void>
       await expect.poll(cableStateJob, { timeout: 8000 }).toBe('disabled');
     }
     const offMs = Date.now() - wentAt;
-    // P stops; a second later L starts again (for the freeze, while MiniDJ is still frozen). P's last sound can still
-    // play out for a few hundred ms after its process ends (runs 46579372820 and 46581232377), so the gap is a second
-    // and Scream must be silent over its last half: L's first sound still comes out of silence.
+    // P stops; a second later L starts again (for the freeze, while MiniDJ is still frozen), and Scream must be silent
+    // over the gap's last half, so that L's first sound comes out of silence. Only windows that end before L starts
+    // count: a window that runs past L's start holds L's first sound when L is heard within 20 ms (runs 46579372820,
+    // 46581232377 and 46593726141 failed that way; P's sound ends with its process, the logged levels show).
     await sleep(Math.max(0, wentAt + P_STOPS_AFTER_MS[how] - Date.now()));
     // P stops when its process has ended, not when it is asked to: the gap before L must be silent from then on.
     const askedAt = Date.now(); p.kill(); const pExited = await exitedWithin(p, 5000); const pStoppedAt = Date.now();
@@ -883,9 +884,9 @@ async function musicBackWhenGone(how: 'quit' | 'kill' | 'freeze'): Promise<void>
     const lStartedAt = Date.now(); const again = play(late); say(`L started again: ${await toneStarted(again)}`);
     const r = await recording; expect(r.status).toBe(0);
     const rec = r.json as GapRecording;
-    const before = loudestBetween(rec, rec.startedAtMs, wentAt);
+    const before = loudestBetween(rec, rec.startedAtMs, wentAt - rec.windowMs);
     const pBack = firstHeard(rec, { fromMs: wentAt });
-    const between = loudestBetween(rec, lStartedAt - P_TO_L_MS / 2, lStartedAt);
+    const between = loudestBetween(rec, lStartedAt - P_TO_L_MS / 2, lStartedAt - rec.windowMs);
     say(`Scream around P's stop and L's start (20 ms windows, dB, from 300 ms before P stopped): ${levelsBetween(rec, pStoppedAt - 300, lStartedAt + 300)}`);
     const lBack = firstHeard(rec, { fromMs: lStartedAt });
     say(`MiniDJ ${how}: the cable read off ${offMs} ms after; P was first heard on Scream ${pBack === null ? 'never' : `${pBack - wentAt} ms after`}; L, started ${lStartedAt - wentAt} ms after, was first heard ${lBack === null ? 'never' : `${lBack - lStartedAt} ms after its start`}; before: ${before.windows} windows, loudest ${before.db.toFixed(1)} dB; between P and L: loudest ${between.db.toFixed(1)} dB`);
@@ -1735,10 +1736,15 @@ test('Go Live: a listener hears MiniDJ through a real quick tunnel, and Stop and
     const tunnelPids = cloudflaredPids();
     say(`cloudflared.exe running: ${tunnelPids.join(', ') || 'none'}`);
     expect(tunnelPids.length).toBe(1);
+    // Who started cloudflared and who watches it, before and after the kill (diagnostics for R-s7's job).
+    const tree = (what: string) => powershell(what, "Get-CimInstance Win32_Process -Filter \"Name='cloudflared.exe' OR Name='minidj-helper.exe' OR Name='MiniDJ.exe'\" | ForEach-Object { '{0} <- {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, (($_.CommandLine -replace '\\s+', ' ') -replace '^(.{0,160}).*$', '$1') }");
+    tree(`processes before the kill (MiniDJ's main process is ${app.app.process().pid})`);
     const killedAt = Date.now();
     const kill = spawnSync('taskkill', ['/F', '/PID', String(app.app.process().pid)], { encoding: 'utf8', timeout: 15000, windowsHide: true });
     say(`taskkill /F /PID: exit ${kill.status}: ${clip(`${kill.stdout ?? ''}${kill.stderr ?? ''}`.trim())}`);
-    await expect.poll(() => cloudflaredPids().length, { timeout: 5000 }).toBe(0);
+    const gone = await expect.poll(() => cloudflaredPids().length, { timeout: 5000 }).toBe(0).then(() => true, () => false);
+    if (!gone) tree('processes 5 s after the kill');
+    expect(gone).toBe(true);
     say(`after the kill: no cloudflared.exe after ${Date.now() - killedAt} ms`);
   } finally {
     await browser?.close().catch(() => {});
