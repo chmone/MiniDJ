@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs the Windows proofs (P1 to P22) against a built helper:
+// Runs the Windows proofs (P1 to P23) against a built helper:
 //
 //   node tests/windows/proofs.mjs [--this-machine-is-throwaway] <path-to-minidj-helper.exe>
 //
@@ -1206,6 +1206,36 @@ const PROOFS = [
       return {
         pass: says(before, false) && says(during, true) && says(after, false),
         detail: `before: ${resultText(before)}; while PowerShell held it: ${resultText(during)}; after: ${resultText(after)}`,
+      };
+    },
+  },
+  {
+    id: 'P23',
+    name: 'the armed keypad with Shift, or Ctrl and Alt, held; Win lets the key through; two keypad keys at once',
+    required: true,
+    limitS: 60,
+    async run(ctx) {
+      const s = await keySession(ctx, false, [{ k: 'kp:8', m: 0, nl: true }, { k: 'kp:9', m: 0, nl: true }]);
+      const out = await sendKeys(ctx, s, ['shift+kp9', 'ctrl+alt+kp9', 'win+kp9', 'kp8:down', 'kp9:down', 'kp8:up', 'kp9:up']);
+      // Shift's mark is 4, Ctrl and Alt's 1 and 2; keypad 9 with Win is not reported.
+      const want = [
+        { k: 'kp:9', m: 4, d: true },
+        { k: 'kp:9', m: 4, d: false },
+        { k: 'kp:9', m: 3, d: true },
+        { k: 'kp:9', m: 3, d: false },
+        { k: 'kp:8', m: 0, d: true },
+        { k: 'kp:9', m: 0, d: true },
+        { k: 'kp:8', m: 0, d: false },
+        { k: 'kp:9', m: 0, d: false },
+      ];
+      const keysOk = sameKeys(out.keys, want);
+      // Only keypad 9 with Win reaches the window behind the hook, down and up; keypad 8 never does.
+      const nines = out.witness.filter((e) => typeof e.vk === 'number' && KEY_EVENTS.kp9(e)).map((e) => (e.flags & 0x80 ? 'up' : 'down'));
+      const witnessOk = JSON.stringify(nines) === JSON.stringify(['down', 'up']) && !sawKey(out.witness, 'kp8');
+      const numLockOff = s.independent === false && s.ready.numLockOff === true;
+      return {
+        pass: numLockOff && out.code === 0 && keysOk && witnessOk,
+        detail: `ready numLockOff ${s.ready.numLockOff} (PowerShell: Num Lock ${s.independent ? 'on' : 'off'}); keys printed: ${keysText(out.keys)}; witness saw: ${witnessText(out.witness)}`,
       };
     },
   },
