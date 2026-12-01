@@ -51,7 +51,7 @@ A tap is a quick, smooth step. Holding a key turns the control steadily, about t
 
 The keypad keeps working while you hold other keys: Shift to run or Ctrl to crouch in a game, Alt, or a letter. The game still gets Shift, Ctrl or the letter; only the keypad key goes to MiniDJ. You can also hold two keypad keys at once: hold `9` and `3` together and the high and low EQ go up together. If you hold both keys of one control, such as `8` and `9`, the one you pressed last wins, and that control stops when you let go of it.
 
-There are two exceptions. While you hold the Windows key, the keypad goes to Windows as usual, so that the Start menu does not pop up over your game. And while the keypad is armed, other programs' shortcuts that use Alt with the keypad, such as typing special characters with Alt and keypad numbers, do not work: turn Num Lock on for those. In a desktop program (not a game), the program's menu bar may light up when you let go of Alt after pressing a keypad key; press Alt or Esc to leave it.
+There are two exceptions. While you hold the Windows key, the keypad goes to Windows as usual, so that the Start menu does not pop up over your game. And while the keypad is armed, other programs' shortcuts that use Ctrl, Shift or Alt with the keypad keys MiniDJ uses do not work: for example Ctrl and keypad `+` to zoom a web page does MiniDJ's clutch instead, and typing special characters with Alt and keypad numbers does not work. Turn Num Lock on for those. In a desktop program (not a game), the program's menu bar may light up when you let go of Alt after pressing a keypad key; press Alt or Esc to leave it.
 
 Hold `*` and press a key for a big move:
 
@@ -69,7 +69,7 @@ Hold `*` and press a key for a big move:
 
 A big move happens once per press, smoothly, and stops at the ends. The key guide shows both: each key's own action on its first line, and its move with `*` held on the second.
 
-Right-click the HUD for its menu: switching the keypad on and off, compact or large view, which corner and monitor it sits on, its opacity, and showing or hiding the key guide, and the ones named below. The key guide is a second small window that opens beside the HUD at first; it lists the keys. Other items: "Macro keys: Ctrl + keypad", "Send apps through MiniDJ" (on by default; it is off and greyed out when `NOT SET UP`), "Open Windows volume mixer", and "Hide to tray". The tray icon sits at the bottom right of the taskbar (click the small arrow there if it is hidden). Clicking it shows and hides the HUD, and its menu has Hide/Show HUD, the keypad switch, Show keybinds and Quit.
+Right-click the HUD for its menu: switching the keypad on and off, compact or large view, which corner and monitor it sits on, its opacity, and showing or hiding the key guide, and the ones named below. The key guide is a second small window that opens beside the HUD at first; it lists the keys. Other items: "Macro keys: Ctrl + keypad, F13 to F24" (for keyboards with macro keys, such as G-keys: with it on, Ctrl with the keypad works even with Num Lock on, and you can give Ctrl+Home and F13 to F24 jobs in the settings), "Send apps through MiniDJ" (on by default; it is off and greyed out when `NOT SET UP`), "Open Windows volume mixer", and "Hide to tray". The tray icon sits at the bottom right of the taskbar (click the small arrow there if it is hidden). Clicking it shows and hides the HUD, and its menu has Hide/Show HUD, the keypad switch, Show keybinds and Quit.
 
 ### What the HUD tells you
 
