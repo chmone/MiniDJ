@@ -78,6 +78,7 @@ export class SettingsInfoFeed extends EventEmitter {
       inputs: d ? [...d.inputs] : [],
       outputs: d ? [...d.outputs] : [],
       outputMissing: d ? d.outputMissing : false,
+      outputFailed: d ? d.outputFailed : false,
       apps: this.apps.map((a) => ({ ...a })),
       appsListable: this.src.appsListable(),
       displays: monitorLabels(this.src.displays()),

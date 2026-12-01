@@ -1,5 +1,9 @@
-/** The sound devices the engine page sees, by name. A device is chosen by its name, never by an id that can change, and the cable is never an output. */
-export interface EngineDevices { inputs: string[]; outputs: string[]; outputMissing: boolean }
+/**
+ * The sound devices the engine page sees, by name. A device is chosen by its name, never by an id that can change, and the cable
+ * is never an output. `outputMissing`: the chosen output is not listed. `outputFailed`: it is listed but stopped working, so the
+ * Windows default plays until Windows reports a change in its devices (src/engine/output.ts).
+ */
+export interface EngineDevices { inputs: string[]; outputs: string[]; outputMissing: boolean; outputFailed: boolean }
 export type DeviceInfo = Pick<MediaDeviceInfo, 'kind' | 'label' | 'deviceId'>;
 
 const SYSTEM_IDS = new Set(['default', 'communications']);
@@ -33,9 +37,11 @@ export function sinkFor(devices: readonly DeviceInfo[], chosen: string | null): 
   return '';
 }
 
-export function engineDevices(devices: readonly DeviceInfo[], chosen: string | null): EngineDevices {
+/** The lists, and the chosen output's state: missing while it is not listed; `failed` (it stopped working) counts only while it is listed. */
+export function engineDevices(devices: readonly DeviceInfo[], chosen: string | null, failed = false): EngineDevices {
   const lists = deviceLists(devices);
-  return { ...lists, outputMissing: chosen !== null && !lists.outputs.includes(chosen) };
+  const outputMissing = chosen !== null && !lists.outputs.includes(chosen);
+  return { ...lists, outputMissing, outputFailed: chosen !== null && !outputMissing && failed };
 }
 
 const names = (v: unknown): string[] | null =>
@@ -46,6 +52,6 @@ export function parseEngineDevices(v: unknown): EngineDevices | null {
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return null;
   const o = v as Record<string, unknown>;
   const inputs = names(o.inputs), outputs = names(o.outputs);
-  if (inputs === null || outputs === null || typeof o.outputMissing !== 'boolean') return null;
-  return { inputs, outputs, outputMissing: o.outputMissing };
+  if (inputs === null || outputs === null || typeof o.outputMissing !== 'boolean' || typeof o.outputFailed !== 'boolean') return null;
+  return { inputs, outputs, outputMissing: o.outputMissing, outputFailed: o.outputFailed };
 }

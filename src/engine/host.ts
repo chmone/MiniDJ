@@ -13,7 +13,7 @@ import type { StreamKbps } from '../shared/stream';
 import { InputCapture } from './input';
 import type { BeatReport, BeatStart } from './beat.worker';
 import type { RecorderChunk, RecorderCommand } from './recorder.worker';
-import { engineDevices, sinkFor, type DeviceInfo } from './devices';
+import { errorName, OutputDevice } from './output';
 import { RECORD_RING_SECONDS } from './recordDrain';
 import { DEFAULT_TAPE, ENGINE_SAMPLE_RATE, type CoreInputState, musicSettingsOf, type FromCore, type MusicSettings, type TapeSettings, type ToCore } from './protocol';
 import type { StreamWorkerMessage, StreamWorkerStart } from './stream.worker';
@@ -42,17 +42,12 @@ interface OutputChoice {
   setSinkId?(sinkId: string): Promise<void>;
 }
 
-/** An error's name only: a message could carry the device it was about. */
-const errorName = (e: unknown): string => {
-  const name = (e as { name?: unknown } | null)?.name;
-  return typeof name === 'string' && name !== '' ? name : 'error';
-};
-
 /**
  * Runs the engine in this window: an audio context at 48 kHz whose worklet hosts the engine core,
  * fed by the input capture. Forwards actions and commands from the bridge and reports state to it.
  * Also records into the session it is told (`record`), and plays on the output device chosen by name
- * (`output`), on the Windows default while that device is missing; it reports the devices it sees.
+ * (`output`), on the Windows default while that device is missing or has stopped working (see
+ * src/engine/output.ts); it reports the devices it sees.
  * Streaming: while Go Live asks for it (`stream`), it encodes the program bus in a worker of its own.
  */
 export async function startEngine(
@@ -82,6 +77,8 @@ export async function startEngine(
   let warnedDropped = 0;
   let warnedAt = -Infinity;
   let node: AudioWorkletNode | null = null;
+  /** When the current node was made: the output's stall check counts from there at the earliest. */
+  let builtAt = -Infinity;
   let seq = 0;
   let core: { music: MusicState; input: CoreInputState; tempo: number | null; tape: LoopDeckState; fx: FxState } | null = null;
   let coreAt = -Infinity;
@@ -153,6 +150,7 @@ export async function startEngine(
     };
     n.connect(ctx.destination);
     node = n;
+    builtAt = performance.now();
     // A new node counts its frames from 0: it gets a ring of its own and no grid until the worker has one from it.
     epoch++;
     const onsets = createRing(ONSET_RING_HOPS);
@@ -259,13 +257,27 @@ export async function startEngine(
     }
   };
 
-  const resume = () => {
-    if (ctx.state !== 'running' && ctx.state !== 'closed') ctx.resume().catch((e: unknown) => console.warn('engine: could not resume audio', e));
-  };
+  // The output device chosen by its name (null: the Windows default): the Windows default plays while it is missing or has stopped
+  // working, and it is tried again when Windows reports a change in its devices. The device lists go to the main process.
+  const output = new OutputDevice({
+    context: {
+      sinkId: () => (typeof ctx.sinkId === 'string' ? ctx.sinkId : ''),
+      setSinkId: typeof ctx.setSinkId === 'function' ? (id) => ctx.setSinkId!(id) : null,
+      state: () => ctx.state,
+      resume: () => ctx.resume(),
+    },
+    chosen: opts.output ?? null,
+    listDevices: () => navigator.mediaDevices.enumerateDevices(),
+    report: (d) => bridge.sendDevices(d),
+    warn: (text) => console.warn(text),
+    now: () => performance.now(),
+    setTimer: (fn, ms) => void setTimeout(fn, ms),
+  });
   ctx.onstatechange = () => {
-    resume();
+    output.stateChanged();
     requestSend();
   };
+  ctx.addEventListener('error', () => output.error());
 
   beats.onmessage = (e: MessageEvent<BeatReport>) => {
     if (e.data && e.data.epoch === epoch) toCore({ t: 'grid', grid: e.data.grid });
@@ -313,74 +325,6 @@ export async function startEngine(
     startRecording(id);
   };
 
-  // The output device chosen by its name (null: the Windows default), and the device lists last reported.
-  let output: string | null = opts.output ?? null;
-  let reported = '';
-  let listing = false;
-  let listAgain = false;
-  let listError = '';
-
-  /** The output device the context plays on now: '' is the Windows default. */
-  const sinkInUse = (): string => (typeof ctx.sinkId === 'string' ? ctx.sinkId : '');
-
-  /** Plays on `sink` ('' is the Windows default) unless it is the one in use; a device that fails leaves the Windows default playing. */
-  const playOn = async (sink: string): Promise<void> => {
-    if (sink === sinkInUse() || typeof ctx.setSinkId !== 'function') return;
-    try {
-      await ctx.setSinkId(sink);
-    } catch (e) {
-      // Never the device's name in the log.
-      if (sink === '') {
-        console.warn(`engine: could not play on the Windows default (${errorName(e)})`);
-        return;
-      }
-      console.warn(`engine: could not play on the chosen output device (${errorName(e)}); the Windows default plays instead`);
-      await playOn('');
-    }
-  };
-
-  /** Lists the devices, plays on the chosen output (the Windows default while it is not listed), and reports the lists when they changed. */
-  const lookAtDevices = async (): Promise<void> => {
-    let devices: DeviceInfo[] = [];
-    try {
-      devices = await navigator.mediaDevices.enumerateDevices();
-      listError = '';
-    } catch (e) {
-      // Taken as no devices at all: the Windows default plays.
-      const text = `engine: could not list the devices (${errorName(e)})`;
-      if (text !== listError) console.warn(text);
-      listError = text;
-    }
-    const chosen = output;
-    await playOn(sinkFor(devices, chosen));
-    const lists = engineDevices(devices, chosen);
-    const text = JSON.stringify(lists);
-    if (text === reported) return;
-    reported = text;
-    bridge.sendDevices(lists);
-  };
-
-  /** One listing at a time; one asked for meanwhile runs once more after it. */
-  const listDevices = () => {
-    if (listing) {
-      listAgain = true;
-      return;
-    }
-    listing = true;
-    void (async () => {
-      try {
-        do {
-          listAgain = false;
-          await lookAtDevices();
-        } while (listAgain);
-      } catch (e) {
-        console.warn(`engine: checking the devices failed (${errorName(e)})`);
-      } finally {
-        listing = false;
-      }
-    })();
-  };
-
   bridge.onAction((ev) => toCore({ t: 'action', ev }));
   bridge.onCommand((c: EngineCommand) => {
     switch (c.cmd) {
@@ -388,13 +332,15 @@ export async function startEngine(
       case 'inputMatch': capture.setMatch(c.match); return;
       case 'releaseAll': toCore({ t: 'releaseAll' }); return;
       case 'probe': toCore({ t: 'probe', id: c.id, freqs: c.freqs, frames: c.frames }); return;
-      case 'resume': resume(); return;
+      case 'resume': output.resume(); return;
       case 'test:dropInput': if (opts.testMode) capture.drop(); return;
       case 'test:restoreInput': if (opts.testMode) capture.restore(); return;
+      // As if the audio device in use reported an error (the context's own `error` event).
+      case 'test:outputError': if (opts.testMode) ctx.dispatchEvent(new Event('error')); return;
       case 'tape': tape = { loopEnd: c.loopEnd, holdLatch: c.holdLatch }; toCore({ t: 'tape', ...tape }); return;
       case 'stream': streamCommand(c.kbps); return;
       case 'steps': steps = c.steps; toCore({ t: 'steps', steps }); return;
-      case 'output': output = typeof c.label === 'string' && c.label !== '' ? c.label : null; listDevices(); return;
+      case 'output': output.choose(typeof c.label === 'string' && c.label !== '' ? c.label : null); return;
       case 'record': record(c.id); return;
     }
   });
@@ -402,11 +348,15 @@ export async function startEngine(
   build();
   // A new engine window goes on recording into the session it was started with.
   record(opts.record ?? null);
-  resume();
+  output.resume();
   capture.start();
-  navigator.mediaDevices.addEventListener('devicechange', listDevices);
-  listDevices();
-  setInterval(requestSend, HEARTBEAT_MS);
+  navigator.mediaDevices.addEventListener('devicechange', () => output.devicesChanged());
+  output.look();
+  setInterval(() => {
+    // Whether the chosen output still renders: the core's last report, or since its node was made.
+    output.check(Math.max(coreAt, builtAt));
+    requestSend();
+  }, HEARTBEAT_MS);
   // Streaming: an engine window made again while Go Live is on goes on streaming (R-s5).
   if (opts.stream) streamCommand(opts.stream.kbps);
 }

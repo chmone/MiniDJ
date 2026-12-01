@@ -16,11 +16,12 @@ function SoundSection({ settings, info, state, patch }: SectionProps) {
   const otherInput = !listensToCable(settings.musicInputMatch);
 
   // A chosen output that is not there is still offered, as itself; it is said to be missing only once the
-  // window knows the devices.
+  // window knows the devices. One that is there but stopped working is said to be so: the Windows default plays.
   const chosen = settings.outputDevice;
   const listed = info?.outputs ?? [];
   const missing = chosen !== null && info !== null && (info.outputMissing || !listed.includes(chosen));
-  const outputLabel = (name: string) => (name === chosen && missing ? `${name} (not connected)` : name);
+  const failed = chosen !== null && info !== null && !missing && info.outputFailed;
+  const outputLabel = (name: string) => (name !== chosen ? name : missing ? `${name} (not connected)` : failed ? `${name} (not working)` : name);
   const outputs = [{ value: '', label: 'Windows default' }, ...listed.map((name) => ({ value: name, label: outputLabel(name) }))];
   if (chosen !== null && !listed.includes(chosen)) outputs.push({ value: chosen, label: outputLabel(chosen) });
 
@@ -42,6 +43,11 @@ function SoundSection({ settings, info, state, patch }: SectionProps) {
         <p className="status" data-testid="sound-in-use">Now in use: {inUse ? <span className="value">{inUse}</span> : 'nothing yet'}</p>
         <Choice label="Play on" note="Where you hear MiniDJ." value={chosen ?? ''} options={outputs} testId="sound-output" onChange={(v) => patch({ outputDevice: v === '' ? null : v })} />
         {missing && <p className="status warning" data-testid="sound-output-note">Playing on the Windows default until it is back.</p>}
+        {failed && (
+          <p className="status warning" data-testid="sound-output-note">
+            Playing on the Windows default because this device stopped working. MiniDJ tries it again when a sound device is plugged in or out.
+          </p>
+        )}
       </div>
     </>
   );

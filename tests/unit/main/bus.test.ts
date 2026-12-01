@@ -310,7 +310,7 @@ test('recording chunks from the engine are passed on with their session; anythin
 });
 test("the engine's device lists are kept and passed on when they change, and forgotten when the engine goes", () => {
   const bus = new Bus(testStore()); const e = fakeEngine(); bus.attachEngine(e.wc); const got: unknown[] = []; bus.on('devices', (d) => got.push(d));
-  const d = { inputs: ['CABLE Output (VB-Audio Virtual Cable)'], outputs: ['Speakers (Realtek)'], outputMissing: false };
+  const d = { inputs: ['CABLE Output (VB-Audio Virtual Cable)'], outputs: ['Speakers (Realtek)'], outputMissing: false, outputFailed: false };
   expect(bus.devices).toBeNull(); e.ipc('engine:devices', d); e.ipc('engine:devices', { ...d }); e.ipc('engine:devices', { inputs: 'x' });
   expect(got).toEqual([d]); expect(bus.devices).toEqual(d);
   e.destroy(); expect(bus.devices).toBeNull(); expect(got).toEqual([d, null]);

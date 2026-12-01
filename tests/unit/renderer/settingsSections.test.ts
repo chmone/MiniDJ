@@ -8,7 +8,7 @@ import type { SettingsInfo } from '../../../src/shared/settingsInfo';
 import type { AppState } from '../../../src/shared/state';
 import { markup, options, selected, tag, text } from './markup';
 
-const INFO: SettingsInfo = { version: '0.2.0', windows: true, inputs: ['CABLE Output (VB-Audio Virtual Cable)', 'Microphone (USB Mic)'], outputs: ['Speakers (Realtek)', 'Headphones (USB)'], outputMissing: false,
+const INFO: SettingsInfo = { version: '0.2.0', windows: true, inputs: ['CABLE Output (VB-Audio Virtual Cable)', 'Microphone (USB Mic)'], outputs: ['Speakers (Realtek)', 'Headphones (USB)'], outputMissing: false, outputFailed: false,
   apps: [{ exe: 'Spotify.exe', playing: true }, { exe: 'Game.exe', playing: false }, { exe: 'MiniDJ.exe', playing: true }], appsListable: true, displays: ['Monitor 1 (1920×1080)', 'Monitor 2 (2560×1440)'], cornerHudFile: false };
 const STATE = { engine: { seq: 1, audioFlowing: true, input: { status: 'ok', label: 'CABLE Output (VB-Audio Virtual Cable)', fillMs: 80, underruns: 0 }, music: { gainDb: 0, muted: false, clutched: false, fadedOut: false, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, peakDb: [-20, -20] } },
   mode: 'music', keypad: { switchOn: true, numLockOff: true, armed: true, available: true }, hud: { view: 'large', opacity: 0.94 }, source: { label: 'SPOTIFY' }, routing: { cable: 'on', holding: true, apps: ['Spotify.exe'], problem: null } } as unknown as AppState;
@@ -47,6 +47,16 @@ test('Sound: another input than the cable says that Spotify then plays straight 
   // A setting typed into settings.json that is not offered is still another input.
   html = render('sound', { settings: sanitizeSettings({ musicInputMatch: 'Line In' }) }); expect(text(html, 'sound-input-note')).toBe(note);
   for (const match of ['CABLE Output', 'CABLE Output (VB-Audio Virtual Cable)']) expect(text(render('sound', { settings: sanitizeSettings({ musicInputMatch: match }) }), 'sound-input-note'), match).toBeNull();
+});
+test('Sound: a chosen output that stopped working is marked so, with the Windows default playing and when it is tried again', () => { // the whole-step review, I-1
+  const settings = sanitizeSettings({ outputDevice: 'Headphones (USB)' });
+  let html = render('sound', { settings, info: { ...INFO, outputFailed: true } });
+  expect(options(html, 'sound-output')).toEqual([['', 'Windows default'], ['Speakers (Realtek)', 'Speakers (Realtek)'], ['Headphones (USB)', 'Headphones (USB) (not working)']]); expect(selected(html, 'sound-output')).toBe('Headphones (USB)');
+  expect(text(html, 'sound-output-note')).toBe('Playing on the Windows default because this device stopped working. MiniDJ tries it again when a sound device is plugged in or out.');
+  html = render('sound', { settings }); expect(options(html, 'sound-output')).toContainEqual(['Headphones (USB)', 'Headphones (USB)']); expect(text(html, 'sound-output-note')).toBeNull();
+  // Not listed at all, it is not connected rather than not working.
+  html = render('sound', { settings: sanitizeSettings({ outputDevice: 'Gone (USB)' }), info: { ...INFO, outputMissing: true, outputFailed: true } });
+  expect(options(html, 'sound-output')).toContainEqual(['Gone (USB)', 'Gone (USB) (not connected)']); expect(text(html, 'sound-output-note')).toBe('Playing on the Windows default until it is back.');
 });
 test('Apps: the apps making sound, then the chosen ones not running, never MiniDJ itself', () => {
   let html = render('apps', { settings: sanitizeSettings({ routedApps: ['Spotify.exe', 'Old.exe'] }) });

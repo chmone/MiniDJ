@@ -37,9 +37,17 @@ test('the output played on is the chosen name, else the Windows default; the cab
   expect(engineDevices(list, 'Headphones (USB)').outputMissing).toBe(false); expect(engineDevices(list, null).outputMissing).toBe(false);
 });
 
+test('a chosen output that stopped working is said so only while it is listed', () => { // the whole-step review, I-1
+  expect(engineDevices(list, 'Headphones (USB)', true)).toMatchObject({ outputMissing: false, outputFailed: true });
+  expect(engineDevices(list, 'Headphones (USB)')).toMatchObject({ outputMissing: false, outputFailed: false });
+  expect(engineDevices(list, 'Gone (USB)', true)).toMatchObject({ outputMissing: true, outputFailed: false });
+  expect(engineDevices(list, null, true)).toMatchObject({ outputMissing: false, outputFailed: false });
+});
+
 test('what the bus takes as device lists', () => {
-  const d = { inputs: ['A'], outputs: ['B'], outputMissing: true };
+  const d = { inputs: ['A'], outputs: ['B'], outputMissing: true, outputFailed: false };
   const copy = parseEngineDevices(d)!; expect(copy).toEqual(d); copy.inputs.push('C'); expect(d.inputs).toEqual(['A']);
-  for (const bad of [null, [], { inputs: 'A', outputs: [], outputMissing: false }, { inputs: [1], outputs: [], outputMissing: false }, { inputs: [], outputs: [], outputMissing: 'no' },
-    { inputs: Array(65).fill('x'), outputs: [], outputMissing: false }, { inputs: ['x'.repeat(201)], outputs: [], outputMissing: false }]) expect(parseEngineDevices(bad)).toBeNull();
+  const ok = { outputMissing: false, outputFailed: false };
+  for (const bad of [null, [], { inputs: 'A', outputs: [], ...ok }, { inputs: [1], outputs: [], ...ok }, { inputs: [], outputs: [], ...ok, outputMissing: 'no' }, { inputs: [], outputs: [], outputMissing: false },
+    { inputs: [], outputs: [], ...ok, outputFailed: 1 }, { inputs: Array(65).fill('x'), outputs: [], ...ok }, { inputs: ['x'.repeat(201)], outputs: [], ...ok }]) expect(parseEngineDevices(bad)).toBeNull();
 });

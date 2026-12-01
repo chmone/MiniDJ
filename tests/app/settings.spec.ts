@@ -81,6 +81,26 @@ test('an output that is not connected shows as such while the music plays on, an
   } finally { await h.close(); }
 });
 
+// The whole-step review, I-1: a chosen output that fails while Windows still lists it (another app taking it in exclusive mode, a
+// Bluetooth link failing) was never noticed. The fake devices list "Fake Audio Output 1"; the error is the audio context's own event.
+test('an output that stops working while listed: the Windows default plays at once, the window says so, and it is tried again when the devices change', async () => {
+  const h = await launchApp();
+  try {
+    const p = await open(h); await p.getByTestId('section-sound').click();
+    await p.getByTestId('sound-output').selectOption('Fake Audio Output 1'); await expect.poll(async () => (await settingsOf(h)).outputDevice, LONG).toBe('Fake Audio Output 1');
+    await expect.poll(async () => (await h.engineState())?.audioFlowing ?? false, LONG).toBe(true);
+    await expect(p.getByTestId('sound-output').locator('option:checked')).toHaveText('Fake Audio Output 1', LONG); await expect(p.getByTestId('sound-output-note')).toHaveCount(0);
+    await h.engineCommand({ cmd: 'test:outputError' });
+    await expect(p.getByTestId('sound-output').locator('option:checked')).toHaveText('Fake Audio Output 1 (not working)', LONG);
+    await expect(p.getByTestId('sound-output-note')).toHaveText('Playing on the Windows default because this device stopped working. MiniDJ tries it again when a sound device is plugged in or out.');
+    expect(await h.main<boolean | null>('__minidj.bus.devices?.outputFailed ?? null')).toBe(true);
+    await expect.poll(async () => (await h.engineState())?.audioFlowing ?? false, LONG).toBe(true);
+    // Windows reports a change in its devices: the chosen device is tried again.
+    await h.engine.evaluate(() => navigator.mediaDevices.dispatchEvent(new Event('devicechange')));
+    await expect(p.getByTestId('sound-output').locator('option:checked')).toHaveText('Fake Audio Output 1', LONG); await expect(p.getByTestId('sound-output-note')).toHaveCount(0);
+  } finally { await h.close(); }
+});
+
 test('the apps come from the helper, MiniDJ is never among them, and ticking an app sends it through MiniDJ', async () => {
   const f = fake([{ pid: 10, exe: 'Spotify.exe', active: true }, { pid: 11, exe: 'Game.exe', active: false }, { pid: 12, exe: 'MiniDJ.exe', active: true }]);
   const h = await launchApp({ env: f.env });
