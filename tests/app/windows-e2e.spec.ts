@@ -13,16 +13,22 @@
 //   MINIDJ_E2E_HELPER    the helper built in the job, outside the install folder (an upgrade or an
 //                        uninstall replaces or removes the installed one)
 //   MINIDJ_E2E_SETUP     the installer, for the upgrade with MiniDJ running
+//   MINIDJ_E2E_NEXT      the next version's installer and its latest.yml (the job's MiniDJ-Setup-next
+//                        artifact), which the tests serve from this machine as a local copy of a release
 //   MINIDJ_E2E_STEP      upgrade or uninstall: the job step that runs that test with MiniDJ running;
-//                        in the main run, unset, those two tests skip themselves
+//                        update: the job step that runs the update from a local feed; in the main run,
+//                        unset, those tests skip themselves
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { STAGING_ID_SENT } from '../../src/main/update/loadUpdater';
+import type { UpdateState } from '../../src/main/update/updateService';
 import type { ExposedEngineBridge } from '../../src/preload/engine';
 import type { AppState, EngineState } from '../../src/shared/state';
 import type { LiveState } from '../../src/shared/stream';
+import { latestVersion, serveFolder, type Feed } from '../support/feedServer';
 import { firstHeard, longestSilence, loudestBetween, type GapRecording } from '../support/gaps';
 import { guideCutOff } from '../support/guideFit';
 import { launchApp, type AppHandle } from '../support/launch';
@@ -35,7 +41,7 @@ const managed = leg === 'fresh' || leg === 'preinstalled';
 const helper = exe ? join(dirname(exe), 'resources', 'bin', 'minidj-helper.exe') : '';
 /** The helper built in the job: outside the install folder, so it outlives an upgrade and an uninstall. */
 const jobHelper = process.env.MINIDJ_E2E_HELPER || helper;
-const step = process.env.MINIDJ_E2E_STEP as 'upgrade' | 'uninstall' | undefined;
+const step = process.env.MINIDJ_E2E_STEP as 'upgrade' | 'uninstall' | 'update' | undefined;
 const cableDir = exe ? join(dirname(exe), 'resources', 'vbcable') : '';
 const CABLE = 'VB-Audio Virtual Cable';
 const RECORD_KEY = 'HKCU\\Software\\MiniDJ';
@@ -424,6 +430,14 @@ test('the installer left the machine as it found it', () => {
   expect(exe, 'MINIDJ_E2E_EXE names the installed MiniDJ.exe').toBeTruthy();
   expect(existsSync(exe), `${exe} exists`).toBe(true);
   expect(['fresh', 'preinstalled', 'declined']).toContain(leg);
+  expectMachineAsAfterSetup();
+});
+
+/**
+ * What any Setup leaves for the leg (the first install, the upgrade, an update): the cable, Scream the default, the
+ * markers, the record, the sign-in check, the shortcut and the defaults from before Setup.
+ */
+function expectMachineAsAfterSetup(): void {
   const s = run('audio', 'cable', 'status');
   const installedBy = regDword(RECORD_KEY, 'CableInstalledByMiniDJ');
   const manage = regDword(RECORD_KEY, 'ManageCable');
@@ -451,7 +465,7 @@ test('the installer left the machine as it found it', () => {
   else expect(guard).toBeNull();
   expect(existsSync(shortcut())).toBe(managed);
   expect({ render: now.render, capture: now.capture }).toEqual({ render: expectedDefault(before, 'render', managed), capture: expectedDefault(before, 'capture', managed) });
-});
+}
 
 test('a routed app plays through MiniDJ', async () => {
   test.skip(!managed, 'the declined leg: MiniDJ may not use the cable (the declined test covers what the app does then)');
@@ -1262,12 +1276,68 @@ test('with the microphone blocked while the app holds the cable, the app lets go
 // listening, the cable reads, the machine's own step) uses the job's helper. MiniDJ keeps its usual
 // data folder: the --quit launch that Setup makes finds the running copy by it. The machine's own
 // step (tests/windows/e2e-machine.ps1) runs Setup or the uninstaller, prints when it started them, and
-// checks what they left, as in the steps without MiniDJ running.
+// checks what they left, as in the steps without MiniDJ running. Each starts with an update downloaded
+// (R-u9): MiniDJ checks the local feed and has the next version ready before Setup or the uninstaller
+// starts, and that update must not install.
 
 const MINIDJ_DATA = join(process.env.APPDATA ?? '', 'MiniDJ');
 
+// ---- Updates: the next version's feed, and what the update tests read from outside MiniDJ (used by the upgrade and
+// the uninstall below, which each start with an update downloaded, and by the update tests at the end of the file) ----
+
+/** The next version's installer and its latest.yml, downloaded by the job: served as a local copy of a release. */
+const NEXT_DIR = process.env.MINIDJ_E2E_NEXT ?? '';
+/** The next version: the first version line of the next build's latest.yml. */
+function nextVersion(): string {
+  const v = latestVersion(readFileSync(join(NEXT_DIR, 'latest.yml'), 'utf8'));
+  if (!v) throw new Error(`no version line in ${join(NEXT_DIR, 'latest.yml')}`);
+  say(`the next version: ${v}`);
+  return v;
+}
+/** The version of the installer the job runs by hand (MINIDJ_E2E_SETUP is MiniDJ-Setup-<version>.exe). */
+function setupVersion(): string {
+  const m = /^MiniDJ-Setup-(.+)\.exe$/i.exec(basename(process.env.MINIDJ_E2E_SETUP ?? ''));
+  if (!m) throw new Error(`no version in the installer's name ${process.env.MINIDJ_E2E_SETUP}`);
+  return m[1]!;
+}
+/** The version Windows lists for MiniDJ under Apps (its uninstall entry); null when there is none. */
+const uninstallVersion = (): string | null => powershell('the uninstall entry', "Get-ChildItem -LiteralPath 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall' | ForEach-Object { Get-ItemProperty -LiteralPath $_.PSPath } | Where-Object { $_.DisplayName -like 'MiniDJ*' } | ForEach-Object { $_.DisplayVersion }").split(/\r?\n/)[0]?.trim() || null;
+/** The image names of the running processes. */
+function runningImages(): string[] {
+  const r = spawnSync('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+  return (r.stdout ?? '').split(/\r?\n/).map((l) => /^"([^"]+)"/.exec(l)?.[1] ?? '').filter(Boolean);
+}
+/** Setup, run by hand or by the updater, the uninstaller and its temporary copy. */
+const INSTALLER_IMAGE = /^(minidj-setup.*|uninstall minidj|un_a|au_)\.exe$/i;
+const runningNow = () => { const images = runningImages(); return { minidj: images.some((n) => n.toLowerCase() === 'minidj.exe'), installer: images.some((n) => INSTALLER_IMAGE.test(n)) }; };
+const logSize = (file: string) => (existsSync(file) ? readFileSync(file).length : 0);
+/** What was added to `file` after its first `from` bytes. */
+const logSince = (file: string, from: number) => (existsSync(file) ? readFileSync(file).subarray(from).toString('utf8') : '');
+/** This process's environment without MiniDJ's test settings: a MiniDJ started with it runs as a person's does. */
+const personEnv = (): NodeJS.ProcessEnv => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^MINIDJ_/i.test(k)));
+/** Asks the running MiniDJ to check, and waits up to 120 s for the next version to be downloaded. */
+async function updateReady(app: AppHandle, next: string): Promise<void> {
+  await app.main('__minidj.updates.checkNow()');
+  await expect.poll(async () => { const s = await app.main<UpdateState>('__minidj.updates.state'); say(`update: ${JSON.stringify(s)}`); return s; }, { timeout: 120000, intervals: [2000] }).toEqual({ status: 'ready', version: next, percent: null });
+}
+/**
+ * MiniDJ asked the feed only for latest.yml and the installer (with `installer`, the installer was asked for), and every
+ * request carried the fixed staging id, never electron-updater's random one (R-u17). An update already downloaded is
+ * taken from electron-updater's cache: then only latest.yml is asked for.
+ */
+function expectFeedRequests(feed: Feed, next: string, o: { installer: boolean }): void {
+  const installer = `/MiniDJ-Setup-${next}.exe`;
+  say(`the feed was asked for: ${feed.requests.map((r) => `${r.method} ${r.path} (x-user-staging-id ${r.headers['x-user-staging-id'] ?? 'none'})`).join(', ') || 'nothing'}`);
+  expect(feed.requests.filter((r) => r.path !== '/latest.yml' && r.path !== installer)).toEqual([]);
+  expect(feed.requests.some((r) => r.path === '/latest.yml')).toBe(true);
+  if (o.installer) expect(feed.requests.some((r) => r.path === installer)).toBe(true);
+  expect(feed.requests.filter((r) => r.headers['x-user-staging-id'] !== STAGING_ID_SENT)).toEqual([]);
+}
+
 async function musicBackWhile(action: 'upgrade' | 'uninstall'): Promise<void> {
-  const tone = spawn(jobHelper, ['test', 'tone', '--hz', '440', '--seconds', '170'], { windowsHide: true });
+  const next = nextVersion();
+  const feed = await serveFolder(NEXT_DIR);
+  const tone = spawn(jobHelper, ['test', 'tone', '--hz', '440', '--seconds', '290'], { windowsHide: true });
   const background: { stop(): Promise<void> }[] = [];
   let h: AppHandle | null = null;
   try {
@@ -1276,12 +1346,13 @@ async function musicBackWhile(action: 'upgrade' | 'uninstall'): Promise<void> {
     // The usual data folder outlives this test (the upgrade's lines are there for the uninstall): only what is written from here on counts.
     const logFile = join(MINIDJ_DATA, 'minidj.log');
     const logFrom = existsSync(logFile) ? readFileSync(logFile).length : 0;
-    h = await launchApp({ executablePath: exe, env: { MINIDJ_USER_DATA: '', MINIDJ_ROUTED_APPS: 'minidj-helper.exe', MINIDJ_INPUT_MATCH: 'CABLE Output' } });
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_USER_DATA: '', MINIDJ_UPDATE_URL: feed.url, MINIDJ_ROUTED_APPS: 'minidj-helper.exe', MINIDJ_INPUT_MATCH: 'CABLE Output' } });
     const app = h;
     await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
     await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
     expect((await routingNow(app)).holding).toBe(true);
     await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70);
+    await updateReady(app, next);
 
     const t0 = Date.now();
     const scream = listenOnScream(t0, jobHelper); background.push(scream);
@@ -1331,22 +1402,36 @@ async function musicBackWhile(action: 'upgrade' | 'uninstall'): Promise<void> {
     expect(ended).toBe(0);
     expect(log).toContain('A second launch asked MiniDJ to quit (--quit)');
     expect(log).toContain('Routing: let go of the cable: MiniDJ is quitting');
+    // The update MiniDJ had downloaded must not install after Setup or the uninstaller asked MiniDJ to quit. NSIS runs
+    // one installer at a time, so a second Setup started by mistake could stop by itself and leave this looking right:
+    // MiniDJ's log line is required as well.
+    await sleep(Math.max(0, start + 45000 - Date.now()));
+    const left = runningNow(); say(`45 s after the ${action} started: MiniDJ running ${left.minidj}, an installer running ${left.installer}`);
+    expect(left).toEqual({ minidj: false, installer: false });
+    if (action === 'upgrade') { const v = uninstallVersion(); expect(v).toBe(setupVersion()); expect(v).not.toBe(next); }
+    else { expect(existsSync(exe)).toBe(false); expect(uninstallVersion()).toBeNull(); }
+    expect(logSince(logFile, logFrom)).toContain(`Update: ${next} stays downloaded: Setup or the uninstaller asked MiniDJ to quit`);
+    expectFeedRequests(feed, next, { installer: false });
   } finally {
     for (const b of background) await b.stop();
+    // A MiniDJ still running here belongs to a test that failed before Setup or the uninstaller asked it to quit. It
+    // is ended by force: an ordinary quit (closing it) would install the downloaded update beside the next job steps.
+    if (runningNow().minidj) spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { timeout: 15000, windowsHide: true });
     await closeLeftOpen(h);
     tone.kill();
+    await feed.close();
   }
 }
 
 test('Setup run again while MiniDJ plays gives the music back within five seconds', async () => {
   test.skip(step !== 'upgrade' || !managed, 'its own job step (MINIDJ_E2E_STEP=upgrade), in the managed legs');
-  test.setTimeout(180000);
+  test.setTimeout(300000);
   await musicBackWhile('upgrade');
 });
 
 test('the silent uninstall while MiniDJ plays gives the music back within five seconds', async () => {
   test.skip(step !== 'uninstall' || !managed, 'its own job step (MINIDJ_E2E_STEP=uninstall), in the managed legs');
-  test.setTimeout(180000);
+  test.setTimeout(300000);
   await musicBackWhile('uninstall');
 });
 
@@ -1546,4 +1631,134 @@ test("Go Live on the Wi-Fi: a listener at this PC's own address hears MiniDJ", a
     await closeLeftOpen(h);
     tone?.kill();
   }
+});
+
+// ---- Updates from a local feed: the next version, served from this machine, in its own job step in every leg ----
+// Restart to update in the fresh and declined legs, the update at quit in the preinstalled leg (R-u9). The job's step
+// sets MINIDJ_E2E_STEP=update and runs only these two tests; in the main run both skip themselves.
+
+/** The routed player of the update tests: a copy of the job's helper under a name of its own, which the settings file below names too. */
+const UPDATE_EXE = 'minidj-e2e-update.exe';
+
+// An update from a local copy of a release. The installed MiniDJ runs in test mode with its usual data folder and
+// MINIDJ_UPDATE_URL pointing at the spec's feed; what the MiniDJ that Setup starts does (not in test mode, without a
+// test driver) is read from outside: its log, the registry, its processes and the cable. That MiniDJ is an ordinary
+// packaged copy, so a minute after it starts it checks GitHub as any copy does: its log may then say
+// `Update: no release is published yet` (or name a real release), which nothing here relies on.
+async function updateFromFeed(how: 'restart' | 'quit'): Promise<void> {
+  const next = nextVersion();
+  const feed = await serveFolder(NEXT_DIR);
+  const settingsFile = join(MINIDJ_DATA, 'settings.json');
+  const settingsBefore = existsSync(settingsFile) ? readFileSync(settingsFile) : null;
+  const logFile = join(MINIDJ_DATA, 'minidj.log');
+  const beatFile = join(MINIDJ_DATA, 'guard.beat');
+  const player = playerCopy(UPDATE_EXE);
+  const tone = spawn(player, ['test', 'tone', '--hz', '440', '--seconds', '600'], { windowsHide: true });
+  let h: AppHandle | null = null;
+  try {
+    // A person's settings file, so that the MiniDJ Setup starts routes the tone player; every other setting takes its default.
+    mkdirSync(MINIDJ_DATA, { recursive: true });
+    writeFileSync(settingsFile, JSON.stringify({ version: 2, routedApps: [UPDATE_EXE] }));
+    say(`test tone (${player}) started: ${await toneStarted(tone)}`);
+    expect(onScreamJob(440)).toBeGreaterThan(-45);
+    const logFrom = logSize(logFile);
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_USER_DATA: '', MINIDJ_UPDATE_URL: feed.url, MINIDJ_ROUTED_APPS: UPDATE_EXE, MINIDJ_INPUT_MATCH: 'CABLE Output' } });
+    const app = h;
+    if (managed) {
+      // Through MiniDJ, which is muted: Scream plays only what comes straight from the tone.
+      await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok');
+      await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
+      await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70);
+    }
+    await updateReady(app, next);
+    const recording = managed ? runHelperAsync(['test', 'gaps', '--loopback', 'Scream', '--hz', '440', '--seconds', '20', '--window-ms', '20'], 80000, jobHelper) : null;
+    await sleep(1500);
+    const exited = app.waitForExit(); const wentAt = Date.now();
+    await app.main(how === 'restart' ? '__minidj.bus.command({ cmd: "restartToUpdate" })' : '__minidj.bus.command({ cmd: "quit" })');
+    expect(await exited).toBe(0); h = null;
+    if (recording) {
+      // The music is back on Scream within five seconds of the command, measured to 20 ms.
+      const r = await recording; expect(r.status).toBe(0); const rec = r.json as GapRecording;
+      const before = loudestBetween(rec, rec.startedAtMs, wentAt); const back = firstHeard(rec, { fromMs: wentAt });
+      say(`${how}: the tone was first heard on Scream ${back === null ? 'never' : `${back - wentAt} ms after the command`} (before it: ${before.windows} windows, loudest ${before.db.toFixed(1)} dB)`);
+      expect(before.windows).toBeGreaterThanOrEqual(25); expect(before.db).toBeLessThan(-70);
+      expect(back).not.toBeNull(); expect(back! - wentAt).toBeLessThan(5000);
+    }
+    if (how === 'restart') {
+      // Within 180 s Setup has installed the next version and started it, and the new MiniDJ wrote its start line.
+      const startLine = ` INFO MiniDJ ${next} started on win32`;
+      await expect.poll(() => {
+        const v = uninstallVersion(); const now = runningNow(); const started = logSince(logFile, logFrom).includes(startLine);
+        say(`after Restart to update: the uninstall entry reads ${v ?? 'nothing'}; MiniDJ running ${now.minidj}; its start line ${started ? 'written' : 'not yet'}`);
+        return v === next && now.minidj && started;
+      }, { timeout: 180000, intervals: [2000] }).toBe(true);
+      const startedAt = logSince(logFile, logFrom).indexOf(startLine);
+      if (managed) {
+        // It takes its routed app from settings.json, holds the cable within 60 s and takes the tone: the tone is in the
+        // cable's recording side, and Scream plays MiniDJ's output.
+        await expect.poll(() => logSince(logFile, logFrom).indexOf('Routing: took hold of the cable', startedAt) > startedAt, { timeout: 60000, intervals: [2000] }).toBe(true);
+        expect(cableStateJob()).toBe('active');
+        await expect.poll(() => runJob('test', 'listen', '--capture', 'CABLE Output', '--hz', '440', '--seconds', '2').toneDb as number, { timeout: 30000 }).toBeGreaterThan(-45);
+        await expect.poll(() => onScreamLevelJob(), { timeout: 15000 }).toBeGreaterThan(-30);
+        expect(guardsWatching(beatFile)).toHaveLength(1);
+      } else {
+        // An update leaves a no alone: the cable stays on, on every endpoint, and no guard is started.
+        await sleep(10000);
+        expectEveryEndpoint('active');
+        expect(guardsWatching(beatFile)).toEqual([]);
+        expect(onScreamJob(440)).toBeGreaterThan(-45);
+      }
+      // Asked to quit as Setup asks, it quits cleanly.
+      const q = spawnSync(exe, ['--quit'], { encoding: 'utf8', timeout: 30000, windowsHide: true, env: personEnv() });
+      say(`MiniDJ.exe --quit: exit ${q.status}`); expect(q.status).toBe(0);
+      await expect.poll(() => runningNow().minidj, { timeout: 20000 }).toBe(false);
+      const log = logSince(logFile, logFrom);
+      say(`MiniDJ's log, as written in this test:\n${log.trim()}`);
+      for (const line of [`Update: found ${next}; downloading it`, `Update: ${next} is downloaded; it installs when MiniDJ restarts or quits`, `Update: installing ${next} now (Restart to update)`]) expect(log).toContain(line);
+      expect(log.indexOf('A second launch asked MiniDJ to quit (--quit)', startedAt)).toBeGreaterThan(startedAt);
+      if (managed) expect(log.indexOf('Routing: let go of the cable: MiniDJ is quitting', startedAt)).toBeGreaterThan(startedAt);
+      // Only the new MiniDJ's quit: the old one's Restart to update may run past the steps' limit (Setup starts all the same).
+      expect(log.slice(startedAt)).not.toContain('Shutdown: the steps did not finish');
+    } else {
+      // Within 180 s the update has installed and no installer is left running; no MiniDJ was started (R-u20).
+      await expect.poll(() => {
+        const v = uninstallVersion(); const now = runningNow();
+        say(`after the quit: the uninstall entry reads ${v ?? 'nothing'}; an installer running ${now.installer}`);
+        return v === next && !now.installer;
+      }, { timeout: 180000, intervals: [2000] }).toBe(true);
+      await sleep(5000);
+      expect(runningNow().minidj).toBe(false);
+      const log = logSince(logFile, logFrom);
+      say(`MiniDJ's log, as written in this test:\n${log.trim()}`);
+      expect(log).toContain(`Update: ${next} installs as MiniDJ quits`);
+      expect(log).not.toContain(` INFO MiniDJ ${next} started`);
+    }
+    if (managed) expect(cableStateJob()).toBe('disabled'); else expectEveryEndpoint('active');
+    await expect.poll(() => onScreamJob(440), { timeout: 10000 }).toBeGreaterThan(-45);
+    expectMachineAsAfterSetup();
+    expectFeedRequests(feed, next, { installer: true });
+  } finally {
+    // A MiniDJ still running here belongs to a test that failed: it is ended by force, because an ordinary quit
+    // (closing it) would install the downloaded update beside the next job steps.
+    if (h || runningNow().minidj) spawnSync('taskkill', ['/F', '/T', '/IM', 'MiniDJ.exe'], { timeout: 15000, windowsHide: true });
+    await closeLeftOpen(h);
+    // The player's route is cleared while it still plays: `route clear --exe` finds a program by its sound sessions,
+    // which end with it.
+    runHelper(['audio', 'route', 'clear', '--exe', UPDATE_EXE], jobHelper);
+    tone.kill();
+    if (settingsBefore === null) rmSync(settingsFile, { force: true }); else writeFileSync(settingsFile, settingsBefore);
+    await feed.close();
+  }
+}
+
+test('update from a local feed: Restart to update installs the next version and starts it again', async () => {
+  test.skip(step !== 'update' || leg === 'preinstalled', 'its own job step (MINIDJ_E2E_STEP=update), in the fresh and declined legs');
+  test.setTimeout(540000);
+  await updateFromFeed('restart');
+});
+
+test('update from a local feed: a downloaded update installs when MiniDJ quits', async () => {
+  test.skip(step !== 'update' || leg !== 'preinstalled', 'its own job step (MINIDJ_E2E_STEP=update), in the preinstalled leg');
+  test.setTimeout(420000);
+  await updateFromFeed('quit');
 });
