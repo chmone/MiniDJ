@@ -87,6 +87,33 @@ test('Stop after a failed Go Live clears the failure at once and leaves everythi
   }
 });
 
+test('each failure says whose it is: Cloudflare busy making links (429) is its own fault; MiniDJ failing to start its server is not Cloudflare\'s', async () => {
+  const BUSY = 'quick tunnel provisioning failed with status 429';
+  const b = harness(); b.tunnel.answers.push({ ok: false, problem: 'tunnel-busy', detail: BUSY });
+  b.g.start(); await vi.advanceTimersByTimeAsync(0);
+  expect(b.g.state).toEqual({ status: 'failed', url: null, lanUrl: null, listeners: 0, problem: 'tunnel-busy' });
+  expect(b.logs()).toContain(`Go Live: the public link could not be made: tunnel-busy (${BUSY})`);
+  const w = harness({ lan: true }); w.tunnel.answers.push({ ok: false, problem: 'tunnel-busy', detail: BUSY });
+  w.g.start(); await vi.advanceTimersByTimeAsync(0);
+  expect(w.g.state).toEqual({ status: 'live', url: null, lanUrl: LAN_URL, listeners: 0, problem: 'tunnel-busy' });
+  const s = harness(); s.deps.makeServer.mockImplementation(() => { const sv = new FakeServer(); sv.startLoopback.mockRejectedValue(new Error('listen EACCES 127.0.0.1')); s.servers.push(sv); return sv; });
+  s.g.start(); await vi.advanceTimersByTimeAsync(0);
+  expect(s.g.state).toEqual({ status: 'failed', url: null, lanUrl: null, listeners: 0, problem: 'stream-failed' });
+  expect(s.tunnel.start).not.toHaveBeenCalled(); expect(s.deps.engineStream).toHaveBeenLastCalledWith(null);
+  for (const line of s.logs()) expect(line).not.toMatch(/127\.0\.0\.1/);
+});
+
+test('Go Live again while live on the Wi-Fi alone takes the last fault away while the new try runs', async () => {
+  const h = harness({ lan: true }); h.tunnel.answers.push({ ok: false, problem: 'tunnel-failed', detail: null });
+  h.g.start(); await vi.advanceTimersByTimeAsync(0);
+  expect(h.g.state).toMatchObject({ status: 'live', url: null, problem: 'tunnel-failed' });
+  const answer = held(); h.tunnel.answers.push(answer.promise);
+  h.g.start(); await vi.advanceTimersByTimeAsync(0);
+  expect(h.g.state).toEqual({ status: 'live', url: null, lanUrl: LAN_URL, listeners: 0, problem: null }); expect(h.states.at(-1)).toEqual(h.g.state);
+  answer.resolve({ ok: false, problem: 'tunnel-busy', detail: null }); await vi.advanceTimersByTimeAsync(0);
+  expect(h.g.state).toMatchObject({ status: 'live', url: null, problem: 'tunnel-busy' });
+});
+
 test('Share on this Wi-Fi instead goes live on the Wi-Fi alone', async () => {
   const h = harness(); h.tunnel.answers.push({ ok: false, problem: 'tunnel-timeout', detail: null });
   h.g.start(); await vi.advanceTimersByTimeAsync(0); expect(h.g.state.status).toBe('failed');

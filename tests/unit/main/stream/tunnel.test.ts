@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import { cleanUpLeftoverTunnel, endTunnelsForExit, isRegisteredLine, parseMetricsPort, parseTunnelUrl, Tunnel, type TunnelOptions } from '../../../../src/main/stream/tunnel';
+import { cleanUpLeftoverTunnel, endTunnelsForExit, isBusyLine, isRegisteredLine, parseMetricsPort, parseTunnelUrl, Tunnel, type TunnelOptions } from '../../../../src/main/stream/tunnel';
 
 const FAKE = resolve(import.meta.dirname, '../../../support/fake-cloudflared.mjs');
 const LINK = /^https:\/\/test-[a-z0-9]{8}\.trycloudflare\.com$/;
@@ -83,6 +83,19 @@ test('die: failed, with the scrubbed error line', async () => {
   expect(r).toMatchObject({ ok: false, problem: 'tunnel-failed' }); if (r.ok) return;
   expect(r.detail).toContain('<link>'); expect(r.detail).toContain('<address>'); expect(r.detail).toContain('location=<place>');
   for (const raw of ['198.41.', 'https:', 'fra12']) expect(r.detail).not.toContain(raw);
+});
+
+test("Cloudflare refusing new quick tunnels for now (429) is recognised in cloudflared's last line", () => {
+  for (const line of ['quick tunnel provisioning failed with status 429', 'quick tunnel provisioning failed with status 429: [1015] You are being rate limited',
+    '2026-12-01T10:00:00Z ERR quick tunnel provisioning failed with status 429']) expect(isBusyLine(line), line).toBe(true);
+  for (const line of ['quick tunnel provisioning failed with status 500', 'quick tunnel provisioning failed with status 4290', 'quick tunnel provisioning failed: [1001] x',
+    'INF Requesting new quick Tunnel on trycloudflare.com...']) expect(isBusyLine(line), line).toBe(false);
+});
+
+test('busy: told apart from other failures, saying it is Cloudflare refusing new links for now', async () => {
+  const { t, pidFile } = setUp('busy');
+  expect(await t.start('http://127.0.0.1:1234')).toEqual({ ok: false, problem: 'tunnel-busy', detail: 'quick tunnel provisioning failed with status 429' });
+  expect(t.running).toBe(false); expect(existsSync(pidFile)).toBe(false);
 });
 
 test('missing: a program that is not there, or none', async () => {

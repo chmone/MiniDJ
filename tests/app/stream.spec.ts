@@ -248,6 +248,21 @@ test('a silent tunnel fails with its reason, and Share on this Wi-Fi instead goe
   }
 });
 
+test('Cloudflare refusing new links for now (429) says so in plain words, with Try again and the Wi-Fi choice as before', async () => {
+  const t = tunnelEnv('busy');
+  const h = await launchApp({ fakeCapture: wav, env: t.env });
+  try {
+    await command(h, { cmd: 'goLive' });
+    const panel = await h.windowByPath('/live/');
+    await expect.poll(async () => { const l = await live(h); return `${l.status} ${l.problem}`; }, { timeout: 6000 }).toBe('failed tunnel-busy');
+    await expect(panel.getByTestId('live-status')).toHaveText('Cloudflare is busy making links right now. Try again in a minute.');
+    await expect(panel.getByTestId('live-retry')).toBeVisible();
+    await expect(panel.getByTestId('live-wifi-instead')).toBeVisible();
+  } finally {
+    await h.close();
+  }
+});
+
 test('a failed Go Live can be stopped: STOP clears NO LINK on the HUD at once and gives the input its place back', async () => {
   const t = tunnelEnv('silent', { MINIDJ_TUNNEL_READY_MS: '2000' });
   const h = await launchApp({ fakeCapture: wav, env: t.env });

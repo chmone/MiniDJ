@@ -53,8 +53,8 @@ test('the panel shows each state in words, and nothing in it is cut off', async 
       ...(['link-dropped', 'link-changed', 'no-sound', 'no-network'] as const).map((problem) => live({ status: 'live', url: problem === 'link-dropped' ? null : URL1, lanUrl: LAN, listeners: 3, problem })),
       // A link whose program has lost its connection keeps its link while it tries to get it back.
       live({ status: 'live', url: URL1, lanUrl: LAN, listeners: 3, problem: 'link-dropped' }),
-      ...(['tunnel-missing', 'tunnel-blocked', 'tunnel-failed', 'tunnel-timeout'] as const).map((problem) => live({ status: 'live', lanUrl: LAN, listeners: 2, problem })),
-      ...(['tunnel-missing', 'tunnel-blocked', 'tunnel-failed', 'tunnel-timeout', 'no-network'] as const).map((problem) => live({ status: 'failed', problem })),
+      ...(['tunnel-missing', 'tunnel-blocked', 'tunnel-failed', 'tunnel-timeout', 'tunnel-busy'] as const).map((problem) => live({ status: 'live', lanUrl: LAN, listeners: 2, problem })),
+      ...(['tunnel-missing', 'tunnel-blocked', 'tunnel-failed', 'tunnel-timeout', 'tunnel-busy', 'stream-failed', 'no-network'] as const).map((problem) => live({ status: 'failed', problem })),
     ];
     let n = 0;
     for (const l of states) {

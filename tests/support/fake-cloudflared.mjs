@@ -9,7 +9,9 @@
 //                          silent: prints nothing and waits; no-connection: the banner, never a connection;
 //                          die: an error line holding a URL, an address and a location=, then exit 1;
 //                          die-later: as unset, then (only if the log has no earlier death) dies after
-//                          FAKE_CLOUDFLARED_DIE_MS (1500) with an error line and exit 1.
+//                          FAKE_CLOUDFLARED_DIE_MS (1500) with an error line and exit 1;
+//                          busy: Cloudflare refusing new quick tunnels for now (HTTP 429): cloudflared's bare last
+//                          line "quick tunnel provisioning failed with status 429", then exit 1.
 //   FAKE_CLOUDFLARED_CONNECTION  a file: once connected, while it reads "down" the connection is lost (and stays
 //                          lost, as when the internet drops), and when it no longer does the connection comes back.
 //   FAKE_CLOUDFLARED_LOG   a file: one JSON line per event ({ pid, event: 'start' | 'ready' | 'died', ... }).
@@ -101,6 +103,10 @@ function followConnectionFile() {
 
 if (mode === 'die') {
   exitWith(1, 'ERR', 'failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": dial tcp 198.41.192.7:443: i/o timeout location=fra12');
+} else if (mode === 'busy') {
+  // As cloudflared 2026.11.2 does: its error handler prints the request's error as a bare line, with no level.
+  say('INF', 'Requesting new quick Tunnel on trycloudflare.com...');
+  process.stderr.write('quick tunnel provisioning failed with status 429\n', () => process.exit(1));
 } else if (mode !== 'silent') {
   setTimeout(() => {
     banner();

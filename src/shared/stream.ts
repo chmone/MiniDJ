@@ -25,12 +25,16 @@ export const DEFAULT_STREAM: Readonly<StreamSettings> = Object.freeze({ kbps: 25
 
 export type LiveStatus = 'off' | 'starting' | 'live' | 'failed';
 
-/** What is wrong with Go Live, if anything: the four tunnel problems are faults (red), the rest warnings (amber). */
+/**
+ * What is wrong with Go Live, if anything: the tunnel problems and stream-failed are faults (red), the rest warnings
+ * (amber). Each fault says whose it is: tunnel-busy is Cloudflare refusing new links for a while (too many from this
+ * address), stream-failed is MiniDJ's own stream server failing to start, nothing to do with Cloudflare.
+ */
 export type LiveProblem =
-  | 'tunnel-missing' | 'tunnel-blocked' | 'tunnel-failed' | 'tunnel-timeout'
+  | 'tunnel-missing' | 'tunnel-blocked' | 'tunnel-failed' | 'tunnel-timeout' | 'tunnel-busy' | 'stream-failed'
   | 'link-dropped' | 'link-changed' | 'no-sound' | 'no-network';
 
-export const LIVE_FAULTS: readonly LiveProblem[] = Object.freeze(['tunnel-missing', 'tunnel-blocked', 'tunnel-failed', 'tunnel-timeout']);
+export const LIVE_FAULTS: readonly LiveProblem[] = Object.freeze(['tunnel-missing', 'tunnel-blocked', 'tunnel-failed', 'tunnel-timeout', 'tunnel-busy', 'stream-failed']);
 
 export interface LiveState {
   status: LiveStatus;

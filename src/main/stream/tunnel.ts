@@ -13,7 +13,7 @@ import { createInterface } from 'node:readline';
 import type { LiveProblem } from '../../shared/stream';
 import { scrubTunnelLine } from './scrub';
 
-export type TunnelProblem = Extract<LiveProblem, 'tunnel-missing' | 'tunnel-blocked' | 'tunnel-failed' | 'tunnel-timeout'>;
+export type TunnelProblem = Extract<LiveProblem, 'tunnel-missing' | 'tunnel-blocked' | 'tunnel-failed' | 'tunnel-timeout' | 'tunnel-busy'>;
 export type TunnelStart = { ok: true; url: string; ms: number } | { ok: false; problem: TunnelProblem; detail: string | null };
 
 export interface TunnelOptions {
@@ -67,6 +67,14 @@ export function parseTunnelUrl(line: string): string | null {
 
 export function isRegisteredLine(line: string): boolean {
   return /Registered tunnel connection/.test(line);
+}
+
+/**
+ * cloudflared's line when Cloudflare refuses to make a quick tunnel for now (HTTP 429: too many asked from this
+ * address lately), as it prints it before ending: "quick tunnel provisioning failed with status 429[: …]".
+ */
+export function isBusyLine(line: string): boolean {
+  return /quick tunnel provisioning failed with status 429\b/i.test(line);
 }
 
 /**
@@ -232,9 +240,13 @@ export class Tunnel extends EventEmitter {
           this.child = null;
           this.removePidFile();
         }
+        if (settled && !timedOut && !this.stopping.has(child)) this.emit('exit', code);
+      });
+      // A program that ended before its link was up is answered for once everything it printed has been read (its
+      // last line says why). If that never comes, the time limit still answers.
+      child.once('close', (code: number | null) => {
         if (timedOut) finish({ ok: false, problem: 'tunnel-timeout', detail: this.errorLine() });
-        else if (!settled) finish({ ok: false, problem: 'tunnel-failed', detail: this.errorLine() ?? (this.stopping.has(child) ? 'stopped' : `exit code ${code ?? 'none'}`) });
-        else if (!this.stopping.has(child)) this.emit('exit', code);
+        else if (!settled) finish(this.failure(code, this.stopping.has(child)));
       });
       // Not ready in time: ended, and the answer given once it has gone (or STOP_WAIT_MS later, killed outright).
       timer = setTimeout(() => {
@@ -340,6 +352,16 @@ export class Tunnel extends EventEmitter {
     this.watch = null;
     clearInterval(w.timer);
     w.asking?.destroy();
+  }
+
+  /**
+   * Why a program ended before its link was up, saying whose failure it is: Cloudflare refusing new quick tunnels
+   * for now (tunnel-busy), else a failure to make the link (tunnel-failed), with its scrubbed line as the detail.
+   */
+  private failure(code: number | null, stopped: boolean): TunnelStart {
+    const busy = this.lines.findLast(isBusyLine);
+    if (busy !== undefined) return { ok: false, problem: 'tunnel-busy', detail: scrubTunnelLine(busy.trim()) };
+    return { ok: false, problem: 'tunnel-failed', detail: this.errorLine() ?? (stopped ? 'stopped' : `exit code ${code ?? 'none'}`) };
   }
 
   /** The program's last error line, scrubbed of links and addresses, or null. */

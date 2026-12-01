@@ -149,7 +149,10 @@ export class GoLive {
       if (r) {
         if (r.status === 'live' && r.url === null && !wifiOnly && (r.tunnel === 'idle' || r.tunnel === 'failed')) {
           r.copyNextPublic = true;
+          // The last try's fault is not shown while the new one runs: its answer says what is so.
+          r.tunnelProblem = null;
           this.startTunnel(r);
+          this.publish();
         }
         return;
       }
@@ -326,7 +329,8 @@ export class GoLive {
       else this.fail(r, 'no-network');
     })().catch((e: unknown) => {
       this.oops(e);
-      if (this.run === r) this.fail(r, 'tunnel-failed');
+      // MiniDJ's own stream server could not start: said as MiniDJ's failure, not Cloudflare's.
+      if (this.run === r) this.fail(r, 'stream-failed');
     });
   }
 

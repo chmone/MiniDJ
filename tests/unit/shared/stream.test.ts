@@ -29,9 +29,9 @@ test('a DJ name is typed text: control characters out, trimmed, 1 to 40 characte
 test("a full room's upload is kbps × room × 1.1 / 1000, to one decimal", () => {
   expect([uploadMbps(256, 25), uploadMbps(320, 100), uploadMbps(128, 1), uploadMbps(192, 25)]).toEqual(['7.0', '35.2', '0.1', '5.3']);
 });
-test('off is the state MiniDJ starts in, and the tunnel problems are the faults', () => {
+test('off is the state MiniDJ starts in, and the tunnel problems and a stream that could not start are the faults', () => {
   expect(LIVE_OFF).toEqual({ status: 'off', url: null, lanUrl: null, listeners: 0, problem: null });
   expect(Object.isFrozen(LIVE_OFF)).toBe(true);
-  for (const p of ['tunnel-missing', 'tunnel-blocked', 'tunnel-failed', 'tunnel-timeout'] as const) expect(isLiveFault(p)).toBe(true);
+  for (const p of ['tunnel-missing', 'tunnel-blocked', 'tunnel-failed', 'tunnel-timeout', 'tunnel-busy', 'stream-failed'] as const) expect(isLiveFault(p)).toBe(true);
   for (const p of ['link-dropped', 'link-changed', 'no-sound', 'no-network', null] as const) expect(isLiveFault(p)).toBe(false);
 });

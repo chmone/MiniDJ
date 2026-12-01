@@ -11,6 +11,12 @@ test('the panel says what is happening, in plain words', () => {
   expect(panelStatus(live({ status: 'live', lanUrl: 'http://192.168.1.23:47474/', problem: 'tunnel-failed' }))).toEqual({ text: PROBLEM_WORDS['tunnel-failed'], tone: 'red' });
   expect(panelStatus(live({ status: 'failed', problem: 'tunnel-timeout' }))).toEqual({ text: 'Cloudflare did not answer within 30 seconds. Check the internet connection, then try again.', tone: 'red' });
 });
+test('each failure says whose it is: Cloudflare busy, or MiniDJ itself', () => {
+  expect(panelStatus(live({ status: 'failed', problem: 'tunnel-busy' }))).toEqual({ text: 'Cloudflare is busy making links right now. Try again in a minute.', tone: 'red' });
+  expect(panelStatus(live({ status: 'live', lanUrl: 'http://192.168.1.23:47474/', problem: 'tunnel-busy' }))).toEqual({ text: PROBLEM_WORDS['tunnel-busy'], tone: 'red' });
+  expect(panelStatus(live({ status: 'failed', problem: 'stream-failed' }))).toEqual({ text: 'MiniDJ could not start the stream. Try again, or restart MiniDJ.', tone: 'red' });
+  expect(PROBLEM_WORDS['stream-failed']).not.toMatch(/Cloudflare/);
+});
 test('the count and the upload lines', () => {
   expect(countLine(3, 25)).toBe('3 OF 25 LISTENING');
   expect(uploadLine(256, 25)).toBe('A full room uses about 7.0 Mbit/s of upload.');
@@ -22,6 +28,8 @@ test('every problem has its words from the design (link-dropped true for a lost 
     'tunnel-blocked': 'Windows would not start the program that makes the link. An antivirus program may be blocking it.',
     'tunnel-failed': 'Cloudflare could not make a link. Check the internet connection, then try again.',
     'tunnel-timeout': 'Cloudflare did not answer within 30 seconds. Check the internet connection, then try again.',
+    'tunnel-busy': 'Cloudflare is busy making links right now. Try again in a minute.',
+    'stream-failed': 'MiniDJ could not start the stream. Try again, or restart MiniDJ.',
     'link-dropped': 'The link stopped working. Trying to get it back…',
     'link-changed': 'The link has changed. Send your friends the new one.',
     'no-sound': 'No sound is reaching the stream.',
