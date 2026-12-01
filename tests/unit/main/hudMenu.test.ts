@@ -1,11 +1,12 @@
 import type { MenuItemConstructorOptions } from 'electron';
 import { expect, test, vi } from 'vitest';
 import type { AppCommand } from '../../../src/main/bus';
+import { updateMenuItem } from '../../../src/main/update/updateMenu';
 import { DEFAULT_SETTINGS, sanitizeSettings } from '../../../src/shared/settings';
 import type { RoutingProblem, RoutingState } from '../../../src/shared/state';
 
 vi.mock('electron', () => ({ BrowserWindow: class {}, Menu: {}, screen: {} }));
-const { hudMenuTemplate } = await import('../../../src/main/windows/hudWindow');
+const { hudMenuTemplate, hudMenuWithUpdate } = await import('../../../src/main/windows/hudWindow');
 const { guideKeys } = await import('../../../src/main/windows/guideWindow');
 
 const displays = [{ x: 0, y: 0, width: 1920, height: 1080 }, { x: 1920, y: 0, width: 2560, height: 1440 }];
@@ -177,4 +178,18 @@ test("the guide's labels follow the step sizes", () => {
   const keys = guideKeys(sanitizeSettings({ steps: { eqDb: 3, bigEqDb: 9 } }));
   expect(keys).toContainEqual({ key: '9', label: 'Highs +3 dB' }); expect(keys).toContainEqual({ key: '*+9', label: 'Highs +9 dB' });
   expect(guideKeys(sanitizeSettings(null))).toContainEqual({ key: '9', label: 'Highs +1.92 dB' });
+});
+
+test('the update item sits just before Quit MiniDJ with a separator before it, and sends its command', () => {
+  const sent: AppCommand[] = []; const send = (c: AppCommand) => sent.push(c);
+  const base = hudMenuTemplate(sanitizeSettings(null), displays, send, { state: routing(), windows: true });
+  const ready = hudMenuWithUpdate(base, updateMenuItem({ status: 'ready', version: '0.2.1', percent: null }), send);
+  expect(labels(ready)).toEqual([...labels(base).slice(0, -1), 'Restart to update to 0.2.1', 'Quit MiniDJ']);
+  expect(ready.at(-3)?.type).toBe('separator');
+  (ready.at(-2)!.click as () => void)(); expect(sent).toEqual([{ cmd: 'restartToUpdate' }]);
+  const busy = hudMenuWithUpdate(base, updateMenuItem({ status: 'downloading', version: '0.2.1', percent: 37 }), send);
+  expect(busy.at(-2)).toMatchObject({ label: 'Downloading update 0.2.1… 37%', enabled: false });
+  (busy.at(-2)!.click as () => void)(); expect(sent).toHaveLength(1);
+  expect(labels(hudMenuWithUpdate(base, updateMenuItem({ status: 'idle', version: null, percent: null }), send)).at(-2)).toBe('Check for updates');
+  expect(hudMenuWithUpdate(base, null, send)).toEqual(base);
 });

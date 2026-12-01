@@ -358,3 +358,11 @@ test("the engine's segments are passed on as 'segment', only from the engine att
   bus.attachEngine(a.wc); a.segment({ epoch: 1 }); bus.attachEngine(b.wc); a.segment({ epoch: 2 }); b.segment({ epoch: 3 });
   expect(got).toEqual([{ epoch: 1 }, { epoch: 3 }]);
 });
+
+test('the update commands are only announced', () => {
+  const store = testStore(); const bus = new Bus(store); const seen: AppCommand[] = []; let settings = 0;
+  bus.on('command', (c: AppCommand) => seen.push(c)); bus.on('settings', () => { settings++; });
+  const before = store.get();
+  bus.command({ cmd: 'checkForUpdates' }); bus.command({ cmd: 'restartToUpdate' });
+  expect(seen).toEqual([{ cmd: 'checkForUpdates' }, { cmd: 'restartToUpdate' }]); expect(settings).toBe(0); expect(store.get()).toEqual(before);
+});

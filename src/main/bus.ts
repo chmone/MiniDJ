@@ -11,6 +11,7 @@ import type { Settings } from '../shared/settings';
 import { initialRouting, type AppState, type EngineState, type RecordState, type RoutingState } from '../shared/state';
 import { cleanDjName, LIVE_OFF, STREAM_CAP_MAX, STREAM_CAP_MIN, STREAM_KBPS, type LiveState, type StreamKbps, type StreamSettings } from '../shared/stream';
 import type { SettingsStore } from './settingsStore';
+import type { UpdateCommand } from './update/updateMenu';
 
 export type AppCommand =
   | { cmd: 'setKeypadSwitch'; on: boolean }
@@ -45,7 +46,9 @@ export type AppCommand =
   | { cmd: 'stopLive' }
   | { cmd: 'copyLiveLink'; which?: 'public' | 'lan' }
   | { cmd: 'showLivePanel' }
-  | { cmd: 'setStream'; stream: Partial<StreamSettings> };
+  | { cmd: 'setStream'; stream: Partial<StreamSettings> }
+  // Updates: only announced, never stored.
+  | UpdateCommand;
 
 /** Actions MiniDJ itself runs: their key presses become commands and never reach the engine. */
 export const APP_ACTIONS: Readonly<Partial<Record<MusicActionId, AppCommand>>> = { record_toggle: { cmd: 'toggleRecording' } };
@@ -349,7 +352,9 @@ function settingsPatch(c: AppCommand): ((s: Settings) => void) | { patch: unknow
     case 'showRecordings':
     case 'showSettings':
     case 'openVbCable':
-    case 'importCornerHud': return null;
+    case 'importCornerHud':
+    case 'checkForUpdates':
+    case 'restartToUpdate': return null;
     case 'patchSettings': return { patch: c.patch };
     case 'setRouting': return isBool(c.on) ? (s) => { s.routingOn = c.on; } : 'ignore';
     case 'setKeypadSwitch': return isBool(c.on) ? (s) => { s.keypadSwitchOn = c.on; } : 'ignore';

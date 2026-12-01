@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest';
 import type { AppState } from '../../../src/shared/state';
 import { buildTrayMenu, trayToolTip } from '../../../src/main/tray';
+import { updateMenuItem } from '../../../src/main/update/updateMenu';
 const state = (switchOn: boolean): AppState => ({ engine: null, mode: 'music' as const, keypad: { switchOn, numLockOff: true, armed: switchOn, available: true }, hud: { view: 'large' as const, opacity: 0.94 }, source: { label: 'MUSIC' }, routing: { cable: 'off' as const, holding: false, apps: [], problem: null } });
 test('the menu reflects the HUD and the keypad switch', () => {
   const m = buildTrayMenu(state(true), true); expect(m.map((i) => i.label)).toEqual(['Hide HUD', 'Keypad keys', '', 'Go Live', 'Go Live panel…', '', 'Show keybinds', '', 'Quit MiniDJ']); expect(m[1]).toMatchObject({ type: 'checkbox', checked: true, command: { cmd: 'toggleKeypadSwitch' } }); expect(m[8]!.command).toEqual({ cmd: 'quit' });
@@ -37,4 +38,24 @@ test('the tooltip says LIVE and the count while live, and stays under 128 charac
   expect(trayToolTip(on(3))).toBe('MiniDJ · PLAYING · LIVE 3');
   expect(trayToolTip({ ...playing(), live: { status: 'starting', url: null, lanUrl: null, listeners: 0, problem: null } })).toBe('MiniDJ · PLAYING');
   expect(trayToolTip({ ...on(100), engineStopped: true }).length).toBeLessThan(128);
+});
+
+test('the update item sits just before Quit MiniDJ, after the separator, and follows the update state', () => {
+  const s = playing(); const plain = buildTrayMenu(s, true);
+  const ready = buildTrayMenu(s, true, updateMenuItem({ status: 'ready', version: '0.2.1', percent: null }));
+  const at = ready.findIndex((i) => i.label === 'Restart to update to 0.2.1');
+  expect(ready[at + 1]?.label).toBe('Quit MiniDJ'); expect(ready[at - 1]?.type).toBe('separator');
+  expect(ready.filter((_, i) => i !== at)).toEqual(plain);
+  expect(ready[at]).toMatchObject({ enabled: true, command: { cmd: 'restartToUpdate' } });
+  const checking = buildTrayMenu(s, true, updateMenuItem({ status: 'checking', version: null, percent: null }));
+  const busy = checking.find((i) => i.label === 'Checking for updates…')!;
+  expect(busy.enabled).toBe(false); expect(busy.command).toBeUndefined();
+  expect(buildTrayMenu(s, true, null)).toEqual(plain);
+});
+test('the tooltip ends with update ready while an update is ready, within the 127 characters Windows shows', () => {
+  expect(trayToolTip(playing(), true)).toBe(`${trayToolTip(playing())} · update ready`);
+  const live = { status: 'live', url: 'https://a.trycloudflare.com', lanUrl: null, listeners: 100, problem: null } as const;
+  for (const problem of [null, 'helper-missing', 'helper-blocked', 'no-cable', 'no-speakers', 'not-following', 'mic-blocked', 'no-guard', 'not-set-up'] as const) {
+    expect(trayToolTip({ ...playing(), engineStopped: true, live, routing: { cable: 'off', holding: false, apps: [], problem } }, true).length).toBeLessThan(128);
+  }
 });
