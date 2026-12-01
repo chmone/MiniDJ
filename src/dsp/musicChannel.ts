@@ -1,8 +1,8 @@
-import { DEFAULT_FEEL, type ActionEvent, type Feel } from '../shared/actions';
+import { DEFAULT_FEEL, DEFAULT_STEPS, sanitizeSteps, type ActionEvent, type Feel, type Steps } from '../shared/actions';
 import { clamp, dbToGain } from '../shared/math';
 import {
-  BIG_EQ_STEP_DB, BIG_FILTER_STEP, BIG_GAIN_STEP_DB, CLUTCH_DB, CLUTCH_DOWN_SECONDS, CLUTCH_UP_SECONDS, FADE_SECONDS, FILTER_POS_LIMIT, FILTER_SWITCH_SECONDS,
-  MUSIC_EQ_LIMIT_DB, MUSIC_EQ_STEP_DB, MUSIC_GAIN_MAX_DB, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_STEP_DB, MUTE_FADE_SECONDS,
+  CLUTCH_DB, CLUTCH_DOWN_SECONDS, CLUTCH_UP_SECONDS, FADE_SECONDS, FILTER_POS_LIMIT, FILTER_SWITCH_SECONDS,
+  MUSIC_EQ_LIMIT_DB, MUSIC_GAIN_MAX_DB, MUSIC_GAIN_MIN_DB, MUTE_FADE_SECONDS,
 } from '../shared/music';
 import type { MusicState } from '../shared/state';
 import type { MusicSettings } from '../engine/protocol';
@@ -21,7 +21,10 @@ const CLUTCH_FADE_DOWN_SECONDS = 0.3;
 const CLUTCH_FADE_UP_SECONDS = 0.4;
 const BASS_DROP_DB = [-12, 8] as const;
 const BASS_CUT_DB = [-12, 6] as const;
+/** A dial move of more than LONG_DIAL_MOVE_POSITIONS, or an EQ move of more than LONG_BAND_MOVE_DB, eases over at least
+ *  LONG_DIAL_MOVE_SECONDS. The thresholds stay put whatever the step sizes, so a big step still moves without a click. */
 const LONG_DIAL_MOVE_SECONDS = 0.15;
+const LONG_DIAL_MOVE_POSITIONS = 4;
 const LONG_BAND_MOVE_DB = 12;
 const PEAK_FLOOR_DB = -200;
 
@@ -40,6 +43,8 @@ function sanitise(feel: Feel): Feel {
 /** The music channel: EQ, then filter, then fader, steered by key actions. */
 export class MusicChannel {
   private feel: Feel;
+  /** How far a tap and a big move go; holds keep their pace, which comes from the feel. */
+  private steps: Steps;
   private readonly eq: MusicEq;
   private readonly filter: MusicFilter;
 
@@ -77,8 +82,9 @@ export class MusicChannel {
   private peakR = 0;
 
   /** `start`: where every value and switch begins, without a glide; omitted, all at their starting positions. */
-  constructor(private readonly sampleRate: number, feel: Feel, start?: MusicSettings | null) {
+  constructor(private readonly sampleRate: number, feel: Feel, start?: MusicSettings | null, steps: Steps = DEFAULT_STEPS) {
     this.feel = sanitise(feel);
+    this.steps = sanitizeSteps(steps);
     this.eq = new MusicEq(sampleRate);
     this.filter = new MusicFilter(sampleRate);
     const tapSeconds = this.feel.tapSeconds;
@@ -89,12 +95,12 @@ export class MusicChannel {
     this.dial = glide(start?.filterPos ?? 0, -FILTER_POS_LIMIT, FILTER_POS_LIMIT);
     this.volume = glide(start?.gainDb ?? 0, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_MAX_DB);
     const delay = this.feel.holdDelaySeconds;
-    const eqSpec = () => ({ step: MUSIC_EQ_STEP_DB, holdRatePerSecond: 0 });
+    const eqSpec = () => ({ step: this.steps.eqDb, holdRatePerSecond: 0 });
     this.lowStep = new StepControl(this.low, eqSpec(), delay);
     this.midStep = new StepControl(this.mid, eqSpec(), delay);
     this.highStep = new StepControl(this.high, eqSpec(), delay);
-    this.dialStep = new StepControl(this.dial, { step: 1, holdRatePerSecond: 0, detent: 0 }, delay);
-    this.volumeStep = new StepControl(this.volume, { step: MUSIC_GAIN_STEP_DB, holdRatePerSecond: 0 }, delay);
+    this.dialStep = new StepControl(this.dial, { step: this.steps.filter, holdRatePerSecond: 0, detent: 0 }, delay);
+    this.volumeStep = new StepControl(this.volume, { step: this.steps.volumeDb, holdRatePerSecond: 0 }, delay);
     this.applyHoldRates();
     this.clutched = start?.clutched ?? false;
     this.fadedOut = start?.fadedOut ?? false;
@@ -115,6 +121,14 @@ export class MusicChannel {
     for (const g of [this.low, this.mid, this.high, this.dial, this.volume]) g.setTapSeconds(this.feel.tapSeconds);
     for (const c of [this.lowStep, this.midStep, this.highStep, this.dialStep, this.volumeStep]) c.setHoldDelaySeconds(this.feel.holdDelaySeconds);
     this.applyHoldRates();
+  }
+
+  /** New step sizes, each field checked on its own (a bad one is its default); they apply from the next press. */
+  setSteps(steps: Steps): void {
+    this.steps = sanitizeSteps(steps);
+    for (const c of [this.lowStep, this.midStep, this.highStep]) c.setStep(this.steps.eqDb);
+    this.dialStep.setStep(this.steps.filter);
+    this.volumeStep.setStep(this.steps.volumeDb);
   }
 
   handle(ev: ActionEvent): void {
@@ -164,21 +178,21 @@ export class MusicChannel {
         this.bassDropIndex = 0;
         this.bassCutIndex = 0;
         break;
-      case 'high_down_big': this.bigEq(this.highStep, this.high, -BIG_EQ_STEP_DB); break;
-      case 'high_up_big': this.bigEq(this.highStep, this.high, BIG_EQ_STEP_DB); break;
-      case 'mid_down_big': this.bigEq(this.midStep, this.mid, -BIG_EQ_STEP_DB); break;
-      case 'mid_up_big': this.bigEq(this.midStep, this.mid, BIG_EQ_STEP_DB); break;
-      case 'low_down_big': this.bigEq(this.lowStep, this.low, -BIG_EQ_STEP_DB); break;
-      case 'low_up_big': this.bigEq(this.lowStep, this.low, BIG_EQ_STEP_DB); break;
-      case 'filter_down_big': this.bigFilter(-BIG_FILTER_STEP); break;
-      case 'filter_up_big': this.bigFilter(BIG_FILTER_STEP); break;
+      case 'high_down_big': this.bigEq(this.highStep, this.high, -this.steps.bigEqDb); break;
+      case 'high_up_big': this.bigEq(this.highStep, this.high, this.steps.bigEqDb); break;
+      case 'mid_down_big': this.bigEq(this.midStep, this.mid, -this.steps.bigEqDb); break;
+      case 'mid_up_big': this.bigEq(this.midStep, this.mid, this.steps.bigEqDb); break;
+      case 'low_down_big': this.bigEq(this.lowStep, this.low, -this.steps.bigEqDb); break;
+      case 'low_up_big': this.bigEq(this.lowStep, this.low, this.steps.bigEqDb); break;
+      case 'filter_down_big': this.bigFilter(-this.steps.bigFilter); break;
+      case 'filter_up_big': this.bigFilter(this.steps.bigFilter); break;
       case 'music_down_big':
         this.volumeStep.cancel();
-        this.volume.moveTo(clamp(this.volume.target - BIG_GAIN_STEP_DB, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_MAX_DB));
+        this.volume.moveTo(clamp(this.volume.target - this.steps.bigVolumeDb, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_MAX_DB));
         break;
       case 'music_up_big':
         this.volumeStep.cancel();
-        this.volume.moveTo(clamp(this.volume.target + BIG_GAIN_STEP_DB, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_MAX_DB));
+        this.volume.moveTo(clamp(this.volume.target + this.steps.bigVolumeDb, MUSIC_GAIN_MIN_DB, MUSIC_GAIN_MAX_DB));
         break;
       case 'eq_kill':
         this.cancelEqHolds();
@@ -311,7 +325,7 @@ export class MusicChannel {
   private step(control: StepControl, direction: 1 | -1, up: boolean): void {
     if (!up && control === this.dialStep) {
       // A tap that starts while the dial is still far from where it was heading must not sweep it in one tap time.
-      const long = Math.abs(this.dial.target + direction * 1 - this.dial.value) > BIG_FILTER_STEP;
+      const long = Math.abs(this.dial.target + direction * this.steps.filter - this.dial.value) > LONG_DIAL_MOVE_POSITIONS;
       this.dial.setTapSeconds(long ? Math.max(this.feel.tapSeconds, LONG_DIAL_MOVE_SECONDS) : this.feel.tapSeconds);
     }
     if (up) control.up(direction); else control.down(direction);
@@ -335,9 +349,9 @@ export class MusicChannel {
     this.moveDial(0);
   }
 
-  /** Moves the dial, easing over at least 0.15 s when it has more than a big step to travel from where it is now. */
+  /** Moves the dial, easing over at least 0.15 s when it has more than four positions to travel from where it is now. */
   private moveDial(to: number): void {
-    const long = Math.abs(to - this.dial.value) > BIG_FILTER_STEP;
+    const long = Math.abs(to - this.dial.value) > LONG_DIAL_MOVE_POSITIONS;
     this.dial.moveTo(to, long ? Math.max(this.feel.tapSeconds, LONG_DIAL_MOVE_SECONDS) : this.feel.tapSeconds);
   }
 

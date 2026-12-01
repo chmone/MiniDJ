@@ -20,3 +20,7 @@ test('a press that reaches the detent ends on it, and the next press moves on', 
 });
 test('cancel stops a hold', () => { const { g, c } = make(); c.down(1); c.advance(SR); c.cancel(); const v = g.value; c.advance(SR); expect(g.value).toBeCloseTo(v, 6); });
 test('a new hold rate applies to the next hold', () => { const { g, c } = make(); c.setHoldRatePerSecond(4); c.down(1); c.advance(0.35 * SR + 0.1 * SR); c.advance(SR); c.up(1); expect(g.value).toBeCloseTo(1.92 + 4 * 1.1, 1); });
+test('a new step size applies from the next press', () => {
+  const g = new Glide({ value: 0, min: -12, max: 12, sampleRate: 48000, tapSeconds: 0.01 }); const c = new StepControl(g, { step: 1, holdRatePerSecond: 0 }, 1);
+  c.down(1); c.up(1); c.setStep(3); c.down(1); c.up(1); expect(g.target).toBe(4);
+});

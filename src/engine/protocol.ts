@@ -2,7 +2,7 @@ import type { BeatGrid } from '../dsp/beatGrid';
 import type { FxState } from '../dsp/fx/musicFx';
 import type { LoopDeckState, LoopEnd } from '../dsp/loopDeck';
 import type { ProbeResult } from '../dsp/probe';
-import { DEFAULT_FEEL, type ActionEvent, type Feel } from '../shared/actions';
+import { DEFAULT_FEEL, sanitizeSteps, type ActionEvent, type Feel, type Steps } from '../shared/actions';
 import type { RingHandles } from '../shared/ring';
 import {
   FILTER_POS_LIMIT, MUSIC_EQ_LIMIT_DB, MUSIC_GAIN_MAX_DB, MUSIC_GAIN_MIN_DB,
@@ -15,9 +15,13 @@ export const ENGINE_SAMPLE_RATE = 48000;
 
 /**
  * What the engine window starts with; the main process passes it as a command-line argument of the
- * window. `testMode` enables the test-only commands.
+ * window. `steps` are how far a tap and a big move go; `output` is the name of the output device to play
+ * on (`null`: the Windows default); `record` is the recording session a new engine goes on recording
+ * into (`null`: none). `testMode` enables the test-only commands.
  */
-export interface EngineConfig { inputMatch: string; feel: Feel; music: MusicSettings | null; tape: TapeSettings; testMode: boolean }
+export interface EngineConfig {
+  inputMatch: string; feel: Feel; music: MusicSettings | null; tape: TapeSettings; steps: Steps; output: string | null; record: number | null; testMode: boolean;
+}
 
 /** What the user has set on the music channel, which a restarted engine starts from. */
 export type MusicSettings = Pick<MusicState, 'gainDb' | 'eqLowDb' | 'eqMidDb' | 'eqHighDb' | 'filterPos' | 'filterOn' | 'muted' | 'clutched' | 'fadedOut'>;
@@ -50,6 +54,9 @@ export function parseEngineConfig(text: string | undefined): EngineConfig {
     },
     music: isRecord(o.music) ? parseMusicSettings(o.music) : null,
     tape: parseTapeSettings(isRecord(o.tape) ? o.tape : {}),
+    steps: sanitizeSteps(o.steps),
+    output: typeof o.output === 'string' && o.output !== '' ? o.output : null,
+    record: typeof o.record === 'number' && Number.isInteger(o.record) && o.record >= 1 ? o.record : null,
     testMode: o.testMode === true,
   };
 }
@@ -95,10 +102,15 @@ export type ToCore =
   // The tape and the effects.
   | { t: 'grid'; grid: BeatGrid | null }
   | { t: 'onsets'; ring: RingHandles }
-  | { t: 'tape'; loopEnd: LoopEnd; holdLatch: boolean };
+  | { t: 'tape'; loopEnd: LoopEnd; holdLatch: boolean }
+  // How far a tap and a big move go, from the next press.
+  | { t: 'steps'; steps: Steps }
+  // Where the record tap writes what goes out; null stops it.
+  | { t: 'record'; ring: RingHandles | null };
 
 export interface CoreInputState { attached: boolean; running: boolean; fillMs: number; underruns: number; levelDb: number }
 
+/** `recordDropped`: the frames the record ring had no room for since it was attached (0 without one). */
 export type FromCore =
-  | { t: 'state'; frames: number; music: MusicState; input: CoreInputState; tempo: number | null; tape: LoopDeckState; fx: FxState }
+  | { t: 'state'; frames: number; music: MusicState; input: CoreInputState; tempo: number | null; tape: LoopDeckState; fx: FxState; recordDropped: number }
   | { t: 'probe'; result: ProbeResult };
