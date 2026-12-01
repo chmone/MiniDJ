@@ -1651,7 +1651,9 @@ function filesHolding(root: string, needles: string[]): string[] {
 }
 /** The installed app with the routed tone in the managed legs (the job's MINIDJ_ROUTED_APPS and MINIDJ_INPUT_MATCH). */
 async function launchForStreaming(): Promise<{ app: AppHandle; tone: ChildProcess | null }> {
-  const tone = managed ? spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '280']) : null;
+  // The tone lasts the tunnel test's whole 10 minutes (Go Live may wait out Cloudflare's 429s, and the page may take
+  // 3 minutes to load before its level is read); each test ends it in its cleanup.
+  const tone = managed ? spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '600']) : null;
   if (tone) say(`test tone started: ${await toneStarted(tone)}`);
   const app = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: process.env.MINIDJ_ROUTED_APPS ?? 'minidj-helper.exe', MINIDJ_INPUT_MATCH: process.env.MINIDJ_INPUT_MATCH ?? 'CABLE Output' } });
   // In the managed legs the engine records the cable; in the declined leg it may not, has no input, and plays silence.
