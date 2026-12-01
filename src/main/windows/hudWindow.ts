@@ -58,6 +58,16 @@ export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppComm
         label: `${p}%`, type: 'checkbox' as const, checked: percent === p, click: () => send({ cmd: 'setOpacity', value: p / 100 }),
       })),
     },
+    // The tape's choices.
+    { type: 'separator' },
+    {
+      label: 'When a loop ends',
+      submenu: [
+        { label: 'Rejoin Spotify', type: 'radio' as const, checked: s.loopEnd === 'rejoin', click: () => send({ cmd: 'setLoopEnd', end: 'rejoin' }) },
+        { label: 'Carry on from the loop', type: 'radio' as const, checked: s.loopEnd === 'continue', click: () => send({ cmd: 'setLoopEnd', end: 'continue' }) },
+      ],
+    },
+    { label: 'Hold effects stay on after a double press', type: 'checkbox', checked: s.holdLatch, click: () => send({ cmd: 'setHoldLatch', on: !s.holdLatch }) },
     ...(routing ? routingItems(s, routing, send) : []),
     { type: 'separator' },
     { label: 'Show keybinds', type: 'checkbox', checked: s.hud.guide, click: () => send({ cmd: 'showGuide', show: !s.hud.guide }) },

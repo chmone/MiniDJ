@@ -26,7 +26,7 @@ test('the menu has the items in order and reflects the settings', () => {
   const { items, find } = menu();
   expect(items.filter((i) => i.type !== 'separator').map((i) => i.label)).toEqual([
     'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
-    'Monitor', 'Opacity', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
   ]);
   expect(find('Keypad keys').checked).toBe(true); expect(find('Macro keys: Ctrl + keypad').checked).toBe(false);
   expect(find('Large view').checked).toBe(true); expect(find('Compact view').checked).toBe(false);
@@ -61,7 +61,7 @@ test('the routing items: a switch everywhere, the Windows pages only on Windows'
   const win = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: routing(), windows: true });
   expect(labels(win)).toEqual([
     'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
-    'Monitor', 'Opacity', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
   ]);
   const toggle = win.find((i) => i.label === 'Send apps through MiniDJ')!;
   expect(toggle).toMatchObject({ type: 'checkbox', checked: true });
@@ -80,7 +80,7 @@ test('a missing cable offers how to set it up in place of the installer, and a b
   const noCable = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: routing('no-cable'), windows: true });
   expect(labels(noCable)).toEqual([
     'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
-    'Monitor', 'Opacity', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Set up the audio cable…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Set up the audio cable…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
   ]);
   // With consent the switch works as before.
   expect(noCable.find((i) => i.label === 'Send apps through MiniDJ')).toMatchObject({ type: 'checkbox', checked: true, enabled: true });
@@ -103,11 +103,11 @@ test("without Setup's yes the switch is off and cannot be used, and how to set t
   const other = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: notSetUp, windows: false });
   expect(labels(win)).toEqual([
     'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
-    'Monitor', 'Opacity', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Set up the audio cable…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Set up the audio cable…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
   ]);
   expect(labels(other)).toEqual([
     'Keypad keys', 'Macro keys: Ctrl + keypad', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
-    'Monitor', 'Opacity', 'Send apps through MiniDJ', 'Set up the audio cable…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Send apps through MiniDJ', 'Set up the audio cable…', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
   ]);
   for (const items of [win, other]) {
     expect(items.find((i) => i.label === 'Send apps through MiniDJ')).toMatchObject({ type: 'checkbox', checked: false, enabled: false });
@@ -116,22 +116,41 @@ test("without Setup's yes the switch is off and cannot be used, and how to set t
   expect(sent).toEqual([{ cmd: 'cableSetupHelp' }, { cmd: 'cableSetupHelp' }]);
 });
 
-test('the guide table lists every keypad key with its action label, then the * layer', () => {
+test('the guide table lists every keypad key with its action label, then the * layer, then the Enter layer', () => {
   const s = sanitizeSettings({ musicKeys: { ...DEFAULT_SETTINGS.musicKeys, '/': 'music_normalize' } });
   const keys = guideKeys(s);
-  expect(keys).toHaveLength(31);
+  expect(keys).toHaveLength(46);
   expect(keys.slice(0, 16).map((k) => k.key)).toEqual(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '/', '*', '-', '+', 'enter']);
+  expect(keys.slice(31).map((k) => k.key)).toEqual(['enter+0', 'enter+1', 'enter+2', 'enter+3', 'enter+4', 'enter+5', 'enter+6', 'enter+7', 'enter+8', 'enter+9', 'enter+.', 'enter+/', 'enter+*', 'enter+-', 'enter++']);
   expect(keys).toContainEqual({ key: '9', label: 'Highs +1.92 dB' });
   expect(keys).toContainEqual({ key: 'enter', label: 'Toggle music filter' });
   expect(keys).toContainEqual({ key: '/', label: 'Normalize EQ and gain' });
-  expect(keys).toContainEqual({ key: '*', label: 'Hold for the second line' });
+  expect(keys).toContainEqual({ key: '*', label: 'Hold for the grey line' });
   expect(keys).toContainEqual({ key: '*+9', label: 'Highs +6 dB' });
-  expect(keys).toContainEqual({ key: '*+7', label: 'EQ kill toggle' });
   expect(keys).toContainEqual({ key: '*+enter', label: 'Filter to centre' });
   expect(keys).toContainEqual({ key: '*+/', label: 'No assignment' });
-  expect(keys.some((k) => k.key === '*+*')).toBe(false);
+  expect(keys).toContainEqual({ key: 'enter+4', label: 'Loop on / off' });
+  expect(keys).toContainEqual({ key: 'enter+.', label: 'Brake / back' });
+  expect(keys).toContainEqual({ key: 'enter+/', label: 'Next effect' });
+  expect(keys).toContainEqual({ key: 'enter+*', label: 'Hold effect' });
+  expect(keys.some((k) => k.key === '*+*' || k.key === 'enter+enter')).toBe(false);
+  expect(guideKeys(sanitizeSettings({ musicEnterKeys: { '4': 'none' } })).find((k) => k.key === 'enter+4')).toEqual({ key: 'enter+4', label: 'No assignment' });
   expect(guideKeys(sanitizeSettings(null)).find((k) => k.key === '/')).toEqual({ key: '/', label: 'Reset all' });
   const empty = Object.fromEntries(Object.keys(s.musicStarKeys).map((k) => [k, 'none']));
   expect(guideKeys(sanitizeSettings({ musicStarKeys: empty })).find((k) => k.key === '*')).toEqual({ key: '*', label: 'No assignment' });
   expect(guideKeys(sanitizeSettings({ musicKeys: { '*': 'clutch' } })).find((k) => k.key === '*')).toEqual({ key: '*', label: 'Clutch toggle' });
+});
+test('the loop-end choice and the latch sit after Opacity, reflect the settings and send their commands', () => {
+  const { items, sent, find, click } = menu(sanitizeSettings({ loopEnd: 'continue', holdLatch: true }));
+  const order = items.filter((i) => i.type !== 'separator').map((i) => i.label);
+  expect(order.indexOf('When a loop ends')).toBe(order.indexOf('Opacity') + 1);
+  expect(order.indexOf('Hold effects stay on after a double press')).toBe(order.indexOf('Opacity') + 2);
+  const loopEnd = find('When a loop ends').submenu as MenuItemConstructorOptions[];
+  expect(loopEnd.map((m) => [m.label, m.type, m.checked])).toEqual([['Rejoin Spotify', 'radio', false], ['Carry on from the loop', 'radio', true]]);
+  expect(find('Hold effects stay on after a double press')).toMatchObject({ type: 'checkbox', checked: true });
+  click(find('Rejoin Spotify', loopEnd)); click(find('Carry on from the loop', loopEnd)); click(find('Hold effects stay on after a double press'));
+  expect(sent).toEqual([{ cmd: 'setLoopEnd', end: 'rejoin' }, { cmd: 'setLoopEnd', end: 'continue' }, { cmd: 'setHoldLatch', on: false }]);
+  const plain = menu();
+  expect((plain.find('When a loop ends').submenu as MenuItemConstructorOptions[]).map((m) => m.checked)).toEqual([true, false]);
+  expect(plain.find('Hold effects stay on after a double press').checked).toBe(false);
 });

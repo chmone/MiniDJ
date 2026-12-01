@@ -2,10 +2,10 @@ import { expect, test } from 'vitest';
 import { parseEngineConfig } from '../../../src/engine/protocol';
 import { DEFAULT_FEEL } from '../../../src/shared/actions';
 
-const defaults = { inputMatch: '', feel: DEFAULT_FEEL, music: null, testMode: false };
+const defaults = { inputMatch: '', feel: DEFAULT_FEEL, music: null, tape: { loopEnd: 'rejoin', holdLatch: false }, testMode: false };
 
 test('a well-formed configuration is kept', () => {
-  const c = { inputMatch: 'Fake', feel: { tapSeconds: 0.1, holdDelaySeconds: 0.5, holdSecondsCentreToEnd: 8 }, music: null, testMode: true };
+  const c = { inputMatch: 'Fake', feel: { tapSeconds: 0.1, holdDelaySeconds: 0.5, holdSecondsCentreToEnd: 8 }, music: null, tape: { loopEnd: 'continue', holdLatch: true }, testMode: true };
   expect(parseEngineConfig(JSON.stringify(c))).toEqual(c);
 });
 
@@ -21,6 +21,7 @@ test('each wrong field falls back on its own', () => {
     inputMatch: '',
     feel: { ...DEFAULT_FEEL, tapSeconds: 0.2 },
     music: null,
+    tape: { loopEnd: 'rejoin', holdLatch: false },
     testMode: false,
   });
   expect(parseEngineConfig(JSON.stringify({ inputMatch: 'Cable', feel: 3 }))).toEqual({ ...defaults, inputMatch: 'Cable' });
@@ -35,4 +36,10 @@ test('the music settings a new engine starts with are read field by field', () =
   expect(parseEngineConfig(JSON.stringify({ music: 'loud' })).music).toBeNull();
   expect(parseEngineConfig(JSON.stringify({})).music).toBeNull();
   expect(parseEngineConfig(undefined).music).toBeNull();
+});
+test('the loop end and the latch a new engine starts with are read field by field', () => {
+  expect(parseEngineConfig(JSON.stringify({ tape: { loopEnd: 'continue', holdLatch: true } })).tape).toEqual({ loopEnd: 'continue', holdLatch: true });
+  expect(parseEngineConfig(JSON.stringify({ tape: { loopEnd: 'sometimes', holdLatch: 'yes' } })).tape).toEqual({ loopEnd: 'rejoin', holdLatch: false });
+  expect(parseEngineConfig(JSON.stringify({ tape: { holdLatch: true } })).tape).toEqual({ loopEnd: 'rejoin', holdLatch: true });
+  expect(parseEngineConfig(JSON.stringify({ tape: 'loud' })).tape).toEqual({ loopEnd: 'rejoin', holdLatch: false });
 });

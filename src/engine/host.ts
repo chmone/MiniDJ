@@ -1,10 +1,15 @@
 import workletUrl from './worklet.ts?worker&url';
 import InputWorker from './input.worker.ts?worker';
+import BeatWorker from './beat.worker.ts?worker';
 import type { EngineBridge, EngineCommand } from '../preload/engine';
 import type { Feel } from '../shared/actions';
+import type { FxState } from '../dsp/fx/musicFx';
+import type { LoopDeckState } from '../dsp/loopDeck';
 import type { EngineState, MusicState } from '../shared/state';
 import { InputCapture } from './input';
-import { ENGINE_SAMPLE_RATE, type CoreInputState, musicSettingsOf, type FromCore, type MusicSettings, type ToCore } from './protocol';
+import type { BeatReport, BeatStart } from './beat.worker';
+import { createRing } from '../shared/ring';
+import { DEFAULT_TAPE, ENGINE_SAMPLE_RATE, type CoreInputState, musicSettingsOf, type FromCore, type MusicSettings, type TapeSettings, type ToCore } from './protocol';
 
 /** States go to the main process at most this often… */
 const STATE_MIN_INTERVAL_MS = 33;
@@ -14,21 +19,28 @@ const HEARTBEAT_MS = 1000;
 const FLOWING_WINDOW_MS = 500;
 /** Wait before replacing a failed worklet node, so a core that keeps failing cannot spin. */
 const REBUILD_DELAY_MS = 250;
+/** Each worklet node's onset ring: about 22 s of hops, far more than the beat worker leaves unread. */
+const ONSET_RING_HOPS = 4096;
 
 /**
  * Runs the engine in this window: an audio context at 48 kHz whose worklet hosts the engine core,
  * fed by the input capture. Forwards actions and commands from the bridge and reports state to it.
  */
-export async function startEngine(bridge: EngineBridge, opts: { inputMatch: string; feel: Feel; music?: MusicSettings | null; testMode?: boolean }): Promise<void> {
+export async function startEngine(bridge: EngineBridge, opts: { inputMatch: string; feel: Feel; music?: MusicSettings | null; tape?: TapeSettings | null; testMode?: boolean }): Promise<void> {
   const ctx = new AudioContext({ sampleRate: ENGINE_SAMPLE_RATE, latencyHint: 'playback' });
   await ctx.audioWorklet.addModule(workletUrl);
 
   let feel = opts.feel;
   // Where the music channel is now (or, before the core's first report, where it was told to start).
   let music: MusicSettings | null = opts.music ?? null;
+  // What a loop's end does and whether hold effects latch: each new node starts with the latest.
+  let tape: TapeSettings = opts.tape ?? DEFAULT_TAPE;
+  // The beat worker follows the onsets of the current node only: each node has its own ring and number.
+  const beats = new BeatWorker();
+  let epoch = 0;
   let node: AudioWorkletNode | null = null;
   let seq = 0;
-  let core: { music: MusicState; input: CoreInputState } | null = null;
+  let core: { music: MusicState; input: CoreInputState; tempo: number | null; tape: LoopDeckState; fx: FxState } | null = null;
   let coreAt = -Infinity;
   let sentAt = -Infinity;
   let sendTimer: ReturnType<typeof setTimeout> | null = null;
@@ -44,6 +56,9 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
       audioFlowing: ctx.state === 'running' && now - coreAt < FLOWING_WINDOW_MS,
       input: { status: capture.status(now), label: capture.label, fillMs: core.input.fillMs, underruns: core.input.underruns },
       music: core.music,
+      tempo: core.tempo,
+      tape: core.tape,
+      fx: core.fx,
     };
     bridge.sendState(state);
   };
@@ -57,7 +72,7 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
   const capture = new InputCapture({ match: opts.inputMatch, createWorker: () => new InputWorker(), toCore, onChange: requestSend });
 
   const build = () => {
-    const n = new AudioWorkletNode(ctx, 'minidj-engine', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { feel, music } });
+    const n = new AudioWorkletNode(ctx, 'minidj-engine', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { feel, music, tape } });
     n.port.onmessage = (e: MessageEvent<FromCore>) => {
       if (n !== node) return;
       const msg = e.data;
@@ -65,7 +80,7 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
         bridge.sendProbe(msg.result);
       } else if (msg.t === 'state') {
         const now = performance.now();
-        core = { music: msg.music, input: msg.input };
+        core = { music: msg.music, input: msg.input, tempo: msg.tempo, tape: msg.tape, fx: msg.fx };
         music = musicSettingsOf(msg.music);
         coreAt = now;
         capture.update(msg.input, now);
@@ -84,6 +99,11 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
     };
     n.connect(ctx.destination);
     node = n;
+    // A new node counts its frames from 0: it gets a ring of its own and no grid until the worker has one from it.
+    epoch++;
+    const onsets = createRing(ONSET_RING_HOPS);
+    toCore({ t: 'onsets', ring: onsets });
+    beats.postMessage({ ring: onsets, epoch } satisfies BeatStart);
     const input = capture.attachment();
     if (input) {
       toCore({ t: 'input', ...input });
@@ -99,6 +119,10 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
     requestSend();
   };
 
+  beats.onmessage = (e: MessageEvent<BeatReport>) => {
+    if (e.data && e.data.epoch === epoch) toCore({ t: 'grid', grid: e.data.grid });
+  };
+
   bridge.onAction((ev) => toCore({ t: 'action', ev }));
   bridge.onCommand((c: EngineCommand) => {
     switch (c.cmd) {
@@ -109,6 +133,7 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
       case 'resume': resume(); return;
       case 'test:dropInput': if (opts.testMode) capture.drop(); return;
       case 'test:restoreInput': if (opts.testMode) capture.restore(); return;
+      case 'tape': tape = { loopEnd: c.loopEnd, holdLatch: c.holdLatch }; toCore({ t: 'tape', ...tape }); return;
     }
   });
 

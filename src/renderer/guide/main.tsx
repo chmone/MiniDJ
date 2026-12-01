@@ -5,6 +5,7 @@ import { ACTION_LABELS } from '../../shared/actions';
 import type { AppState } from '../../shared/state';
 import { forwardKeys } from '../shared/keys';
 import { BADGE_COLOUR, badgeText } from '../hud/format';
+import { guideLegend, layerLine } from './legend';
 import '../hud/hud.css';
 
 declare global {
@@ -48,14 +49,12 @@ function Guide() {
   useSyncExternalStore(subscribe, () => state);
   const labels = new Map(keys.map((k) => [k.key, k.label]));
   const badge = state ? badgeText(state.keypad) : null;
-  const layerLabel = (key: string) => { const l = labels.get(`*+${key}`); return l === undefined || l === ACTION_LABELS.none ? '' : l; };
-  const layerUsed = PAD.some(([key]) => key !== '*' && layerLabel(key) !== '');
+  const legend = guideLegend(keys);
   return (
     <div className="guide" data-testid="guide-root">
       <div className="guide-head">
         <span className="guide-title">MUSIC KEYS</span>
         {badge && <span className="guide-sub" style={{ color: BADGE_COLOUR[badge] }}>{badge}</span>}
-        {layerUsed && <span className="guide-legend" data-testid="guide-legend">Second line: hold *</span>}
         <button type="button" className="guide-close" data-testid="guide-close" title="Close" onClick={() => bridge.command({ cmd: 'showGuide', show: false })}>×</button>
       </div>
       <div className="pad">
@@ -65,17 +64,20 @@ function Guide() {
         </div>
         {PAD.map(([key, col, row, cols, rows]) => {
           const label = labels.get(key) ?? ACTION_LABELS.none;
-          const layer = key === '*' ? '' : layerLabel(key);
-          const unassigned = label === ACTION_LABELS.none && layer === '';
+          const star = key === '*' ? '' : layerLine(labels, '*', key);
+          const enter = key === 'enter' ? '' : layerLine(labels, 'enter', key);
+          const unassigned = label === ACTION_LABELS.none && star === '' && enter === '';
           return (
             <div key={key} className={`key${unassigned ? ' unassigned' : ''}`} style={place(col, row, cols, rows)} data-testid={`guide-key-${key}`}>
               <span className="key-name">{keyName(key)}</span>
               <span className="key-label">{label}</span>
-              {key !== '*' && <span className="key-layer" data-testid={`guide-star-${key}`}>{layer}</span>}
+              {key !== '*' && <span className="key-layer" data-testid={`guide-star-${key}`}>{star}</span>}
+              {key !== 'enter' && <span className="key-enter" data-testid={`guide-enter-${key}`}>{enter}</span>}
             </div>
           );
         })}
       </div>
+      {legend !== '' && <div className="guide-foot" data-testid="guide-legend">{legend}</div>}
     </div>
   );
 }

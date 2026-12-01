@@ -1,3 +1,6 @@
+import type { BeatGrid } from '../dsp/beatGrid';
+import type { FxState } from '../dsp/fx/musicFx';
+import type { LoopDeckState, LoopEnd } from '../dsp/loopDeck';
 import type { ProbeResult } from '../dsp/probe';
 import { DEFAULT_FEEL, type ActionEvent, type Feel } from '../shared/actions';
 import type { RingHandles } from '../shared/ring';
@@ -14,7 +17,7 @@ export const ENGINE_SAMPLE_RATE = 48000;
  * What the engine window starts with; the main process passes it as a command-line argument of the
  * window. `testMode` enables the test-only commands.
  */
-export interface EngineConfig { inputMatch: string; feel: Feel; music: MusicSettings | null; testMode: boolean }
+export interface EngineConfig { inputMatch: string; feel: Feel; music: MusicSettings | null; tape: TapeSettings; testMode: boolean }
 
 /** What the user has set on the music channel, which a restarted engine starts from. */
 export type MusicSettings = Pick<MusicState, 'gainDb' | 'eqLowDb' | 'eqMidDb' | 'eqHighDb' | 'filterPos' | 'filterOn' | 'muted' | 'clutched' | 'fadedOut'>;
@@ -46,6 +49,7 @@ export function parseEngineConfig(text: string | undefined): EngineConfig {
       holdSecondsCentreToEnd: seconds(f.holdSecondsCentreToEnd, DEFAULT_FEEL.holdSecondsCentreToEnd),
     },
     music: isRecord(o.music) ? parseMusicSettings(o.music) : null,
+    tape: parseTapeSettings(isRecord(o.tape) ? o.tape : {}),
     testMode: o.testMode === true,
   };
 }
@@ -66,9 +70,18 @@ function parseMusicSettings(m: Record<string, unknown>): MusicSettings {
   };
 }
 
+/** Field by field: carry on only when it says so, latch only when it is true. */
+function parseTapeSettings(t: Record<string, unknown>): TapeSettings {
+  return { loopEnd: t.loopEnd === 'continue' ? 'continue' : 'rejoin', holdLatch: t.holdLatch === true };
+}
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
+
+/** What a loop's end does and whether hold effects latch: the engine starts with them and is told when they change. */
+export interface TapeSettings { loopEnd: LoopEnd; holdLatch: boolean }
+export const DEFAULT_TAPE: TapeSettings = { loopEnd: 'rejoin', holdLatch: false };
 
 /** The core reports its state each time this many frames have been processed. */
 export const STATE_INTERVAL_FRAMES = 1024;
@@ -78,10 +91,14 @@ export type ToCore =
   | { t: 'feel'; feel: Feel }
   | { t: 'releaseAll' }
   | { t: 'input'; ring: RingHandles | null; inputRate: number }
-  | { t: 'probe'; id: number; freqs: number[]; frames: number };
+  | { t: 'probe'; id: number; freqs: number[]; frames: number }
+  // The tape and the effects.
+  | { t: 'grid'; grid: BeatGrid | null }
+  | { t: 'onsets'; ring: RingHandles }
+  | { t: 'tape'; loopEnd: LoopEnd; holdLatch: boolean };
 
 export interface CoreInputState { attached: boolean; running: boolean; fillMs: number; underruns: number; levelDb: number }
 
 export type FromCore =
-  | { t: 'state'; frames: number; music: MusicState; input: CoreInputState }
+  | { t: 'state'; frames: number; music: MusicState; input: CoreInputState; tempo: number | null; tape: LoopDeckState; fx: FxState }
   | { t: 'probe'; result: ProbeResult };

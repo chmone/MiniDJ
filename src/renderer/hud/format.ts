@@ -1,6 +1,6 @@
 // How the HUD writes its values. Pure functions, shared by the page and the tests.
 import { dialFilter } from '../../shared/music';
-import type { AppState } from '../../shared/state';
+import type { AppState, EngineState } from '../../shared/state';
 import { ENGINE_STOPPED_TEXT, type StatusText } from '../../shared/status';
 
 /** Positions this close to the centre read as the centre. */
@@ -83,4 +83,49 @@ export function ladderLit(value: number | null, limit: number): number {
   const lit = Math.round((Math.min(Math.abs(value), limit) / limit) * LADDER_SIDE_SEGMENTS);
   if (lit === 0) return 0;
   return value < 0 ? -lit : lit;
+}
+
+// The tape and the effects.
+
+/** "124 BPM", rounded to a whole number; nothing without a tempo. */
+export function formatTempo(bpm: number | null | undefined): string {
+  return typeof bpm === 'number' && Number.isFinite(bpm) ? `${Math.round(bpm)} BPM` : '';
+}
+
+/** The look's tokens a part of the effects line takes: hot for what is on, legend for what is quiet, amber for behind. */
+export type FxColour = 'hot' | 'legend' | 'amber';
+export interface FxPart { text: string; colour: FxColour }
+
+const BEATS_TEXT: Readonly<Record<number, string>> = { 0.125: '1/8', 0.25: '1/4', 0.5: '1/2', 1: '1', 2: '2', 4: '4', 8: '8' };
+const beatsText = (beats: number) => BEATS_TEXT[beats] ?? String(beats);
+
+/**
+ * The large view's effects line: the loop (its length, the roll or the brake), the chosen extra effect,
+ * the hold effects that are on, and how far behind Spotify MiniDJ plays. Empty before the engine has said.
+ */
+export function fxLine(e: EngineState | null): FxPart[] {
+  const parts: FxPart[] = [];
+  const tape = e?.tape;
+  const fx = e?.fx;
+  if (tape) {
+    if (tape.mode === 'roll' && tape.rollBeats !== null) parts.push({ text: `ROLL ${beatsText(tape.rollBeats)}`, colour: 'hot' });
+    else if (tape.mode === 'brake' || tape.mode === 'stopped') parts.push({ text: 'BRAKE', colour: 'hot' });
+    else parts.push({ text: `LOOP ${beatsText(tape.loopBeats)}`, colour: tape.mode === 'loop' ? 'hot' : 'legend' });
+  }
+  if (fx) {
+    parts.push({ text: fx.extra.toUpperCase(), colour: fx.extraOn ? 'hot' : 'legend' });
+    if (fx.echo) parts.push({ text: 'ECHO', colour: 'hot' });
+    if (fx.reverb) parts.push({ text: 'REVERB', colour: 'hot' });
+    if (fx.sweepLp) parts.push({ text: 'LP SWEEP', colour: 'hot' });
+    if (fx.sweepHp) parts.push({ text: 'HP SWEEP', colour: 'hot' });
+    if (fx.bassKill) parts.push({ text: 'BASS KILL', colour: 'hot' });
+  }
+  if (tape && tape.behindMs > 0) parts.push({ text: `-${(tape.behindMs / 1000).toFixed(1)} s`, colour: 'amber' });
+  return parts;
+}
+
+/** The compact view's status line: the status, then what is on or behind; the status alone when nothing is. */
+export function compactStatus(status: string, parts: readonly FxPart[]): string {
+  const shown = parts.filter((p) => p.colour !== 'legend').map((p) => p.text);
+  return shown.length === 0 ? status : `${status} · ${shown.join('  ')}`;
 }

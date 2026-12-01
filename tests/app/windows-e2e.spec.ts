@@ -333,6 +333,10 @@ const isKp9 = (e: WitnessEvent) => e.scan === 0x49 && (e.flags & 1) === 0;
 /** Keypad * (not Print Screen, the extended key that shares its scan code) and keypad / (the extended one). */
 const isKpMul = (e: WitnessEvent) => e.scan === 0x37 && (e.flags & 1) === 0;
 const isKpDiv = (e: WitnessEvent) => e.scan === 0x35 && (e.flags & 1) === 1;
+/** Keypad 8 and 4 (not the arrows that share their scan codes), and keypad Enter (the extended Enter). */
+const isKp8 = (e: WitnessEvent) => e.scan === 0x48 && (e.flags & 1) === 0;
+const isKp4 = (e: WitnessEvent) => e.scan === 0x4b && (e.flags & 1) === 0;
+const isKpEnter = (e: WitnessEvent) => e.scan === 0x1c && (e.flags & 1) === 1;
 const keysText = (events: WitnessEvent[]) => events.map((e) => `vk 0x${e.vk.toString(16)} scan 0x${e.scan.toString(16)}${e.flags & 0x80 ? ' up' : ' down'}${e.flags & 1 ? ' ext' : ''}`).join(', ') || 'nothing';
 
 /**
@@ -705,8 +709,8 @@ test('Windows going to sleep lets go of the cable, and waking takes the routed a
 // started before the app, so the app's hook sees every key first, and a key the app keeps for itself
 // never reaches it, nor notepad, which is in front.
 test('keypad keys work with another window in front, and only when armed', async () => {
-  test.setTimeout(120000);
-  const witness = startWitness(100);
+  test.setTimeout(150000);
+  const witness = startWitness(140);
   let h: AppHandle | null = null;
   let pad: ChildProcess | null = null;
   try {
@@ -738,6 +742,31 @@ test('keypad keys work with another window in front, and only when armed', async
     const withStar = witness.events.slice(from);
     say(`the witness saw, with the * layer and /: ${keysText(withStar)}`);
     expect(withStar.filter((e) => isKpMul(e) || isKpDiv(e) || isKp9(e))).toEqual([]);
+    // The Enter layer through the real hook: Enter held, then 8 (echo, held); the quick Enter-4 twice (a loop on, then off);
+    // Enter with / (the next extra effect) and * held (the extra effect on). None of these keys reaches the window in front,
+    // and Enter, down about 90 ms around each quick key (30 ms an event), never toggles the filter: its tap is spoiled.
+    const layer = async () => { const e = (await app.engineState())!; say(`fx: ${JSON.stringify(e.fx)}; tape.mode: ${e.tape?.mode}; filterOn: ${e.music.filterOn}`); return e; };
+    const filterOn = (await layer()).music.filterOn;
+    from = witness.events.length;
+    sendKeys('kpenter:down', 'kp8:down');
+    await expect.poll(async () => (await layer()).fx?.echo, { timeout: 5000 }).toBe(true);
+    sendKeys('kp8:up', 'kpenter:up');
+    await expect.poll(async () => (await layer()).fx?.echo, { timeout: 5000 }).toBe(false);
+    sendKeys('kpenter:down', 'kp4', 'kpenter:up');
+    await expect.poll(async () => (await layer()).tape?.mode, { timeout: 5000 }).toBe('loop');
+    expect((await layer()).music.filterOn).toBe(filterOn);
+    sendKeys('kpenter:down', 'kp4', 'kpenter:up');
+    await expect.poll(async () => (await layer()).tape?.mode, { timeout: 8000 }).toBe('live'); // the loop ends with its cycle: 2 s without a tempo
+    sendKeys('kpenter:down', 'kpdiv', 'kpmul:down');
+    await expect.poll(async () => (await layer()).fx, { timeout: 5000 }).toMatchObject({ extra: 'phaser', extraOn: true });
+    sendKeys('kpmul:up', 'kpenter:up');
+    await expect.poll(async () => (await layer()).fx?.extraOn, { timeout: 5000 }).toBe(false);
+    expect((await layer()).music.filterOn).toBe(filterOn);
+    // Anything that did get through has reached the witness by now.
+    await sleep(500);
+    const underEnter = witness.events.slice(from);
+    say(`the witness saw, with the Enter layer: ${keysText(underEnter)}`);
+    expect(underEnter.filter((e) => isKp8(e) || isKp4(e) || isKpEnter(e) || isKpDiv(e) || isKpMul(e))).toEqual([]);
     from = witness.events.length;
     sendKeys('numlock', 'kp9'); await sleep(800); expect(await treble()).toBeCloseTo(1.92, 1);
     // With Num Lock on the keypad types again: the same key now reaches the window in front.

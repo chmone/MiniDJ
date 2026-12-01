@@ -8,6 +8,12 @@ export const KEYPAD_KEYS: readonly KeypadKey[] = ['0', '1', '2', '3', '4', '5', 
 export type StarLayerKey = Exclude<KeypadKey, '*'>;
 export const STAR_LAYER_KEYS: readonly StarLayerKey[] = KEYPAD_KEYS.filter((k): k is StarLayerKey => k !== '*');
 
+/** The keys that have a second action under the held Enter: every keypad key but Enter itself. */
+export type EnterLayerKey = Exclude<KeypadKey, 'enter'>;
+export const ENTER_LAYER_KEYS: readonly EnterLayerKey[] = KEYPAD_KEYS.filter((k): k is EnterLayerKey => k !== 'enter');
+/** What a loop's end does: rejoin Spotify, or carry on from the loop's end (behind Spotify). */
+export type LoopEndSetting = 'rejoin' | 'continue';
+
 export interface Settings {
   version: 2;
   hud: { view: 'compact' | 'large'; x: number | null; y: number | null; monitor: number; corner: 'bottom-left' | 'bottom-right'; opacity: number; guide: boolean };
@@ -16,6 +22,11 @@ export interface Settings {
   musicKeys: Record<KeypadKey, MusicActionId | 'none'>;
   /** What each key does while `*` is held. */
   musicStarKeys: Record<StarLayerKey, MusicActionId | 'none'>;
+  /** What each key does while Enter is held: loops, rolls, the brake, catch-up and the effects. */
+  musicEnterKeys: Record<EnterLayerKey, MusicActionId | 'none'>;
+  loopEnd: LoopEndSetting;
+  /** A quick double press keeps a hold effect on until the next press. */
+  holdLatch: boolean;
   feel: Feel;
   routedApps: string[];
   /** Whether the routed apps are sent through the cable into MiniDJ. */
@@ -47,6 +58,13 @@ export const DEFAULT_SETTINGS: Settings = deepFreeze<Settings>({
     '0': 'filter_down_big', '.': 'filter_up_big', '1': 'music_down_big', '4': 'music_up_big', '7': 'eq_kill', '-': 'eq_reset',
     '+': 'music_bass_drop', 'enter': 'filter_center', '/': 'none',
   },
+  musicEnterKeys: {
+    '4': 'loop_toggle', '5': 'loop_halve', '6': 'loop_double', '1': 'roll_1', '2': 'roll_1_2', '3': 'roll_1_4',
+    '7': 'sweep_lp', '9': 'sweep_hp', '8': 'echo', '0': 'reverb', '.': 'brake', '+': 'bass_kill', '-': 'catch_up',
+    '/': 'fx_next', '*': 'fx_hold',
+  },
+  loopEnd: 'rejoin',
+  holdLatch: false,
   feel: { ...DEFAULT_FEEL },
   routedApps: ['Spotify.exe'],
   routingOn: true,
@@ -74,6 +92,7 @@ export function sanitizeSettings(raw: unknown): Settings {
   const hud = isRecord(r.hud) ? r.hud : {};
   const keys = isRecord(r.musicKeys) ? r.musicKeys : {};
   const starKeys = isRecord(r.musicStarKeys) ? r.musicStarKeys : {};
+  const enterKeys = isRecord(r.musicEnterKeys) ? r.musicEnterKeys : {};
   const feel = isRecord(r.feel) ? r.feel : {};
 
   // A file of another version was written in full by an earlier MiniDJ with that version's defaults:
@@ -88,6 +107,10 @@ export function sanitizeSettings(raw: unknown): Settings {
   const musicStarKeys = {} as Settings['musicStarKeys'];
   for (const k of STAR_LAYER_KEYS) {
     musicStarKeys[k] = k in starKeys ? oneOf(starKeys[k], [...MUSIC_ACTIONS, 'none'], 'none') : d.musicStarKeys[k];
+  }
+  const musicEnterKeys = {} as Settings['musicEnterKeys'];
+  for (const k of ENTER_LAYER_KEYS) {
+    musicEnterKeys[k] = k in enterKeys ? oneOf(enterKeys[k], [...MUSIC_ACTIONS, 'none'], 'none') : d.musicEnterKeys[k];
   }
 
   const routedApps = Array.isArray(r.routedApps)
@@ -114,6 +137,9 @@ export function sanitizeSettings(raw: unknown): Settings {
     macroKeys: bool(r.macroKeys, d.macroKeys),
     musicKeys,
     musicStarKeys,
+    musicEnterKeys,
+    loopEnd: oneOf(r.loopEnd, ['rejoin', 'continue'], d.loopEnd),
+    holdLatch: bool(r.holdLatch, d.holdLatch),
     feel: {
       tapSeconds: num(feel.tapSeconds, d.feel.tapSeconds, 0.01, 0.5),
       holdDelaySeconds: num(migrate && feel.holdDelaySeconds === 0.35 ? d.feel.holdDelaySeconds : feel.holdDelaySeconds, d.feel.holdDelaySeconds, 0.1, 2),

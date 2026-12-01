@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { DEFAULT_FEEL } from '../../../src/shared/actions';
-import { DEFAULT_SETTINGS, KEYPAD_KEYS, STAR_LAYER_KEYS, sanitizeSettings } from '../../../src/shared/settings';
+import { DEFAULT_SETTINGS, ENTER_LAYER_KEYS, KEYPAD_KEYS, STAR_LAYER_KEYS, sanitizeSettings } from '../../../src/shared/settings';
 test('garbage becomes defaults', () => { for (const raw of [null, 5, 'x', [], { hud: 7, musicKeys: 'no', feel: null }]) expect(sanitizeSettings(raw)).toEqual(DEFAULT_SETTINGS); });
 test('valid fields survive and invalid ones are replaced one by one', () => {
   const s = sanitizeSettings({ hud: { view: 'compact', opacity: 7, corner: 'top', x: 10, y: 'a' }, macroKeys: true, musicKeys: { '8': 'clutch', '9': 'explode' }, feel: { tapSeconds: 99, holdDelaySeconds: 0.5 }, routedApps: ['a.exe', '', 3] });
@@ -88,4 +88,16 @@ test('a file from the preview (version 1) gets Reset all on /, and keeps what wa
   expect(sanitizeSettings({ version: 1, musicKeys: { '/': 'clutch' } }).musicKeys['/']).toBe('clutch');
   // Saved by this version, a cleared / stays cleared.
   expect(sanitizeSettings({ version: 2, musicKeys: { '/': 'none' } }).musicKeys['/']).toBe('none');
+});
+test('the Enter layer, the loop end and the latch have their defaults, and survive bad values', () => { // R-l14
+  expect(DEFAULT_SETTINGS.musicEnterKeys).toEqual({ '0': 'reverb', '1': 'roll_1', '2': 'roll_1_2', '3': 'roll_1_4', '4': 'loop_toggle', '5': 'loop_halve', '6': 'loop_double', '7': 'sweep_lp', '8': 'echo', '9': 'sweep_hp', '.': 'brake', '/': 'fx_next', '*': 'fx_hold', '-': 'catch_up', '+': 'bass_kill' });
+  expect(ENTER_LAYER_KEYS).toHaveLength(15); expect(ENTER_LAYER_KEYS).not.toContain('enter');
+  const s = sanitizeSettings({ musicEnterKeys: { '4': 'echo', '8': 'nonsense', enter: 'echo', zzz: 'echo' }, loopEnd: 'sometimes', holdLatch: 'yes' });
+  expect(Object.keys(s.musicEnterKeys).sort()).toEqual([...ENTER_LAYER_KEYS].sort());
+  expect(s.musicEnterKeys['4']).toBe('echo'); expect(s.musicEnterKeys['8']).toBe('none'); expect(s.musicEnterKeys['.']).toBe('brake');
+  expect(s.loopEnd).toBe('rejoin'); expect(s.holdLatch).toBe(false);
+  expect(sanitizeSettings({ loopEnd: 'continue', holdLatch: true })).toMatchObject({ loopEnd: 'continue', holdLatch: true });
+  expect(sanitizeSettings({ musicEnterKeys: 'no' }).musicEnterKeys).toEqual(DEFAULT_SETTINGS.musicEnterKeys);
+  // Every file written so far is version 2 without these fields: they arrive at their defaults.
+  expect(sanitizeSettings({ version: 2, musicKeys: DEFAULT_SETTINGS.musicKeys })).toMatchObject({ version: 2, musicEnterKeys: DEFAULT_SETTINGS.musicEnterKeys, loopEnd: 'rejoin', holdLatch: false });
 });

@@ -24,7 +24,10 @@ export type AppCommand =
   | { cmd: 'openVolumeMixer' }
   | { cmd: 'cableSetupHelp' }
   | { cmd: 'openMicPrivacy' }
-  | { cmd: 'quit' };
+  | { cmd: 'quit' }
+  // The tape: what a loop's end does, and whether hold effects latch.
+  | { cmd: 'setLoopEnd'; end: 'rejoin' | 'continue' }
+  | { cmd: 'setHoldLatch'; on: boolean };
 
 /** The part of the keypad's state that comes from the key source rather than the settings. */
 export type KeypadSource = Pick<AppState['keypad'], 'numLockOff' | 'available'>;
@@ -248,6 +251,8 @@ function settingsPatch(c: AppCommand): ((s: Settings) => void) | null | 'ignore'
     case 'setMonitor': return isIndex(c.index) ? (s) => { s.hud.monitor = c.index; s.hud.x = null; s.hud.y = null; } : 'ignore';
     case 'setHudPosition': return isFiniteNumber(c.x) && isFiniteNumber(c.y) && isIndex(c.monitor) ? (s) => { s.hud.x = c.x; s.hud.y = c.y; s.hud.monitor = c.monitor; } : 'ignore';
     case 'showGuide': return isBool(c.show) ? (s) => { s.hud.guide = c.show; } : 'ignore';
+    case 'setLoopEnd': return c.end === 'rejoin' || c.end === 'continue' ? (s) => { s.loopEnd = c.end; } : 'ignore';
+    case 'setHoldLatch': return isBool(c.on) ? (s) => { s.holdLatch = c.on; } : 'ignore';
     default: return 'ignore';
   }
 }

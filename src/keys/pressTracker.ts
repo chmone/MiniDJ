@@ -3,7 +3,7 @@ import type { KeypadKey, Settings } from '../shared/settings';
 import { ENTER_TAP_MAX_MS, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN, type KeyEvent, type KeyId } from './keyIds';
 import { KEY_LAYERS, layerInUse, type KeyLayer } from './layers';
 
-type Rules = Pick<Settings, 'musicKeys' | 'musicStarKeys' | 'macroKeys'>;
+type Rules = Pick<Settings, 'musicKeys' | 'musicStarKeys' | 'musicEnterKeys' | 'macroKeys'>;
 
 /** What a key's press started. Looked up again on release so that down and up always pair. */
 type Held =
