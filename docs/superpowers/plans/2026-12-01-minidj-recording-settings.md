@@ -57,7 +57,7 @@ Wave 1  1.1  src/engine/recordDrain.ts                                      dith
         1.7  src/shared/actions.ts                                          step sizes, actionLabel, record_toggle
         1.8  native/helper/src/{keyid,decider,cli}.rs, tests/windows/proofs.mjs (P21)   Ctrl+Home and F13–F24 in the hook
 Wave 2  2.1  src/shared/settings.ts, src/main/settingsStore.ts              the new settings fields; first run
-        2.2  src/engine/{protocol,core,worklet}.ts, src/dsp/{musicChannel,stepControl}.ts   step sizes and the record tap
+        2.2  src/engine/{protocol,core,worklet}.ts, src/dsp/{musicChannel,stepControl}.ts, src/main/index.ts (one line)   step sizes and the record tap
         2.3  src/main/record/recorder.ts, src/shared/{state,status}.ts      the recorder; RecordState; recordTime
         2.4  native/helper/src/{cli.rs,win/mod.rs,win/cornerhud.rs}, tests/support/fake-helper.mjs, proofs (P22)   corner-hud
 Wave 3  3.1  src/engine/{host,recorder.worker}.ts, src/preload/engine.ts, src/main/permissions.ts   the engine window
@@ -159,7 +159,7 @@ test("the drain takes whole 100 ms chunks in order across the ring's wrap, and r
   const last = d.rest(); expect(last.map((c) => c.byteLength)).toEqual([4400 * 4]); expect(d.rest()).toEqual([]);
   const { l, r } = samples(Uint8Array.from([...first[0]!, ...second[0]!, ...last[0]!]));
   expect(l).toEqual(Array.from({ length: 14000 }, (_, i) => Math.round((i / 65536) * 32767)));
-  expect(r).toEqual(Array.from({ length: 14000 }, (_, i) => Math.round((-i / 65536) * 32767)));
+  expect(r).toEqual(Array.from({ length: 14000 }, (_, i) => Math.round((-i / 65536) * 32767) + 0)); // + 0: a 16-bit sample has no negative zero
 });
 ```
 
@@ -748,7 +748,7 @@ test('put saves the settings even when nothing changed, sanitised', () => {
 Design 6.1 ("The chain"), 5.5 ("Step sizes"), R-r1, R-r2, R-r11. Ruling R-p2: the record ring has its own message, `{ t: 'record' }` (the streaming design suggested `name: 'record'` on its tap message; the binding design gives recording its own message). Ruling R-p12: the thresholds that ease long moves (4 filter positions, 12 dB) stay as they are whatever the steps, so big steps still move without a click.
 
 **Files:**
-- Modify: `src/engine/protocol.ts`, `src/engine/core.ts`, `src/engine/worklet.ts`, `src/dsp/musicChannel.ts`, `src/dsp/stepControl.ts`
+- Modify: `src/engine/protocol.ts`, `src/engine/core.ts`, `src/engine/worklet.ts`, `src/dsp/musicChannel.ts`, `src/dsp/stepControl.ts`, `src/main/index.ts` (one line, below)
 - Test: `tests/unit/engine/core.test.ts`, `tests/unit/engine/config.test.ts`, `tests/unit/dsp/musicChannel.test.ts`, `tests/unit/dsp/stepControl.test.ts`
 
 **Interfaces:**
@@ -758,6 +758,7 @@ Design 6.1 ("The chain"), 5.5 ("Step sizes"), R-r1, R-r2, R-r11. Ruling R-p2: th
 - Produces (`musicChannel.ts`): `constructor(sampleRate: number, feel: Feel, start?: MusicSettings | null, steps: Steps = DEFAULT_STEPS)`; `setSteps(steps: Steps): void` (sanitised with `sanitizeSteps`): the EQ and volume taps, the filter tap (also in the dial's long-move check, which today adds `direction * 1`), and the big EQ, volume and filter moves use these sizes from the next press; holds keep their pace (it comes from the feel).
 - Produces (`core.ts`): `constructor(o: { sampleRate: number; feel: Feel; music?: MusicSettings | null; steps?: Steps })`; `'steps'` goes to `channel.setSteps`; `'record'` with a valid ring makes a `RingWriter` for it and sets the dropped count to 0, with `null` drops the writer and sets the count to 0, with anything else (an absent or malformed ring) does nothing. In `process()`, right after `this.bus.process(...)` (beside the streaming step's tap, independent of it) and before the probe: `n = writer.write(outL, outR, frames)`, and `frames − n` is added to the dropped count. Each state carries `recordDropped`.
 - Produces (`worklet.ts`): `processorOptions` carries `steps`, passed to the core.
+- Produces (`index.ts`): the engine keeper's configuration (`keptEngineWindow({ inputMatch: …, feel: …, music: keptMusic, testMode }, …)`) gains `steps: DEFAULT_STEPS, output: null, record: null`, so that `npm run typecheck` passes with the three new required fields; Task 5.1 gives them their real values. Nothing else in `index.ts` changes here.
 
 - [ ] **Step 1: Write the failing tests.** In `tests/unit/dsp/musicChannel.test.ts` (imports gain `DEFAULT_STEPS, type Steps`):
 
@@ -827,7 +828,7 @@ test('the step sizes, the output device and the recording session a new engine s
 - [ ] **Step 2: Run** `npx vitest run tests/unit/dsp tests/unit/engine` and `npm run typecheck` — Expected: FAIL (no `setSteps`, `setStep`, `'record'`, `recordDropped`, config fields).
 - [ ] **Step 3: Implement** the Interfaces block in the five files.
 - [ ] **Step 4: Run** `npm run typecheck && npm test` — Expected: PASS (every existing music-channel test, the click tests included, keeps passing with the default steps).
-- [ ] **Step 5: Commit** — `git add src/engine/protocol.ts src/engine/core.ts src/engine/worklet.ts src/dsp/musicChannel.ts src/dsp/stepControl.ts tests/unit/engine tests/unit/dsp && git commit -m "Give the engine step sizes from the settings and a record tap after the limiter"`
+- [ ] **Step 5: Commit** — `git add src/engine/protocol.ts src/engine/core.ts src/engine/worklet.ts src/dsp/musicChannel.ts src/dsp/stepControl.ts src/main/index.ts tests/unit/engine/core.test.ts tests/unit/engine/config.test.ts tests/unit/dsp/musicChannel.test.ts tests/unit/dsp/stepControl.test.ts && git commit -m "Give the engine step sizes from the settings and a record tap after the limiter"`
 
 ---
 
@@ -1063,14 +1064,15 @@ const kept = <T>(h: AppHandle, channel: string) => h.main<T[]>(`globalThis.__kep
 const flowing = (h: AppHandle) => expect.poll(async () => (await h.engineState())?.input.status, LONG).toBe('ok');
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-test('recording in the engine: 100 ms chunks of 16-bit stereo, tagged with their session, about ten a second, and none after the stop', async () => {
+test('recording in the engine: 100 ms chunks of 16-bit stereo, tagged with their session, and none after the stop', async () => {
   const h = await launchApp({ fakeCapture: wav });
   try {
     await flowing(h); await keep(h, 'engine:record');
-    await h.engineCommand({ cmd: 'record', id: 7 }); await pause(3000); await h.engineCommand({ cmd: 'record', id: null }); await pause(1000);
+    await h.engineCommand({ cmd: 'record', id: 7 }); await pause(3000); await h.engineCommand({ cmd: 'record', id: null }); await pause(2500); // the last part's way back to the main process: 2.5 s of margin
     const got = await kept<[number, number]>(h, 'engine:record');
     expect(got.every(([id]) => id === 7)).toBe(true); expect(got.every(([, n]) => n > 0 && n % 4 === 0)).toBe(true);
-    const whole = got.filter(([, n]) => n === 19200).length; expect(whole).toBeGreaterThanOrEqual(25); expect(whole).toBeLessThanOrEqual(36);
+    // About 30 whole chunks in the 3 s between the two commands; the bounds leave 2 s for either command to be late.
+    const whole = got.filter(([, n]) => n === 19200).length; expect(whole).toBeGreaterThanOrEqual(10); expect(whole).toBeLessThanOrEqual(50);
     expect(got.length - whole).toBeLessThanOrEqual(1); // the last part, at the stop
     await pause(2000); expect((await kept(h, 'engine:record')).length).toBe(got.length);
   } finally { await h.close(); }
@@ -1123,6 +1125,7 @@ Design 6.1 ("Controls"), 6.2 ("Patches"), 6.6, 6.12 ("App actions"), R-r7, R-r9.
   - `APP_ACTIONS: Readonly<Partial<Record<MusicActionId, AppCommand>>>` = `{ record_toggle: { cmd: 'toggleRecording' } }`. `dispatchAction(ev)`: an app action's `down` runs its command through `command()`, its `up` does nothing, and neither reaches the engine.
   - `attachEngine(wc)` also listens to `engine:record` (`id` a whole number ≥ 1 and `bytes` a `Uint8Array`, else dropped) → `emit('record', id, bytes)`, and to `engine:devices` (`parseEngineDevices`; dropped when null) → when different from the last, `devices` = it and `emit('devices', it)`. When the engine is lost, `devices` becomes null and `'devices'` is emitted with null (if it was not null).
   - `get devices(): EngineDevices | null`.
+  - `get currentSettings(): Settings` — a copy of the stored settings (`settings.get()`); the settings window sends it to its page on every load (Task 4.2), since the store itself is the bus's own.
   - `setRecord(r: RecordState): void` — keeps a copy and emits `'app'` when it changed; `appState.record` is that copy from then on (absent before).
 
 - [ ] **Step 1: Write the failing tests** in `tests/unit/main/bus.test.ts`. The file's `fakeEngine` gains `ipc: (channel: string, ...args: unknown[]) => ipc.emit(channel, {}, ...args)` in what it returns; add `const sentOf = (e: ReturnType<typeof fakeEngine>) => (e.wc as unknown as { sent: [string, unknown][] }).sent;`, and import `APP_ACTIONS`:
@@ -1131,7 +1134,7 @@ Design 6.1 ("Controls"), 6.2 ("Patches"), 6.6, 6.12 ("App actions"), R-r7, R-r9.
 test('a settings patch changes the settings and says so; one that would not be kept exactly is ignored whole', () => { // Review Focus 2
   const store = testStore(); const bus = new Bus(store); const seen: string[] = []; for (const ev of ['settings', 'app', 'command']) bus.on(ev, () => seen.push(ev));
   bus.command({ cmd: 'patchSettings', patch: { hud: { opacity: 0.5 }, steps: { eqDb: 3 } } });
-  expect(seen).toEqual(['settings', 'app', 'command']); expect(store.get().hud.opacity).toBe(0.5); expect(store.get().steps.eqDb).toBe(3);
+  expect(seen).toEqual(['settings', 'app', 'command']); expect(store.get().hud.opacity).toBe(0.5); expect(store.get().steps.eqDb).toBe(3); expect(bus.currentSettings).toEqual(store.get());
   seen.length = 0;
   bus.command({ cmd: 'patchSettings', patch: { hud: { opacity: 7 } } }); bus.command({ cmd: 'patchSettings', patch: { version: 3 } } as never); bus.command({ cmd: 'patchSettings' } as never);
   expect(seen).toEqual([]); expect(store.get().hud.opacity).toBe(0.5);
@@ -1221,8 +1224,9 @@ In `tests/unit/keys/table.test.ts`:
 ```ts
 test('macro keys add Ctrl+Home and the assigned F keys after the Ctrl entries, ignoring Num Lock, and only while macro keys are on', () => {
   const s = { ...rules(true), musicMacroKeys: { ...DEFAULT_SETTINGS.musicMacroKeys, home: 'clutch' as const, f13: 'high_up' as const, f20: 'music_mute' as const } };
-  const t = buildKeyTable(s); expect(t).toHaveLength(35);
-  expect(t.slice(32)).toEqual([{ key: 'home', mods: MOD_CTRL, numLockOff: false }, { key: 'f13', mods: 0, numLockOff: false }, { key: 'f20', mods: 0, numLockOff: false }]);
+  const n = buildKeyTable(rules(true)).length; // the keypad's plain and Ctrl entries (32 with the defaults)
+  const t = buildKeyTable(s); expect(t).toHaveLength(n + 3);
+  expect(t.slice(n)).toEqual([{ key: 'home', mods: MOD_CTRL, numLockOff: false }, { key: 'f13', mods: 0, numLockOff: false }, { key: 'f20', mods: 0, numLockOff: false }]);
   expect(buildKeyTable({ ...s, macroKeys: false }).some((e) => !e.key.startsWith('kp:'))).toBe(false);
   expect(buildKeyTable(rules(true)).some((e) => !e.key.startsWith('kp:'))).toBe(false); // nothing assigned, nothing asked for
 });
@@ -1277,7 +1281,7 @@ test('macro keys through the hook: the table asks for Ctrl+Home and F13, and the
 - [ ] **Step 2: Run** `npx vitest run tests/unit/keys tests/unit/main/helperKeySource.test.ts tests/unit/main/focusedKeySource.test.ts tests/unit/renderer/keys.test.ts` and `npm run typecheck` — Expected: FAIL (unknown key ids, no macro entries).
 - [ ] **Step 3: Implement** the Interfaces block.
 - [ ] **Step 4: Run** `npm run typecheck && npm test && npm run build && xvfb-run -a npx playwright test tests/app/globalKeys.spec.ts tests/app/keys.spec.ts` — Expected: PASS.
-- [ ] **Step 5: Commit** — `git add src/keys src/main/keys src/renderer/shared/keys.ts tests/support/fake-helper.mjs tests/unit/keys tests/unit/main/helperKeySource.test.ts tests/unit/main/focusedKeySource.test.ts tests/unit/renderer/keys.test.ts tests/app/globalKeys.spec.ts && git commit -m "Let macro keys assign Ctrl+Home and F13 to F24, outside every layer"`
+- [ ] **Step 5: Commit** — `git add src/keys/keyIds.ts src/keys/table.ts src/keys/pressTracker.ts src/main/keys/helperKeySource.ts src/main/keys/focusedKeySource.ts src/renderer/shared/keys.ts tests/support/fake-helper.mjs tests/unit/keys/pressTracker.test.ts tests/unit/keys/table.test.ts tests/unit/main/helperKeySource.test.ts tests/unit/main/focusedKeySource.test.ts tests/unit/renderer/keys.test.ts tests/app/globalKeys.spec.ts && git commit -m "Let macro keys assign Ctrl+Home and F13 to F24, outside every layer"`
 
 ---
 
@@ -1296,7 +1300,7 @@ Design 6.10, 5.4, R-r16 to R-r19, R7.4. Ruling R-p6 (what the design leaves open
   - `readCornerHud(file: string): Record<string, unknown> | 'missing' | 'unreadable'` — `missing` for `ENOENT`; `unreadable` for any other read error, text that is not JSON (a byte-order mark is skipped) or JSON that is not a plain object.
   - `interface CornerHudImport { settings: Settings; copied: string[]; notCopied: string[] }`; `importCornerHud(raw: Record<string, unknown>, base: Settings): CornerHudImport` — `base` is not changed; `settings` is `sanitizeSettings` of the result. An action counts when it is a string in `MUSIC_ACTIONS`; anything else (`speakers`, `headphones`, unknown, missing) is `none`. In this order:
     1. `key_actions` (a plain object): every keypad key takes its action; then Enter, if `none`, becomes `filter_toggle` unless `keypad_profile_configured === true`; then `/`, if `none`, becomes `reset_all`. Copied: `The keypad keys`.
-    2. `music_home_action` (a string): Ctrl+Home takes its action. `music_g_actions` (a plain object): each key whose lower case is `f13` … `f24` takes its action, F13 to F24 keys it leaves out become `none`, other keys are collected as they are written. Copied, when any macro key ends up assigned: `The macro keys: ` + the assigned ones in `MACRO_KEYS` order, named `Ctrl+Home`, `F13`, … and joined with `, `.
+    2. `music_home_action` (a string): Ctrl+Home takes its action. `music_g_actions` (a plain object): each key whose lower case is `f13` … `f24` takes its action, F13 to F24 keys it leaves out become `none`, other keys are collected as they are written. Copied, when this step gave any macro key an action other than `none`: `The macro keys: ` + those keys (Ctrl+Home only when `music_home_action` was there, F13 to F24 only when `music_g_actions` was; MiniDJ's own assignments of keys the file does not speak of are neither changed nor listed) in `MACRO_KEYS` order, named `Ctrl+Home`, `F13`, … and joined with `, `.
     3. Macro keys come on when a macro key was assigned in steps 2 or `music_ctrl_num_actions` (a plain object) has a value other than `none`; copied `Macro keys switched on` when they were off.
     4. `exclusive_shortcuts`: the keypad switch is `false` only when it is `false`, else `true`; copied `The keypad switch (on)` / `(off)`.
     5. `view_mode` `small` or `compact` → compact, `large` → large; copied `The view (compact)` / `(large)`.
@@ -1369,7 +1373,7 @@ test('macro keys come on when the Corner HUD had Ctrl+Home, a G-key or Ctrl + ke
 test('reading the file: missing, unreadable, not an object, or the object', () => {
   const f = join(mkdtempSync(join(tmpdir(), 'minidj-chud-')), 'settings.json');
   expect(readCornerHud(f)).toBe('missing'); writeFileSync(f, '{nope'); expect(readCornerHud(f)).toBe('unreadable'); writeFileSync(f, '[1]'); expect(readCornerHud(f)).toBe('unreadable');
-  writeFileSync(f, '﻿{"view_mode":"small"}'); expect(readCornerHud(f)).toEqual({ view_mode: 'small' });
+  writeFileSync(f, '\uFEFF{"view_mode":"small"}'); expect(readCornerHud(f)).toEqual({ view_mode: 'small' }); // a byte-order mark first, as Windows editors write
 });
 
 test('wrong types in the file are ignored field by field', () => {
@@ -1634,7 +1638,7 @@ Design 6.3, R-r8, R-r22, R-r25, R-r26. Rulings: R-p7 — `Restore the default fe
   - **General:** toggles [`general-start`] `Start MiniDJ with Windows` (patches `startWithWindows`; off Windows it still saves, with the note `Takes effect on Windows only.`), [`general-keypad`] `Keypad keys` (patches `keypadSwitchOn`), [`general-guide`] `Show the keybind guide` (patches `{ hud: { guide } }`); choices [`general-view`] `HUD view` (`compact` `Compact`, `large` `Large`; patches `{ hud: { view } }`), [`general-corner`] `Corner` (`bottom-left` `Bottom left`, `bottom-right` `Bottom right`; sends `setCorner`), [`general-monitor`] `Monitor` (`info.displays`, the values the indexes as strings; sends `setMonitor` with the number); the slider [`general-opacity`] `HUD opacity` 0.2…1 step 0.01 shown as `N %`, patching `{ hud: { opacity } }`. When `info.cornerHudFile`, the button [`general-corner-hud`] `Copy from the Corner HUD…` shows, in its place, `This replaces your keys and the HUD's layout with the Corner HUD's.` with [`general-corner-hud-confirm`] `Copy` (sends `importCornerHud`, then closes) and [`general-corner-hud-cancel`] `Cancel`.
   - **About:** [`about-version`] `MiniDJ <info.version>`; `VB-CABLE is made by VB-Audio. It is donationware: ` and the button [`about-vb-cable`] `www.vb-cable.com` (sends `openVbCable`); [`about-log`] `MiniDJ's log is %APPDATA%\MiniDJ\minidj.log.`
 - Produces (`settings.css`): the page's own rules, using only the tokens (no colour literal); it overrides `hud.css`'s `html, body, #root` only for scrolling and the background (`var(--body)`).
-- Produces (`tests/unit/renderer/markup.ts`, test support): `markup(c, props)` (`renderToStaticMarkup(createElement(c, props))`); `tag(html, testId)` — the element's start tag or `''`; `text(html, testId)` — its text with tags removed and `&amp; &lt; &gt; &quot; &#x27;` decoded, or null (for elements with no nested element of the same name); `selected(html, testId)` — the value of the select's option marked `selected=""`, or null; `options(html, testId)` — the select's `[value, label]` pairs.
+- Produces (`tests/unit/renderer/markup.ts`, test support; every helper matches its test id literally, escaping it before building any regular expression, since ids such as `cap-+`, `capline-9-*` and `app-Spotify.exe` hold `+`, `*` and `.`): `markup(c, props)` (`renderToStaticMarkup(createElement(c, props))`, which puts no `<!-- -->` between adjacent pieces of text, checked in the scratch build); `tag(html, testId)` — the element's start tag or `''`; `text(html, testId)` — its text with tags removed and `&amp; &lt; &gt; &quot; &#x27;` decoded, or null (for elements with no nested element of the same name); `selected(html, testId)` — the value of the select's option marked `selected=""`, or null; `options(html, testId)` — the select's `[value, label]` pairs.
 
 - [ ] **Step 1: Write the failing tests** — `tests/unit/renderer/throttle.test.ts`:
 
@@ -1738,7 +1742,7 @@ test("the settings page wears the HUD's look: its stylesheet uses the tokens onl
 - [ ] **Step 2: Run** `npx vitest run tests/unit/renderer` — Expected: FAIL, modules not found.
 - [ ] **Step 3: Implement** the files and changes of the Interfaces block (`markup.ts` first: the tests read through it).
 - [ ] **Step 4: Run** `npm run typecheck && npm test && npm run build` — Expected: PASS, and the build writes `out/renderer/settings/index.html`.
-- [ ] **Step 5: Commit** — `git add src/renderer/settings src/preload/ui.ts electron.vite.config.ts tests/unit/renderer && git commit -m "Add the settings page: sections down the left, controls that act at once, in the HUD's look"`
+- [ ] **Step 5: Commit** — `git add src/renderer/settings/index.html src/renderer/settings/main.tsx src/renderer/settings/SettingsPage.tsx src/renderer/settings/sections.ts src/renderer/settings/controls.tsx src/renderer/settings/throttle.ts src/renderer/settings/settings.css src/renderer/settings/sections/feel.tsx src/renderer/settings/sections/sound.tsx src/renderer/settings/sections/apps.tsx src/renderer/settings/sections/recording.tsx src/renderer/settings/sections/general.tsx src/renderer/settings/sections/about.tsx src/preload/ui.ts electron.vite.config.ts tests/unit/renderer/markup.ts tests/unit/renderer/settingsSections.test.ts tests/unit/renderer/throttle.test.ts tests/unit/renderer/look.test.ts && git commit -m "Add the settings page: sections down the left, controls that act at once, in the HUD's look"`
 
 ---
 
@@ -1750,12 +1754,12 @@ Design 6.3 (the window), R-r8, R-r25.
 - Create: `src/main/windows/settingsWindow.ts`, `tests/unit/main/settingsWindow.test.ts`
 
 **Interfaces:**
-- Consumes: `Bus` (Task 3.2); `UiLink` (`attach`); `SettingsInfoFeed` (Task 3.6); `APP_ORIGIN` (`uiLink.ts`).
+- Consumes: `Bus` with `currentSettings` (Task 3.2); `UiLink` (`attach`, `src/main/windows/uiLink.ts`); `SettingsInfoFeed` (Task 3.6); `APP_ORIGIN` (`uiLink.ts`).
 - Produces:
   - `SETTINGS_TITLE = 'MiniDJ settings'`; `settingsWindowOptions(preload: string): BrowserWindowConstructorOptions` = `{ width: 820, height: 620, minWidth: 700, minHeight: 520, title: SETTINGS_TITLE, show: false, backgroundColor: '#141311', autoHideMenuBar: true, resizable: true, focusable: true, skipTaskbar: false, webPreferences: { preload, sandbox: false, contextIsolation: true, nodeIntegration: false } }`.
   - `class SettingsWindow { constructor(bus: Bus, link: Pick<UiLink, 'attach'>, feed: Pick<SettingsInfoFeed, 'info' | 'start' | 'stop' | 'on' | 'off'>, preload = join(import.meta.dirname, '../preload/ui.mjs')); show(): void; get isOpen(): boolean }`:
     - `show()` makes the window when there is none (options above, `removeMenu()`, shown on `ready-to-show`, attached with `link.attach(wc, { loaded, owner: win })`, loading `app://minidj/settings/index.html`, `feed.start()`); when there is one, restores it if minimised, shows it and focuses it.
-    - On every page load it sends `ui:settings` (`bus` settings) and `ui:info` (`feed.info`); while open it sends `ui:settings` on each `'settings'` from the bus and `ui:info` on each `'info'` from the feed — only to a window that is not destroyed and shows a page of `APP_ORIGIN`.
+    - On every page load it sends `ui:settings` (`bus.currentSettings`) and `ui:info` (`feed.info`); while open it sends `ui:settings` on each `'settings'` from the bus and `ui:info` on each `'info'` from the feed — only to a window that is not destroyed and shows a page of `APP_ORIGIN`.
     - On `'closed'` it calls `feed.stop()`, removes its bus and feed listeners and forgets the window; a page process that is gone (`render-process-gone`) destroys the window, so the next `show()` makes a fresh one.
 
 - [ ] **Step 1: Write the failing tests** — `tests/unit/main/settingsWindow.test.ts`:
@@ -1800,7 +1804,7 @@ test('show makes one window, and asking again brings it back to the front', () =
 });
 test('the page is sent the settings and the info when it loads, and again whenever they change, while it is open', () => {
   const r = rig(); r.w.show(); const win = FakeWin.made[0]!; r.hooks[0]!.loaded!();
-  expect(win.sent.map(([c]) => c)).toEqual(['ui:settings', 'ui:info']);
+  expect(win.sent.map(([c]) => c)).toEqual(['ui:settings', 'ui:info']); expect(win.sent[0]![1]).toEqual(r.store.get()); expect(win.sent[1]![1]).toEqual(INFO);
   r.bus.command({ cmd: 'setMacroKeys', on: true }); expect((win.sent.at(-1)![1] as { macroKeys: boolean }).macroKeys).toBe(true);
   r.feed.emit('info', { ...INFO, version: '2' }); expect(win.sent.at(-1)).toEqual(['ui:info', { ...INFO, version: '2' }]);
 });
@@ -1895,7 +1899,7 @@ Design 6.1, 6.6, 6.9, R-r6, R-r20. Ruling R-p5 (test hooks, test mode only): wit
   - `showMessage(o: MessageBoxOptions): Promise<void>` — with `recordDialogs(process.env)`, pushes `o` onto `globalThis.__minidj.messages` (made on first use); otherwise `hud.showMessage(o)`. `openExternal(url)` and `openFolder(dir)` — in test mode push onto `globalThis.__minidj.opened`; otherwise `shell.openExternal(url)` and `shell.openPath(dir)` (a non-empty answer from `openPath` rejects with `Error('the folder could not be opened')`).
   - A `Recorder` made before the engine keeper: `musicDir` = `testMusicDir(process.env) ?? app.getPath('music')`, `engine: (id) => bus.engineCommand({ cmd: 'record', id })`, `log: (line) => log.write('info', line)`; `attachRecording(bus, recorder, { showMessage, openFolder, mkdir: (d) => mkdirSync(d, { recursive: true }), log })`; in test mode `__minidj.recorder = recorder`.
   - The shutdown step `'stop the recording'` (`recorder.stop()`) right after `'stop the keys'`.
-  - The engine keeper's configuration gains `steps: current.steps, output: current.outputDevice, record: recorder.session` (beside what the other steps added).
+  - The engine keeper's configuration's `steps`, `output` and `record` (`DEFAULT_STEPS`, `null`, `null` since Task 2.2) become `steps: current.steps, output: current.outputDevice, record: recorder.session` (beside what the other steps added).
   - On `'settings'`: changed `steps` → `bus.engineCommand({ cmd: 'steps', steps: next.steps })`; changed `outputDevice` → `{ cmd: 'output', label: next.outputDevice }`; changed `startWithWindows` → `syncLoginItem(app, next.startWithWindows, { packaged: app.isPackaged, platform: process.platform, exePath: process.execPath })`. The same `syncLoginItem` call with `current.startWithWindows` once at start.
   - The command `openVbCable` → `openExternal('https://www.vb-cable.com')`, on every platform; nothing a page sends chooses the address.
 - Produces (`testBridge.ts`): the global's type gains `messages?: MessageBoxOptions[]; opened?: string[]; recorder?: Recorder`.
@@ -1933,18 +1937,20 @@ test('a recording of the test signal: both tones at their level, each on its own
   } finally { await h.close(); }
   expect(readdirSync(join(dir, 'MiniDJ', 'Recordings'))).toEqual([file]);
   const f = readWav(join(dir, 'MiniDJ', 'Recordings', file));
-  expect([f.sampleRate, f.channels, f.bits]).toEqual([48000, 2, 16]); expect(f.dataSize).toBe(f.fileSize - 44); expect(f.l.length / 48000).toBeGreaterThanOrEqual(3); expect(f.l.length / 48000).toBeLessThan(5);
+  expect([f.sampleRate, f.channels, f.bits]).toEqual([48000, 2, 16]); expect(f.dataSize).toBe(f.fileSize - 44); expect(f.l.length / 48000).toBeGreaterThanOrEqual(3); expect(f.l.length / 48000).toBeLessThan(7); // stopped once 3 s were seen: 2 s more of margin for the poll and a slow machine
   const from = f.l.length - 96000;
   expect(toneDb(f.l, 440, 48000, from)).toBeGreaterThan(-22); expect(toneDb(f.l, 440, 48000, from)).toBeLessThan(-18); expect(toneDb(f.r, 440, 48000, from)).toBeLessThan(-60);
   expect(toneDb(f.r, 620, 48000, from)).toBeGreaterThan(-22); expect(toneDb(f.r, 620, 48000, from)).toBeLessThan(-18); expect(toneDb(f.l, 620, 48000, from)).toBeLessThan(-60);
   const log = readFileSync(join(data, 'minidj.log'), 'utf8');
-  expect(log).toContain(` INFO Recording started: ${file}\n`); expect(log).toMatch(new RegExp(` INFO Recording stopped: ${file.replace(/[.()]/g, '\\$&')} \\(0:0[34]\\)\\n`)); expect(log).not.toContain(dir);
+  expect(log).toContain(` INFO Recording started: ${file}\n`); expect(log).toMatch(new RegExp(` INFO Recording stopped: ${file.replace(/[.()]/g, '\\$&')} \\(0:0[3-6]\\)\\n`)); expect(log).not.toContain(dir);
 });
 
 test('quitting while recording closes the file with everything in its header', async () => { // Review Focus 1
   const dir = music(); const h = await launchApp({ fakeCapture: wav, env: { MINIDJ_MUSIC_DIR: dir } });
-  await flowing(h); await command(h, 'startRecording'); await secondsAtLeast(h, 2);
-  const exited = h.waitForExit(); await command(h, 'quit'); await exited;
+  try {
+    await flowing(h); await command(h, 'startRecording'); await secondsAtLeast(h, 2);
+    const exited = h.waitForExit(); await command(h, 'quit'); await exited;
+  } finally { await h.close(); } // after the quit this only removes the data folder; before it (a failure), it closes the app
   const [file] = readdirSync(join(dir, 'MiniDJ', 'Recordings')); const f = readWav(join(dir, 'MiniDJ', 'Recordings', file!));
   expect(f.dataSize).toBe(f.fileSize - 44); expect(f.riffSize).toBe(f.fileSize - 8); expect(f.dataSize / 192000).toBeGreaterThanOrEqual(2);
 });
@@ -2081,7 +2087,7 @@ test('Keys: the macro keys, dimmed while they are off, each with its dropdown', 
 - [ ] **Step 2: Run** `npx vitest run tests/unit/renderer/settingsSections.test.ts` — Expected: FAIL, module not found.
 - [ ] **Step 3: Implement** `keys.tsx`, its line in `SECTIONS` (first) and its styles.
 - [ ] **Step 4: Run** `npm run typecheck && npm test && npm run build` — Expected: PASS.
-- [ ] **Step 5: Commit** — `git add src/renderer/settings tests/unit/renderer/settingsSections.test.ts && git commit -m "Add the key editor: the keypad with every layer, a dropdown per layer, duplicates marked, and the macro keys"`
+- [ ] **Step 5: Commit** — `git add src/renderer/settings/sections/keys.tsx src/renderer/settings/sections.ts src/renderer/settings/settings.css tests/unit/renderer/settingsSections.test.ts && git commit -m "Add the key editor: the keypad with every layer, a dropdown per layer, duplicates marked, and the macro keys"`
 
 ---
 
@@ -2130,7 +2136,7 @@ const fake = (sessions: { pid: number; exe: string; active: boolean }[]) => {
 test('Settings… opens one framed window titled MiniDJ settings; asking again brings it to the front; closed, it is made again', async () => {
   const h = await launchApp();
   try {
-    const p = await open(h); await h.main('__minidj.bus.command({ cmd: "showSettings" })'); await new Promise((r) => setTimeout(r, 500));
+    const p = await open(h); await h.main('__minidj.bus.command({ cmd: "showSettings" })'); await new Promise((r) => setTimeout(r, 2000)); // a second window would show by then
     expect(await h.main<number>(`${WINS}.length`)).toBe(1); expect(await h.main<string>(`${WINS}[0].getTitle()`)).toBe('MiniDJ settings');
     expect(await h.main<number[]>(`${WINS}[0].getMinimumSize()`)).toEqual([700, 520]); expect(await h.main<boolean>(`${WINS}[0].isFocusable()`)).toBe(true);
     const [w, ht] = await h.main<number[]>(`${WINS}[0].getSize()`); expect(w).toBeGreaterThanOrEqual(700); expect(ht).toBeGreaterThanOrEqual(520);
@@ -2172,7 +2178,7 @@ test('a change the settings would not keep is ignored, and the page goes on show
   try {
     const p = await open(h); await p.getByTestId('section-feel').click(); await slide(p, 'steps-eqDb', 3); await expect.poll(async () => (await settingsOf(h)).steps.eqDb, LONG).toBe(3);
     await p.evaluate(() => (window as unknown as { minidj: { command(c: unknown): void } }).minidj.command({ cmd: 'patchSettings', patch: { steps: { eqDb: 60 } } }));
-    await new Promise((r) => setTimeout(r, 1000)); expect((await settingsOf(h)).steps.eqDb).toBe(3); await expect(p.getByTestId('steps-eqDb-value')).toHaveText('3 dB');
+    await new Promise((r) => setTimeout(r, 2000)); expect((await settingsOf(h)).steps.eqDb).toBe(3); await expect(p.getByTestId('steps-eqDb-value')).toHaveText('3 dB');
   } finally { await h.close(); }
 });
 
@@ -2205,7 +2211,7 @@ test('About names VB-CABLE as donationware and opens only its address; the page 
     const p = await open(h); await p.getByTestId('section-about').click();
     await expect(p.getByTestId('section-body')).toContainText('VB-CABLE is made by VB-Audio. It is donationware:');
     await p.getByTestId('about-vb-cable').click(); await expect.poll(() => h.main<string[]>('__minidj.opened ?? []'), LONG).toEqual(['https://www.vb-cable.com']);
-    await p.evaluate(() => { window.open('https://example.com/'); location.href = 'https://example.com/'; }); await new Promise((r) => setTimeout(r, 1000));
+    await p.evaluate(() => { window.open('https://example.com/'); location.href = 'https://example.com/'; }); await new Promise((r) => setTimeout(r, 2000));
     expect(p.url()).toBe('app://minidj/settings/index.html'); expect(await h.main<number>(`${WINS}.length`)).toBe(1);
   } finally { await h.close(); }
 });
@@ -2224,7 +2230,7 @@ test('the settings page never sends keys: a keypad key typed in it does not reac
   const h = await launchApp();
   try {
     const p = await open(h); await expect.poll(async () => (await h.engineState()) !== null, LONG).toBe(true);
-    await p.bringToFront(); await p.getByTestId('settings-root').click(); await p.keyboard.press('Numpad9'); await new Promise((r) => setTimeout(r, 1000));
+    await p.bringToFront(); await p.getByTestId('settings-root').click(); await p.keyboard.press('Numpad9'); await new Promise((r) => setTimeout(r, 2000));
     expect((await h.engineState())!.music.eqHighDb).toBe(0);
   } finally { await h.close(); }
 });
@@ -2453,7 +2459,7 @@ test('every mark fits the large footer, and the hint gives way while one is lit'
 - [ ] **Step 2: Run** `npx vitest run tests/unit/renderer/format.test.ts` and `npm run build && xvfb-run -a npx playwright test tests/app/hud.spec.ts` — Expected: the new tests FAIL.
 - [ ] **Step 3: Implement** the format functions, the marks, the hint rule, the compact line and the styles.
 - [ ] **Step 4: Run** `npm run typecheck && npm test && npm run build && xvfb-run -a npx playwright test tests/app/hud.spec.ts` — Expected: PASS, the existing layout tests included. Look at `test-results/hud-rec.png` and `hud-rec-compact.png`.
-- [ ] **Step 5: Commit** — `git add src/renderer/hud tests/unit/renderer/format.test.ts tests/app/hud.spec.ts && git commit -m "Show REC on the HUD: a mark that toggles recording, and the time on the compact status line"`
+- [ ] **Step 5: Commit** — `git add src/renderer/hud/Hud.tsx src/renderer/hud/format.ts src/renderer/hud/hud.css tests/unit/renderer/format.test.ts tests/app/hud.spec.ts && git commit -m "Show REC on the HUD: a mark that toggles recording, and the time on the compact status line"`
 
 ---
 
@@ -2529,7 +2535,7 @@ test("the other steps' sections change their settings as their own controls do",
 - [ ] **Step 2: Run** `npx vitest run tests/unit/renderer tests/unit/main/cornerHud.test.ts` — Expected: FAIL (no sections; the guard and import tests pass already, which shows the run-time layers and the untouched fields work).
 - [ ] **Step 3: Implement** the two sections, their lines in `SECTIONS` and the credit.
 - [ ] **Step 4: Run** `npm run typecheck && npm test && npm run build && xvfb-run -a npx playwright test tests/app/settings.spec.ts` — Expected: PASS.
-- [ ] **Step 5: Commit** — `git add src/renderer/settings tests/unit/renderer tests/unit/main/cornerHud.test.ts tests/app/settings.spec.ts && git commit -m "Add the Loops and Go Live sections to the settings window, and the cloudflared credit"`
+- [ ] **Step 5: Commit** — `git add src/renderer/settings/sections/loops.tsx src/renderer/settings/sections/streaming.tsx src/renderer/settings/sections.ts src/renderer/settings/sections/about.tsx tests/unit/renderer/settingsSections.test.ts tests/unit/renderer/keyEditor.test.ts tests/unit/main/cornerHud.test.ts tests/app/settings.spec.ts && git commit -m "Add the Loops and Go Live sections to the settings window, and the cloudflared credit"`
 
 ---
 
@@ -2550,7 +2556,7 @@ Design 6.11, R7.5, R-r23. Ruling R-p8: Ctrl+Alt+F12 and the letter chords are ta
   - `pub fn letter(&mut self, vk: u32, down: bool, mods: u8) -> LetterDecision` — F12 (0x7B) pressed with exactly Ctrl+Alt while `letters_on`: armed flips, swallowed, `armed: Some(new)`, and its release is swallowed. A mapped letter pressed with exactly Ctrl+Alt while armed and `letters_on`: swallowed, emits `{ key, mods: MOD_LETTER, down: true }` (a repeat is swallowed and emits nothing); its release, whatever the modifiers then, is swallowed and emits `{ key, mods: MOD_LETTER, down: false }`. Anything else passes (`{ swallow: false, emit: None, armed: None }`). Num Lock plays no part.
   - `set_config` returns `Option<bool>`: `Some(false)` when the change ends the preset (letters or the switch off) while armed; held chords still pair their releases. `release_all` also releases the held chords (with `MOD_LETTER`); being armed is kept. A new helper starts disarmed.
 - Produces (`hook.rs`): for a key `identify` does not know, while `letters_on()`, a mapped letter or F12 is read with its modifiers and decided by `letter`; its key line is printed, and `{"lettersArmed":true}` / `{"lettersArmed":false}` when `armed` is `Some`; `configure` prints `{"lettersArmed":false}` when `set_config` returns `Some(false)`.
-- Produces (`cli.rs`): `KeyStep::{Press, Down, Up}` gain `alt: bool`; tokens are `[ctrl+][alt+]<key>[:down|:up]`; `SendKey::Letter(char)` covers `a`…`z` (vk `0x41 + n`, set-1 scan codes a 0x1E, b 0x30, c 0x2E, d 0x20, e 0x12, f 0x21, g 0x22, h 0x23, i 0x17, j 0x24, k 0x25, l 0x26, m 0x32, n 0x31, o 0x18, p 0x19, q 0x10, r 0x13, s 0x1F, t 0x14, u 0x16, v 0x2F, w 0x11, x 0x2D, y 0x15, z 0x2C); `f12` (vk 0x7B, scan 0x58) joins F13 to F24. The existing tests' `KeyStep` values gain `alt: false`; `"b"` leaves the bad-token list of `sendkeys_halves_and_bad_tokens` and `"f12"` the bad list of `sent_macro_keys_are_what_the_hook_identifies`.
+- Produces (`cli.rs`): `KeyStep::{Press, Down, Up}` gain `alt: bool`; tokens are `[ctrl+][alt+]<key>[:down|:up]`; `SendKey::Letter(char)` covers `a`…`z` (vk `0x41 + n`, set-1 scan codes a 0x1E, b 0x30, c 0x2E, d 0x20, e 0x12, f 0x21, g 0x22, h 0x23, i 0x17, j 0x24, k 0x25, l 0x26, m 0x32, n 0x31, o 0x18, p 0x19, q 0x10, r 0x13, s 0x1F, t 0x14, u 0x16, v 0x2F, w 0x11, x 0x2D, y 0x15, z 0x2C); `f12` (vk 0x7B, scan 0x58) joins F13 to F24. The existing tests' `KeyStep` values gain `alt: false`, and `decider.rs`'s test helper `cfg` builds its `Config` with `letters: false`; `"b"` leaves the bad-token list of `sendkeys_halves_and_bad_tokens` and `"f12"` the bad list of `sent_macro_keys_are_what_the_hook_identifies`.
 - Produces (`sendkeys.rs`): with `alt`, Alt (vk 0x12, scan 0x38) goes down after Ctrl and up before it, around the key's halves, and is released even when the key fails.
 - Produces (`proofs.mjs`): `keySession(ctx, numLockOn, entries, extra = {})` sends `{ switchOn: true, entries, ...extra }`; `KEY_EVENTS` gains `q: (e) => e.vk === 0x51`, `g: (e) => e.vk === 0x47`, `f12: (e) => e.vk === 0x7b`; P23 after P22.
 
@@ -2740,7 +2746,7 @@ test('the letter preset: the hook is asked for it, the badge says when the lette
 - [ ] **Step 2: Run** `npx vitest run tests/unit/main tests/unit/renderer` — Expected: FAIL.
 - [ ] **Step 3: Implement** the Interfaces block.
 - [ ] **Step 4: Run** `npm run typecheck && npm test && npm run build && xvfb-run -a npx playwright test tests/app/letterKeys.spec.ts tests/app/globalKeys.spec.ts tests/app/hud.spec.ts` — Expected: PASS.
-- [ ] **Step 5: Commit** — `git add src/keys/keyIds.ts src/main/keys src/main/bus.ts src/shared/state.ts src/renderer/hud/format.ts src/renderer/settings tests/support/fake-helper.mjs tests/unit tests/app/letterKeys.spec.ts && git commit -m "Let a keyboard without a numpad play: the letter preset in the key editor, its keys, and LETTER KEYS ARMED on the badge"`
+- [ ] **Step 5: Commit** — `git add src/keys/keyIds.ts src/main/keys/keyService.ts src/main/keys/helperKeySource.ts src/main/keys/focusedKeySource.ts src/main/bus.ts src/shared/state.ts src/renderer/hud/format.ts src/renderer/settings/keyEditor.ts src/renderer/settings/sections/keys.tsx tests/support/fake-helper.mjs tests/unit/main/keyService.test.ts tests/unit/main/helperKeySource.test.ts tests/unit/main/bus.test.ts tests/unit/renderer/format.test.ts tests/unit/renderer/keyEditor.test.ts tests/unit/renderer/settingsSections.test.ts tests/app/letterKeys.spec.ts && git commit -m "Let a keyboard without a numpad play: the letter preset in the key editor, its keys, and LETTER KEYS ARMED on the badge"`
 
 ---
 
@@ -2784,7 +2790,7 @@ test('macro keys: F13 and Ctrl+Home act with Notepad in front and do not reach i
     sendKeys('f13'); await expect.poll(() => treble()).toBeCloseTo(-1.92, 1); sendKeys('ctrl+home'); await expect.poll(() => treble()).toBeCloseTo(0, 1);
     await sleep(2000); const taken = witness.events.slice(from); say(`the witness saw, with macro keys on: ${keysText(taken)}`);
     expect(taken.filter((e) => isF13(e) || isHome(e))).toEqual([]);
-    await app.main('__minidj.bus.command({ cmd: "patchSettings", patch: { macroKeys: false } })'); await sleep(1000);
+    await app.main('__minidj.bus.command({ cmd: "patchSettings", patch: { macroKeys: false } })'); await sleep(2500); // the new table reaches the hook
     from = witness.events.length; sendKeys('f13'); await sleep(2000); const passed = witness.events.slice(from); say(`the witness saw, with macro keys off: ${keysText(passed)}`);
     expect(passed.filter(isF13).length).toBeGreaterThan(0); expect(await treble()).toBeCloseTo(0, 1);
     if (numLockWasOff) sendKeys('numlock'); pad.kill(); h = null; await app.close();
@@ -2883,12 +2889,26 @@ test('the outputs never list the cable; a chosen output plays, and a missing one
 
 ---
 
+## Pre-flight (done before execution)
+
+The plan was checked against the code on this branch before it was handed over: every task against itself, the pairs of tasks that share files or interfaces, conflicts with the code, tests that could not fail first, and timing margins. Where a test could be run without the rest of the step, it was: in a scratch copy of the repository, the code each Interfaces block describes was written just far enough to run the task's own tests, then thrown away. What ran there, and passed: all of Wave 1 (the TypeScript tasks with `npm test` and `npm run typecheck`, Task 1.8 with `cargo test` and the Windows `cargo check`; Task 1.8's layer test was seen failing without the decider change); Tasks 2.1, 2.2 (its exact counts included), 2.3, 3.2, 3.4, 3.5, 3.6, 4.2, 4.3, the throttle of 4.1, and Task 8.1's Rust tests; the whole unit suite stayed green with them. The app tests (Waves 3, 5, 6, 7, 8) and the Windows runner's need the whole step and were read, not run. What the check changed in this plan:
+
+- Task 2.2 makes three fields of the engine's configuration required, which `src/main/index.ts` builds: the typecheck would have failed until Task 5.1. Task 2.2 now gives them their defaults there in one line (it is the only Wave 2 task in that file), and Task 5.1 replaces them.
+- Task 1.1's drain test compared against `-0`, which no 16-bit sample holds.
+- The settings window had no way to read the settings from the bus: Task 3.2 adds `bus.currentSettings`, and Task 4.2 sends it, with its test now checking what is sent.
+- Task 3.3's macro table test no longer counts on 32 keypad entries (it measures them), so the merged loops step cannot break it.
+- The Corner HUD rule for listing copied macro keys is now exact (R-p6), and its byte-order-mark test spells the mark as an escape instead of an invisible character.
+- The markup helpers match test ids literally (`cap-+`, `capline-9-*` hold regular-expression characters); `renderToStaticMarkup` was checked to put nothing between adjacent pieces of text.
+- Commits name their files one by one: Task 7.4 staged all of `tests/unit/renderer`, which held Task 7.3's work in the same wave.
+- Timing: every fixed wait in an app test is now at least 2 s, the engine's chunk count and the recording's length leave 2 s for a late command, and "quitting while recording" closes its app in `finally`.
+- Task 8.1 says that the decider's test helper `cfg` gains `letters: false`.
+
 ## Hand-over for the controller
 
 - **Before Wave 1:** the branch must already hold the streaming and loops-and-effects steps, merged. Read their hand-over commits and amendments; Wave 7 uses their names, and Tasks 2.2, 3.1, 5.1 and 8.3 edit files they changed (keep their parts).
 - **Order:** the waves in order; within a wave the tasks in any order or at once, each by its own implementer and reviewed on its own (`superpowers:subagent-driven-development`). Merge a whole wave before starting the next. Waves 1 to 6 and 8 do not depend on the merged steps' code; Wave 7 does (its title says so).
 - **Per task:** the steps as written (the failing test first, then the code); `npm run typecheck && npm test` green before every commit, plus the task's app tests or `cargo` commands. A reviewer checks the task against its Interfaces block and the Global Constraints, and that its tests failed before the change.
-- **Shared seams to watch:** `Settings` and its sanitising (2.1), `applySettingsPatch` (1.3) and the bus's `patchSettings` (3.2) are what every section uses; the record ring's message (2.2) and the host's worker (3.1) are the only path for recorded sound; `index.ts` is edited only in Tasks 5.1 and 6.1.
+- **Shared seams to watch:** `Settings` and its sanitising (2.1), `applySettingsPatch` (1.3) and the bus's `patchSettings` (3.2) are what every section uses; the record ring's message (2.2) and the host's worker (3.1) are the only path for recorded sound; `index.ts` is edited only in Tasks 2.2 (one line: the engine's configuration gains the three new fields at their defaults), 5.1 and 6.1.
 - **Known flaky tests** (from the earlier plans): "The HUD announces every change of visibility" fails about one run in ten on the tree before this plan ("Target page, context or browser has been closed"): run it again before calling a run red. "The session ending switches the cable off at once" failed twice in about twenty runs of the controls work. Note either in the amendments if seen.
 - **The green run:** after Wave 8, push; CI and Windows proofs must pass on one commit, with P21 to P23 among the proofs and the five new installed-app tests in each leg's list (Task 8.3). Then Wave 9.
 - **What only the owner's PC shows** goes into the checklist (Task 9.1, Step 4): an hour's recording, his G-keys, his Corner HUD file and the Corner HUD running, his headphones, a real restart with Start with Windows.
@@ -2902,7 +2922,7 @@ The design's rulings R-r1 to R-r27 and the draft's R7.1 to R7.5 stand. These wer
 - **R-p3 The Go Live group sits second in the tray, and right before the recording item in the HUD's menu.** Neither design placed it in the tray. *Cost if wrong:* order only; each is one line.
 - **R-p4 The large footer's hint gives way while a mark is lit.** `LIVE 100` with `● REC 1:02:05` would run into `DRAG • RIGHT-CLICK SETTINGS`. *Cost if wrong:* the hint is not shown while recording or live.
 - **R-p5 New message boxes and opened addresses go through test seams** (`MINIDJ_TEST_DIALOGS=record`, `__minidj.messages`, `__minidj.opened`), test mode only, because the first-run box comes before a test could replace the dialog. *Cost if wrong:* the native box itself is not exercised by the app tests (the cable-help box still is).
-- **R-p6 Corner HUD details the design leaves open:** `music_ctrl_num_actions` is set when it has an assignment; a present `music_g_actions` clears the F13–F24 keys it leaves out; a copied corner or monitor drops MiniDJ's own dragged position; the `*` and Enter layers are untouched (not reset); the dragged position is always listed as not copied. *Cost if wrong:* the owner's own `*`-layer changes survive an import he might have expected to reset them; one more line in the message.
+- **R-p6 Corner HUD details the design leaves open:** `music_ctrl_num_actions` is set when it has an assignment; a present `music_g_actions` clears the F13–F24 keys it leaves out, and only the macro keys the file speaks of are changed and listed as copied; a copied corner or monitor drops MiniDJ's own dragged position; the `*` and Enter layers are untouched (not reset); the dragged position is always listed as not copied. *Cost if wrong:* the owner's own `*`-layer changes survive an import he might have expected to reset them; one more line in the message.
 - **R-p7 `Restore the default feel` restores the six steps too.** They sit in the same section. *Cost if wrong:* a user who wanted only the timings back sets the steps again.
 - **R-p8 Ctrl+Alt+F12 and the letter chords need the keypad switch on,** like everything the hook takes. *Cost if wrong:* with the keypad switched off the letters cannot be armed either.
 - **R-p9 The WAV writer writes at fixed positions only.** *Cost if wrong:* none known; it never depends on where the file pointer is.
