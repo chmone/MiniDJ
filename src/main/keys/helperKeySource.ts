@@ -1,6 +1,6 @@
 import type { KeyEvent, KeyId } from '../../keys/keyIds';
 import type { KeyTableEntry } from '../../keys/table';
-import { KEYPAD_KEYS } from '../../shared/settings';
+import { KEYPAD_KEYS, MACRO_KEYS } from '../../shared/settings';
 import type { ChildLike, Spawner } from '../helper/jsonProcess';
 import type { KeySource } from './keyService';
 
@@ -19,7 +19,8 @@ export type KeyLine = { key: KeyEvent } | { numLockOff: boolean } | { ready: tru
 
 type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
-const KEY_IDS: ReadonlySet<string> = new Set(KEYPAD_KEYS.map((k) => `kp:${k}`));
+/** The keys the hook names: the keypad's (`kp:8`, ...) and the macro keys (`home`, `f13` to `f24`). */
+const KEY_IDS: ReadonlySet<string> = new Set([...KEYPAD_KEYS.map((k) => `kp:${k}`), ...MACRO_KEYS]);
 const isKeyId = (v: unknown): v is KeyId => typeof v === 'string' && KEY_IDS.has(v);
 /** The helper sends the modifiers as a byte of bits (see `MOD_CTRL` and the others). */
 const isMods = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 255;
@@ -63,11 +64,12 @@ export interface HelperKeySourceOptions {
 
 /**
  * Key events from the helper's global keyboard hook (`keys`, see `native/helper/src/win/hook.rs`),
- * which hears the keypad whatever program is in front and keeps the keys it reports from reaching
- * that program. The table goes to the helper as one line per change, and again to every new helper.
- * The source is available from the helper's `ready` line until the helper ends. A helper that ends,
- * or cannot be started, is started again after a wait of RESTART_FIRST_MS that doubles each time up
- * to RESTART_MAX_MS, and goes back to the first once a helper has stayed up RESTART_RESET_AFTER_MS.
+ * which hears the keypad and the macro keys whatever program is in front and keeps the keys it
+ * reports from reaching that program. The table goes to the helper as one line per change, and
+ * again to every new helper. The source is available from the helper's `ready` line until the
+ * helper ends. A helper that ends, or cannot be started, is started again after a wait of
+ * RESTART_FIRST_MS that doubles each time up to RESTART_MAX_MS, and goes back to the first once a
+ * helper has stayed up RESTART_RESET_AFTER_MS.
  * When a helper ends, the source first says it is unavailable, then reports a release for every key
  * it believes is down: a listener that lets go of everything at the first then sees no release that
  * could pass for a tap. `error` lines are logged once per message and change nothing; other lines

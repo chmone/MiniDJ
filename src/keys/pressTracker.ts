@@ -1,9 +1,12 @@
 import type { ActionEvent, MusicActionId } from '../shared/actions';
-import type { KeypadKey, Settings } from '../shared/settings';
-import { ENTER_TAP_MAX_MS, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN, type KeyEvent, type KeyId } from './keyIds';
+import type { KeypadKey, MacroKey, Settings } from '../shared/settings';
+import { ENTER_TAP_MAX_MS, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN, isMacroKey, macroMods, type KeyEvent, type KeyId } from './keyIds';
 import { KEY_LAYERS, layerInUse, type KeyLayer } from './layers';
 
-type Rules = Pick<Settings, 'musicKeys' | 'musicStarKeys' | 'musicEnterKeys' | 'macroKeys'>;
+type Rules = Pick<Settings, 'musicKeys' | 'musicStarKeys' | 'musicEnterKeys' | 'macroKeys' | 'musicMacroKeys'>;
+
+/** The modifier keys; the layer bits the hook adds are not modifiers. */
+const MODIFIERS = MOD_CTRL | MOD_ALT | MOD_SHIFT | MOD_WIN;
 
 /** What a key's press started. Looked up again on release so that down and up always pair. */
 type Held =
@@ -37,6 +40,8 @@ export class PressTracker {
 
   private press(ev: KeyEvent): ActionEvent[] {
     if (this.held.has(ev.key)) return [];
+    // Before any layer: a macro key never belongs to one, and leaves the taps of the layer keys held now alone.
+    if (isMacroKey(ev.key)) return this.start(ev, this.macroAction(ev.key, ev.mods));
     const name = ev.key.slice(3) as KeypadKey;
 
     const layer = this.layerOf(ev);
@@ -95,7 +100,12 @@ export class PressTracker {
 
   /** No modifier, or exactly Ctrl with macro keys on, counts as the key alone. */
   private modsAllowed(mods: number): boolean {
-    const m = mods & (MOD_CTRL | MOD_ALT | MOD_SHIFT | MOD_WIN);
+    const m = mods & MODIFIERS;
     return m === 0 || (m === MOD_CTRL && this.rules.macroKeys);
+  }
+
+  /** A macro key's action with macro keys on and exactly its own modifiers (Ctrl for Home, none for an F key); else none. */
+  private macroAction(key: MacroKey, mods: number): MusicActionId | 'none' {
+    return this.rules.macroKeys && (mods & MODIFIERS) === macroMods(key) ? this.rules.musicMacroKeys[key] : 'none';
   }
 }

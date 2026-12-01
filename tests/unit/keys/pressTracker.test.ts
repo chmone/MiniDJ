@@ -1,12 +1,12 @@
 import { expect, test } from 'vitest';
 import { MOD_ALT, MOD_CTRL, MOD_ENTER, MOD_SHIFT, MOD_STAR, MOD_WIN, type KeyEvent, type KeyId } from '../../../src/keys/keyIds';
 import { PressTracker } from '../../../src/keys/pressTracker';
-import { DEFAULT_SETTINGS } from '../../../src/shared/settings';
+import { DEFAULT_SETTINGS, type Settings } from '../../../src/shared/settings';
 const ev = (key: KeyId, down: boolean, timeMs = 0, mods = 0): KeyEvent => ({ key, down, mods, timeMs });
-const make = (macroKeys = false) => new PressTracker({ musicKeys: DEFAULT_SETTINGS.musicKeys, musicStarKeys: DEFAULT_SETTINGS.musicStarKeys, musicEnterKeys: DEFAULT_SETTINGS.musicEnterKeys, macroKeys });
+const make = (macroKeys = false) => new PressTracker({ musicKeys: DEFAULT_SETTINGS.musicKeys, musicStarKeys: DEFAULT_SETTINGS.musicStarKeys, musicEnterKeys: DEFAULT_SETTINGS.musicEnterKeys, musicMacroKeys: DEFAULT_SETTINGS.musicMacroKeys, macroKeys });
 test('press and release map to down and up', () => { const t = make(); expect(t.handle(ev('kp:8', true))).toEqual([{ id: 'high_down', phase: 'down' }]); expect(t.handle(ev('kp:8', false))).toEqual([{ id: 'high_down', phase: 'up' }]); });
 test('repeats and unassigned keys emit nothing', () => { const t = new PressTracker({ ...DEFAULT_SETTINGS, musicKeys: { ...DEFAULT_SETTINGS.musicKeys, '/': 'none' } }); t.handle(ev('kp:8', true)); expect(t.handle(ev('kp:8', true))).toEqual([]); expect(t.handle(ev('kp:/', true))).toEqual([]); expect(t.handle(ev('kp:/', false))).toEqual([]); });
-test('a release pairs with its press after settings change', () => { const t = make(); t.handle(ev('kp:8', true)); t.update({ musicKeys: { ...DEFAULT_SETTINGS.musicKeys, '8': 'clutch' }, musicStarKeys: DEFAULT_SETTINGS.musicStarKeys, musicEnterKeys: DEFAULT_SETTINGS.musicEnterKeys, macroKeys: false }); expect(t.handle(ev('kp:8', false))).toEqual([{ id: 'high_down', phase: 'up' }]); expect(t.handle(ev('kp:8', true))).toEqual([{ id: 'clutch', phase: 'down' }]); });
+test('a release pairs with its press after settings change', () => { const t = make(); t.handle(ev('kp:8', true)); t.update({ musicKeys: { ...DEFAULT_SETTINGS.musicKeys, '8': 'clutch' }, musicStarKeys: DEFAULT_SETTINGS.musicStarKeys, musicEnterKeys: DEFAULT_SETTINGS.musicEnterKeys, musicMacroKeys: DEFAULT_SETTINGS.musicMacroKeys, macroKeys: false }); expect(t.handle(ev('kp:8', false))).toEqual([{ id: 'high_down', phase: 'up' }]); expect(t.handle(ev('kp:8', true))).toEqual([{ id: 'clutch', phase: 'down' }]); });
 test('Enter acts on a quick release', () => { const t = make(); expect(t.handle(ev('kp:enter', true, 1000))).toEqual([]); expect(t.handle(ev('kp:enter', false, 1200))).toEqual([{ id: 'filter_toggle', phase: 'down' }, { id: 'filter_toggle', phase: 'up' }]); });
 test('Enter held too long does nothing', () => { const t = make(); t.handle(ev('kp:enter', true, 1000)); expect(t.handle(ev('kp:enter', false, 1600))).toEqual([]); });
 test('a key pressed under Enter cancels the tap; one with nothing on the layer does nothing itself', () => { const t = new PressTracker({ ...DEFAULT_SETTINGS, musicEnterKeys: { ...DEFAULT_SETTINGS.musicEnterKeys, '8': 'none' } }); t.handle(ev('kp:enter', true, 1000)); expect(t.handle(ev('kp:8', true, 1050))).toEqual([]); expect(t.handle(ev('kp:8', false, 1100))).toEqual([]); expect(t.handle(ev('kp:enter', false, 1150))).toEqual([]); });
@@ -46,7 +46,7 @@ test('Enter with Ctrl and macro keys behaves as Enter alone', () => {
   expect(t.handle(ev('kp:enter', false, 1100, MOD_CTRL))).toEqual([{ id: 'filter_toggle', phase: 'down' }, { id: 'filter_toggle', phase: 'up' }]);
 });
 test('an unassigned Enter emits nothing', () => {
-  const t = new PressTracker({ musicKeys: { ...DEFAULT_SETTINGS.musicKeys, enter: 'none' }, musicStarKeys: DEFAULT_SETTINGS.musicStarKeys, musicEnterKeys: DEFAULT_SETTINGS.musicEnterKeys, macroKeys: false });
+  const t = new PressTracker({ musicKeys: { ...DEFAULT_SETTINGS.musicKeys, enter: 'none' }, musicStarKeys: DEFAULT_SETTINGS.musicStarKeys, musicEnterKeys: DEFAULT_SETTINGS.musicEnterKeys, musicMacroKeys: DEFAULT_SETTINGS.musicMacroKeys, macroKeys: false });
   t.handle(ev('kp:enter', true, 1000));
   expect(t.handle(ev('kp:enter', false, 1100))).toEqual([]);
 });
@@ -164,4 +164,47 @@ test('every key of the Enter layer sends its default action, and Enter stays sil
     expect(t.handle(ev(`kp:${k}`, true, 10)), k).toEqual([{ id, phase: 'down' }]); expect(t.handle(ev(`kp:${k}`, false, 20)), k).toEqual([{ id, phase: 'up' }]);
     expect(t.handle(ev('kp:enter', false, 30)), k).toEqual([]);
   }
+});
+
+const macro = (keys: Partial<Settings['musicMacroKeys']>, macroKeys = true) => new PressTracker({ ...DEFAULT_SETTINGS, macroKeys, musicMacroKeys: { ...DEFAULT_SETTINGS.musicMacroKeys, ...keys } });
+test('with macro keys on, Ctrl+Home and F13 to F24 send their own actions', () => {
+  const t = macro({ home: 'clutch', f13: 'high_up', f24: 'music_mute' });
+  expect(t.handle(ev('home', true, 0, MOD_CTRL))).toEqual([{ id: 'clutch', phase: 'down' }]); expect(t.handle(ev('home', false, 10))).toEqual([{ id: 'clutch', phase: 'up' }]);
+  expect(t.handle(ev('f13', true, 20))).toEqual([{ id: 'high_up', phase: 'down' }]); expect(t.handle(ev('f13', false, 30))).toEqual([{ id: 'high_up', phase: 'up' }]);
+  expect(t.handle(ev('f24', true, 40))).toEqual([{ id: 'music_mute', phase: 'down' }]); expect(t.handle(ev('f14', true, 50))).toEqual([]);
+});
+test('macro keys do nothing with macro keys off, or with other modifiers than their own', () => { // Review Focus 3
+  expect(macro({ f13: 'high_up', home: 'clutch' }, false).handle(ev('f13', true))).toEqual([]);
+  const t = macro({ f13: 'high_up', home: 'clutch' });
+  for (const [key, mods] of [['home', 0], ['home', MOD_CTRL | MOD_SHIFT], ['home', MOD_ALT], ['f13', MOD_CTRL], ['f13', MOD_SHIFT]] as const) {
+    expect(t.handle(ev(key, true, 0, mods)), `${key} ${mods}`).toEqual([]); expect(t.handle(ev(key, false, 5)), `${key} ${mods}`).toEqual([]);
+  }
+});
+test("a macro key is never part of a layer and does not spoil a layer key's tap", () => {
+  const t = macro({ f13: 'high_up' });
+  t.handle(ev('kp:enter', true, 0)); expect(t.handle(ev('f13', true, 50))).toEqual([{ id: 'high_up', phase: 'down' }]); t.handle(ev('f13', false, 80));
+  expect(t.handle(ev('kp:enter', false, 200))).toEqual([{ id: 'filter_toggle', phase: 'down' }, { id: 'filter_toggle', phase: 'up' }]);
+  t.handle(ev('kp:*', true, 1000)); expect(t.handle(ev('f13', true, 1010))).toEqual([{ id: 'high_up', phase: 'down' }]); t.handle(ev('f13', false, 1020));
+  expect(t.handle(ev('f13', true, 1030, MOD_STAR))).toEqual([{ id: 'high_up', phase: 'down' }]);
+});
+test('releaseAll lifts a held macro action', () => { const t = macro({ f13: 'high_up' }); t.handle(ev('f13', true)); expect(t.releaseAll()).toEqual([{ id: 'high_up', phase: 'up' }]); });
+
+// Beyond the plan: a held macro key starts no layer and spoils no tap, its release pairs with its
+// press whatever the settings did meanwhile, and its modifiers are read as for the keypad.
+test('a key pressed while a macro key is held is a plain key, and a layer key tapped then still taps', () => {
+  const t = macro({ f13: 'clutch' }); expect(t.handle(ev('f13', true, 0))).toEqual([{ id: 'clutch', phase: 'down' }]);
+  expect(t.handle(ev('kp:9', true, 10))).toEqual([{ id: 'high_up', phase: 'down' }]); expect(t.handle(ev('kp:9', false, 20))).toEqual([{ id: 'high_up', phase: 'up' }]);
+  expect(t.handle(ev('kp:enter', true, 30))).toEqual([]); expect(t.handle(ev('kp:enter', false, 100))).toEqual([{ id: 'filter_toggle', phase: 'down' }, { id: 'filter_toggle', phase: 'up' }]);
+  expect(t.handle(ev('f13', false, 200))).toEqual([{ id: 'clutch', phase: 'up' }]);
+});
+test("a macro key's release pairs with its press after its assignment changes or macro keys go off", () => {
+  const t = macro({ home: 'clutch' }); expect(t.handle(ev('home', true, 0, MOD_CTRL))).toEqual([{ id: 'clutch', phase: 'down' }]);
+  t.update({ ...DEFAULT_SETTINGS, macroKeys: false, musicMacroKeys: { ...DEFAULT_SETTINGS.musicMacroKeys, home: 'music_mute' } });
+  expect(t.handle(ev('home', false, 10))).toEqual([{ id: 'clutch', phase: 'up' }]); expect(t.handle(ev('home', true, 20, MOD_CTRL))).toEqual([]);
+});
+test('a layer bit on Ctrl+Home is no modifier, the Windows key is, and a repeat acts once', () => {
+  const t = macro({ home: 'clutch', f13: 'high_up' });
+  expect(t.handle(ev('home', true, 0, MOD_CTRL | MOD_ENTER))).toEqual([{ id: 'clutch', phase: 'down' }]); expect(t.handle(ev('home', true, 5, MOD_CTRL))).toEqual([]);
+  expect(t.handle(ev('home', false, 10))).toEqual([{ id: 'clutch', phase: 'up' }]);
+  expect(t.handle(ev('f13', true, 20, MOD_WIN))).toEqual([]); expect(t.handle(ev('f13', false, 30))).toEqual([]);
 });

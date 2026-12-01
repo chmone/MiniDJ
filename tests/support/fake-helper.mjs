@@ -341,8 +341,9 @@ function guardWatch() {
   }
 }
 
-/** The keys the real helper knows (`native/helper/src/keyid.rs`). */
-const KEY_NAMES = ['kp:0', 'kp:1', 'kp:2', 'kp:3', 'kp:4', 'kp:5', 'kp:6', 'kp:7', 'kp:8', 'kp:9', 'kp:.', 'kp:/', 'kp:*', 'kp:-', 'kp:+', 'kp:enter'];
+/** The keys the real helper knows (`native/helper/src/keyid.rs`): the keypad's, then the macro keys. */
+const KEY_NAMES = ['kp:0', 'kp:1', 'kp:2', 'kp:3', 'kp:4', 'kp:5', 'kp:6', 'kp:7', 'kp:8', 'kp:9', 'kp:.', 'kp:/', 'kp:*', 'kp:-', 'kp:+', 'kp:enter',
+  'home', 'f13', 'f14', 'f15', 'f16', 'f17', 'f18', 'f19', 'f20', 'f21', 'f22', 'f23', 'f24'];
 
 /**
  * One configuration line, read as the real helper's `parse_config` reads it: `switchOn`, and

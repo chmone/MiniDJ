@@ -1,5 +1,5 @@
 import type { IpcMain } from 'electron';
-import { KEYPAD_CODES, MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN, type KeyEvent, type KeyId } from '../../keys/keyIds';
+import { MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN, keyOfCode, type KeyEvent, type KeyId } from '../../keys/keyIds';
 import type { KeyTableEntry } from '../../keys/table';
 import type { KeySource } from './keyService';
 
@@ -15,11 +15,12 @@ export function parseUiKey(v: unknown): UiKey | null {
   return { type, code, ctrlKey, altKey, shiftKey, metaKey, repeat };
 }
 
-/** The key event for a keypad key message, or null for any other key and for auto-repeat. */
+/** The key event for a keypad or macro key message (Home, F13 to F24), or null for any other key and for auto-repeat. */
 export function fromInput(input: UiKey, timeMs: number): KeyEvent | null {
-  if (input.repeat || !Object.hasOwn(KEYPAD_CODES, input.code)) return null;
+  const key = input.repeat ? null : keyOfCode(input.code);
+  if (key === null) return null;
   const mods = (input.ctrlKey ? MOD_CTRL : 0) | (input.altKey ? MOD_ALT : 0) | (input.shiftKey ? MOD_SHIFT : 0) | (input.metaKey ? MOD_WIN : 0);
-  return { key: KEYPAD_CODES[input.code]!, down: input.type === 'keydown', mods, timeMs };
+  return { key, down: input.type === 'keydown', mods, timeMs };
 }
 
 /** What the source listens on: the main process's `ipcMain`, or anything that delivers messages the same way. */
