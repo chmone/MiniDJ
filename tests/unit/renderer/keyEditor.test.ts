@@ -10,6 +10,11 @@ test('layers are found at run time: * is the musicStarKeys field, and a table th
   expect(editorLayers(s).every((l) => (s as unknown as Record<string, unknown>)[l.field] === l.layer.table(s))).toBe(true);
   expect(layerField({ key: 'enter', bit: 16, table: () => ({ '9': 'clutch' }) }, s)).toBeNull(); // a copy, not the settings' own table
 });
+test('with the loops step merged, the Enter layer is shown first: its field is musicEnterKeys', () => {
+  const s = sanitizeSettings(null);
+  expect(editorLayers(s).map((l) => [l.layer.key, l.field])).toEqual([['enter', 'musicEnterKeys'], ['*', 'musicStarKeys']]);
+  expect(slotsOf(s, '9').map(slotName)).toEqual(['9', 'Enter + 9', '* + 9']);
+});
 test('every layer whose table has keys has a settings field (a guard: no layer may vanish from the editor)', () => {
   const s = sanitizeSettings(null);
   for (const layer of KEY_LAYERS) if (Object.keys(layer.table(s)).length > 0) expect(layerField(layer, s), layer.key).not.toBeNull();

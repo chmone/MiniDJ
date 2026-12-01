@@ -10,12 +10,32 @@ pub const MOD_SHIFT: u8 = 4;
 pub const MOD_WIN: u8 = 8;
 pub const MOD_ENTER: u8 = 16;
 pub const MOD_STAR: u8 = 32;
+/// The mark of a letter chord: a letter acting as a keypad key on a keyboard without a numpad.
+pub const MOD_LETTER: u8 = 64;
+
+/// F12's virtual key: with exactly Ctrl and Alt, it arms and disarms the letter chords.
+const VK_F12: u32 = 0x7B;
+
+/// The preset for keyboards without a numpad (R7.5): each letter, by its virtual key, and the keypad
+/// key it acts as.
+const LETTERS: [(u8, KeyId); 16] = [
+    (b'Q', KeyId::Kp(9)), (b'A', KeyId::Kp(8)), (b'W', KeyId::Kp(6)), (b'S', KeyId::Kp(5)),
+    (b'E', KeyId::Kp(3)), (b'D', KeyId::Kp(2)), (b'R', KeyId::KpDot), (b'F', KeyId::Kp(0)),
+    (b'T', KeyId::KpEnter), (b'X', KeyId::Kp(4)), (b'Z', KeyId::Kp(1)), (b'C', KeyId::Kp(7)),
+    (b'V', KeyId::KpAdd), (b'B', KeyId::KpSub), (b'G', KeyId::KpMul), (b'H', KeyId::KpDiv),
+];
+
+/// The keypad key a letter of the preset acts as, by the letter's virtual key.
+pub fn letter_key(vk: u32) -> Option<KeyId> {
+    LETTERS.iter().find(|&&(letter, _)| u32::from(letter) == vk).map(|&(_, key)| key)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry { pub key: KeyId, pub mods: u8, pub num_lock_off: bool }
 
+/// `letters`: the preset for keyboards without a numpad is chosen, so Ctrl+Alt+F12 arms its letter chords.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Config { pub switch_on: bool, pub entries: Vec<Entry> }
+pub struct Config { pub switch_on: bool, pub entries: Vec<Entry>, pub letters: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyOut { pub key: KeyId, pub mods: u8, pub down: bool }
@@ -25,9 +45,20 @@ pub struct Decision { pub swallow: bool, pub emit: Option<KeyOut> }
 
 const PASS: Decision = Decision { swallow: false, emit: None };
 
+/// What `letter` decided: as a `Decision`, and `armed` holds the new state when Ctrl+Alt+F12 changed it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LetterDecision { pub swallow: bool, pub emit: Option<KeyOut>, pub armed: Option<bool> }
+
+const LETTER_PASS: LetterDecision = LetterDecision { swallow: false, emit: None, armed: None };
+
 /// What happened at the press of a key that is still down: the release repeats it.
 #[derive(Clone, Copy)]
 struct Pressed { swallow: bool, emitted_mods: Option<u8> }
+
+/// What happened at the press of a letter of the preset, or F12, that is still down: the release
+/// repeats it, and a chord's release reports its keypad key again.
+#[derive(Clone, Copy)]
+struct HeldLetter { swallow: bool, chord: Option<KeyId> }
 
 pub struct Decider {
     config: Config,
@@ -35,20 +66,38 @@ pub struct Decider {
     down: HashMap<KeyId, Pressed>,
     enter_swallowed: bool,
     star_swallowed: bool,
+    /// Ctrl+Alt+F12 has armed the letter chords; a new helper starts disarmed.
+    letters_armed: bool,
+    /// The letters of the preset and F12 that `letter` saw go down and not yet up, by virtual key.
+    /// Kept apart from `down`: a chord and the keypad key it acts as can be held at the same time.
+    letters_down: HashMap<u32, HeldLetter>,
 }
 
 impl Decider {
     pub fn new(num_lock_on: bool) -> Self {
         Decider {
-            config: Config { switch_on: false, entries: Vec::new() },
+            config: Config { switch_on: false, entries: Vec::new(), letters: false },
             num_lock_on,
             down: HashMap::new(),
             enter_swallowed: false,
             star_swallowed: false,
+            letters_armed: false,
+            letters_down: HashMap::new(),
         }
     }
 
-    pub fn set_config(&mut self, c: Config) { self.config = c; }
+    /// Returns `Some(false)` when the new configuration ends the letter chords (the preset or the
+    /// keypad switch turned off) while they are armed: they are disarmed, and a chord still held
+    /// keeps its release. `None` otherwise.
+    pub fn set_config(&mut self, c: Config) -> Option<bool> {
+        self.config = c;
+        if self.letters_armed && !self.letters_on() {
+            self.letters_armed = false;
+            Some(false)
+        } else {
+            None
+        }
+    }
 
     /// Returns true when the state changed.
     pub fn set_num_lock(&mut self, on: bool) -> bool {
@@ -74,14 +123,14 @@ impl Decider {
     }
 
     /// Forgets every held key and the Enter and `*` layers, for when key-ups may have been lost.
-    /// Returns a release for each held key that was reported, with the modifiers of its press.
+    /// Returns a release for each held key that was reported, with the modifiers of its press, and
+    /// for each held letter chord, with `MOD_LETTER`. Armed letter chords stay armed.
     pub fn release_all(&mut self) -> Vec<KeyOut> {
         self.enter_swallowed = false;
         self.star_swallowed = false;
-        self.down
-            .drain()
-            .filter_map(|(key, p)| p.emitted_mods.map(|mods| KeyOut { key, mods, down: false }))
-            .collect()
+        let keys = self.down.drain().filter_map(|(key, p)| p.emitted_mods.map(|mods| KeyOut { key, mods, down: false }));
+        let chords = self.letters_down.drain().filter_map(|(_, h)| h.chord.map(|key| KeyOut { key, mods: MOD_LETTER, down: false }));
+        keys.chain(chords).collect()
     }
 
     pub fn key(&mut self, key: KeyId, down: bool, mods: u8) -> Decision {
@@ -136,6 +185,54 @@ impl Decider {
             emit: pressed.emitted_mods.map(|m| KeyOut { key, mods: m, down: true }),
         }
     }
+
+    /// The letter chords are on: the preset is chosen and the keypad switch is on (R-p8).
+    pub fn letters_on(&self) -> bool { self.config.letters && self.config.switch_on }
+
+    /// Whether the hook must hand `letter` this key, one `identify` does not know: a letter of the
+    /// preset or F12 while the letter chords are on, and any key `letter` saw go down and not yet up,
+    /// so that its repeats and its release go the way its press went, also once the chords are off.
+    /// The hook reads the modifiers of no other key, every letter while the chords are off included.
+    pub fn wants_letter(&self, vk: u32) -> bool {
+        self.letters_down.contains_key(&vk) || (self.letters_on() && (vk == VK_F12 || letter_key(vk).is_some()))
+    }
+
+    /// Decides a letter of the preset or F12. While the letter chords are on, F12 pressed with exactly
+    /// Ctrl and Alt arms or disarms them; once armed, a letter pressed with exactly Ctrl and Alt is its
+    /// keypad key, reported with `MOD_LETTER` whatever Num Lock says. A repeat, and the release whatever
+    /// the modifiers are by then, go the way the press went. Anything else passes.
+    pub fn letter(&mut self, vk: u32, down: bool, mods: u8) -> LetterDecision {
+        if !down {
+            return match self.letters_down.remove(&vk) {
+                None => LETTER_PASS,
+                Some(h) => LetterDecision {
+                    swallow: h.swallow,
+                    emit: h.chord.map(|key| KeyOut { key, mods: MOD_LETTER, down: false }),
+                    armed: None,
+                },
+            };
+        }
+        if let Some(h) = self.letters_down.get(&vk) {
+            return LetterDecision { swallow: h.swallow, emit: None, armed: None };
+        }
+        let key = letter_key(vk);
+        if key.is_none() && vk != VK_F12 {
+            return LETTER_PASS;
+        }
+        let chord = self.letters_on() && mods == MOD_CTRL | MOD_ALT;
+        // A press that passes is kept too, so that its repeats and its release pass with it even if
+        // Ctrl and Alt come down while it is held: the program in front never loses its key-up.
+        let (held, armed) = match key {
+            None if chord => {
+                self.letters_armed = !self.letters_armed;
+                (HeldLetter { swallow: true, chord: None }, Some(self.letters_armed))
+            }
+            Some(_) if chord && self.letters_armed => (HeldLetter { swallow: true, chord: key }, None),
+            _ => (HeldLetter { swallow: false, chord: None }, None),
+        };
+        self.letters_down.insert(vk, held);
+        LetterDecision { swallow: held.swallow, emit: held.chord.map(|key| KeyOut { key, mods: MOD_LETTER, down: true }), armed }
+    }
 }
 
 #[derive(Deserialize)]
@@ -143,7 +240,13 @@ struct WireEntry { k: String, m: u8, nl: bool }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct WireConfig { switch_on: bool, entries: Vec<WireEntry> }
+struct WireConfig {
+    switch_on: bool,
+    entries: Vec<WireEntry>,
+    /// Sent only while the preset is chosen.
+    #[serde(default)]
+    letters: bool,
+}
 
 pub fn parse_config(json_line: &str) -> Result<Config, String> {
     let w: WireConfig = serde_json::from_str(json_line).map_err(|e| e.to_string())?;
@@ -152,15 +255,20 @@ pub fn parse_config(json_line: &str) -> Result<Config, String> {
         let key = KeyId::parse(&e.k).ok_or_else(|| format!("unknown key {}", e.k))?;
         entries.push(Entry { key, mods: e.m, num_lock_off: e.nl });
     }
-    Ok(Config { switch_on: w.switch_on, entries })
+    Ok(Config { switch_on: w.switch_on, entries, letters: w.letters })
 }
 
 pub fn key_line(out: &KeyOut) -> String {
     format!(r#"{{"k":"{}","m":{},"d":{}}}"#, out.key.name(), out.mods, out.down)
 }
 
+/// The line that says whether the letter chords are armed.
+pub fn letters_line(armed: bool) -> String {
+    format!(r#"{{"lettersArmed":{armed}}}"#)
+}
+
 #[cfg(test)] mod tests { use super::*;
-  fn cfg(e: &[(&str, u8, bool)]) -> Config { Config { switch_on: true, entries: e.iter().map(|(k, m, nl)| Entry { key: KeyId::parse(k).unwrap(), mods: *m, num_lock_off: *nl }).collect() } }
+  fn cfg(e: &[(&str, u8, bool)]) -> Config { Config { switch_on: true, entries: e.iter().map(|(k, m, nl)| Entry { key: KeyId::parse(k).unwrap(), mods: *m, num_lock_off: *nl }).collect(), letters: false } }
   fn out(k: KeyId, m: u8, d: bool) -> Option<KeyOut> { Some(KeyOut { key: k, mods: m, down: d }) }
   const K8: KeyId = KeyId::Kp(8);
   #[test] fn bound_keys_are_swallowed_only_when_armed() {
@@ -338,5 +446,94 @@ pub fn key_line(out: &KeyOut) -> String {
     assert_eq!(d.key(KeyId::Kp(9), true, 0), Decision { swallow: true, emit: out(KeyId::Kp(9), MOD_STAR, true) }); // the layer itself is as before
     d.key(KeyId::Kp(9), false, 0); d.key(KeyId::KpMul, false, 0);
     d.key(KeyId::KpEnter, true, 0); assert_eq!(d.key(KeyId::Home, true, MOD_CTRL), PASS); // not in this table: under Enter it still passes
+  }
+  const QV: u32 = 0x51; const GV: u32 = 0x47; const F12: u32 = 0x7B; const CA: u8 = MOD_CTRL | MOD_ALT;
+  const NONE: LetterDecision = LetterDecision { swallow: false, emit: None, armed: None };
+  fn lcfg(letters: bool) -> Config { let mut c = cfg(&[("kp:9", 0, true)]); c.letters = letters; c }
+  fn armed(num_lock_on: bool) -> Decider { let mut d = Decider::new(num_lock_on); d.set_config(lcfg(true)); d.letter(F12, true, CA); d.letter(F12, false, CA); d }
+  #[test] fn ctrl_alt_f12_arms_and_disarms_the_letters_only_with_the_preset_on() {
+    let mut d = Decider::new(false); d.set_config(lcfg(false)); assert_eq!(d.letter(F12, true, CA), NONE); d.letter(F12, false, CA);
+    d.set_config(lcfg(true));
+    assert_eq!(d.letter(F12, true, CA), LetterDecision { swallow: true, emit: None, armed: Some(true) }); assert!(d.letter(F12, false, 0).swallow);
+    assert_eq!(d.letter(F12, true, MOD_CTRL), NONE); d.letter(F12, false, 0);
+    assert_eq!(d.letter(F12, true, CA).armed, Some(false));
+  }
+  #[test] fn armed_letters_act_as_keypad_keys_with_their_own_mark_whatever_num_lock_says() {
+    let mut d = armed(true);
+    assert_eq!(d.letter(QV, true, CA), LetterDecision { swallow: true, emit: out(KeyId::Kp(9), MOD_LETTER, true), armed: None });
+    assert_eq!(d.letter(QV, true, CA), LetterDecision { swallow: true, emit: None, armed: None }); // a repeat
+    assert_eq!(d.letter(QV, false, 0), LetterDecision { swallow: true, emit: out(KeyId::Kp(9), MOD_LETTER, false), armed: None }); // Ctrl and Alt came up first
+    assert_eq!(d.letter(GV, true, CA).emit, out(KeyId::KpMul, MOD_LETTER, true)); d.letter(GV, false, CA);
+    assert_eq!(d.letter(QV, true, MOD_CTRL), NONE); d.letter(QV, false, 0);
+    assert_eq!(d.letter(0x4A, true, CA), NONE); // J is not one of them
+  }
+  #[test] fn unarmed_letters_pass_and_the_preset_ends_with_the_switch_while_held_chords_still_end() {
+    let mut d = Decider::new(false); d.set_config(lcfg(true)); assert_eq!(d.letter(QV, true, CA), NONE); d.letter(QV, false, CA);
+    let mut d = armed(false); d.letter(QV, true, CA);
+    let mut off = lcfg(true); off.switch_on = false; assert_eq!(d.set_config(off), Some(false));
+    assert_eq!(d.letter(QV, false, 0).emit, out(KeyId::Kp(9), MOD_LETTER, false)); assert_eq!(d.letter(GV, true, CA), NONE);
+  }
+  #[test] fn release_all_ends_held_letter_chords_and_keeps_them_armed() {
+    let mut d = armed(false); d.letter(QV, true, CA);
+    assert_eq!(d.release_all(), vec![KeyOut { key: KeyId::Kp(9), mods: MOD_LETTER, down: false }]); assert_eq!(d.letter(QV, false, 0), NONE);
+    assert!(d.letter(QV, true, CA).swallow);
+  }
+  #[test] fn the_letters_of_the_preset() {
+    let want = [(0x51, KeyId::Kp(9)), (0x41, KeyId::Kp(8)), (0x57, KeyId::Kp(6)), (0x53, KeyId::Kp(5)), (0x45, KeyId::Kp(3)), (0x44, KeyId::Kp(2)), (0x52, KeyId::KpDot), (0x46, KeyId::Kp(0)),
+      (0x54, KeyId::KpEnter), (0x58, KeyId::Kp(4)), (0x5A, KeyId::Kp(1)), (0x43, KeyId::Kp(7)), (0x56, KeyId::KpAdd), (0x42, KeyId::KpSub), (0x47, KeyId::KpMul), (0x48, KeyId::KpDiv)];
+    for (vk, k) in want { assert_eq!(letter_key(vk), Some(k), "{vk:#x}"); } assert_eq!(letter_key(0x4A), None); assert_eq!(letter_key(0x7B), None);
+    assert!(parse_config(r#"{"switchOn":true,"entries":[],"letters":true}"#).unwrap().letters); assert!(!parse_config(r#"{"switchOn":true,"entries":[]}"#).unwrap().letters);
+  }
+  // Beyond the plan: the cases where a wrong decision would steal a key from the program in front or
+  // leave MiniDJ a press without its release.
+  #[test] fn a_letter_that_passed_keeps_passing_when_ctrl_and_alt_come_down_while_it_is_held() {
+    let mut d = armed(false);
+    assert_eq!(d.letter(QV, true, 0), NONE); // typed, as W, A, S and D are in a game
+    assert_eq!(d.letter(QV, true, CA), NONE); // its repeat, once Ctrl and Alt are held as well
+    assert_eq!(d.letter(QV, false, CA), NONE); // and its release still reach the program in front
+    assert!(d.letter(QV, true, CA).swallow); // a new press is a chord
+  }
+  #[test] fn two_letter_chords_held_together_each_end_in_either_order() { // K5, for the chords
+    let (k9, star) = (KeyId::Kp(9), KeyId::KpMul); let mut d = armed(false);
+    assert_eq!(d.letter(QV, true, CA).emit, out(k9, MOD_LETTER, true)); assert_eq!(d.letter(GV, true, CA).emit, out(star, MOD_LETTER, true));
+    assert_eq!(d.letter(QV, true, CA), LetterDecision { swallow: true, emit: None, armed: None }); assert_eq!(d.letter(GV, true, CA), LetterDecision { swallow: true, emit: None, armed: None });
+    assert_eq!(d.letter(QV, false, CA).emit, out(k9, MOD_LETTER, false)); assert_eq!(d.letter(GV, false, 0).emit, out(star, MOD_LETTER, false));
+    assert_eq!(d.letter(QV, true, CA).emit, out(k9, MOD_LETTER, true)); assert_eq!(d.letter(GV, true, CA).emit, out(star, MOD_LETTER, true));
+    assert_eq!(d.letter(GV, false, 0).emit, out(star, MOD_LETTER, false)); assert_eq!(d.letter(QV, false, 0).emit, out(k9, MOD_LETTER, false));
+    assert_eq!(d.letter(QV, false, 0), NONE); assert_eq!(d.letter(GV, false, 0), NONE); // a second release is nobody's
+  }
+  #[test] fn a_letter_chord_and_its_own_keypad_key_held_together_stay_apart() {
+    let k9 = KeyId::Kp(9); let mut d = armed(false); // keypad 9 is in the table, and Num Lock is off
+    assert_eq!(d.key(k9, true, 0), Decision { swallow: true, emit: out(k9, 0, true) });
+    assert_eq!(d.letter(QV, true, CA), LetterDecision { swallow: true, emit: out(k9, MOD_LETTER, true), armed: None });
+    assert_eq!(d.letter(QV, false, 0).emit, out(k9, MOD_LETTER, false));
+    assert_eq!(d.key(k9, false, 0), Decision { swallow: true, emit: out(k9, 0, false) });
+  }
+  #[test] fn held_ctrl_alt_f12_flips_once_and_disarming_still_ends_a_held_chord() {
+    let mut d = armed(false);
+    assert_eq!(d.letter(QV, true, CA).emit, out(KeyId::Kp(9), MOD_LETTER, true));
+    assert_eq!(d.letter(F12, true, CA), LetterDecision { swallow: true, emit: None, armed: Some(false) });
+    assert_eq!(d.letter(F12, true, CA), LetterDecision { swallow: true, emit: None, armed: None }); // its repeat
+    assert_eq!(d.letter(F12, false, 0), LetterDecision { swallow: true, emit: None, armed: None });
+    assert_eq!(d.letter(QV, true, CA), LetterDecision { swallow: true, emit: None, armed: None }); // Q's repeat: still the chord
+    assert_eq!(d.letter(QV, false, 0).emit, out(KeyId::Kp(9), MOD_LETTER, false));
+    assert_eq!(d.letter(QV, true, CA), NONE); d.letter(QV, false, 0);
+  }
+  #[test] fn the_letters_stay_armed_through_a_new_table_and_start_disarmed_when_turned_on_again() {
+    let mut d = armed(false);
+    assert_eq!(d.set_config(lcfg(true)), None); assert!(d.letter(QV, true, CA).swallow); d.letter(QV, false, 0);
+    assert_eq!(d.set_config(lcfg(false)), Some(false)); assert_eq!(d.set_config(lcfg(false)), None);
+    assert_eq!(d.set_config(lcfg(true)), None); assert_eq!(d.letter(QV, true, CA), NONE);
+  }
+  #[test] fn the_hook_hands_over_the_preset_keys_only_while_it_is_on_and_the_releases_it_owes() {
+    let mut d = Decider::new(false); d.set_config(lcfg(false));
+    assert!(!d.wants_letter(QV) && !d.wants_letter(F12)); // the preset off: a letter is not even read
+    let mut off = lcfg(true); off.switch_on = false; d.set_config(off); assert!(!d.wants_letter(QV) && !d.wants_letter(F12)); // R-p8
+    d.set_config(lcfg(true));
+    assert!(d.wants_letter(QV) && d.wants_letter(GV) && d.wants_letter(F12)); assert!(!d.wants_letter(0x4A) && !d.wants_letter(0x7A)); // J, F11
+    let mut d = armed(false); d.letter(QV, true, CA); d.set_config(lcfg(false)); // the preset off, the keypad switch still on
+    assert!(d.wants_letter(QV) && !d.wants_letter(GV));
+    assert_eq!(d.letter(QV, false, 0).emit, out(KeyId::Kp(9), MOD_LETTER, false)); assert!(!d.wants_letter(QV));
+    assert_eq!(letters_line(true), r#"{"lettersArmed":true}"#); assert_eq!(letters_line(false), r#"{"lettersArmed":false}"#);
   }
 }

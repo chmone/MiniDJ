@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { BADGE_COLOUR, badgeText, compactStatus, formatDb, formatFilter, formatGain, formatTempo, fxLine, ladderLit, LADDER_SIDE_SEGMENTS, meterFraction, meterSegmentsLit, METER_SEGMENTS, STATUS_COLOUR, statusText, type FxPart } from '../../../src/renderer/hud/format';
+import { BADGE_COLOUR, badgeText, compactStatus, ENGINE_STOPPED_TEXT, formatDb, formatFilter, formatGain, formatTempo, fxLine, ladderLit, LADDER_SIDE_SEGMENTS, meterFraction, meterSegmentsLit, METER_SEGMENTS, recMark, STATUS_COLOUR, statusText, withRec, type FxPart } from '../../../src/renderer/hud/format';
 import type { LoopDeckState } from '../../../src/dsp/loopDeck';
 import type { FxState } from '../../../src/dsp/fx/musicFx';
 import type { AppState, EngineState } from '../../../src/shared/state';
@@ -157,4 +157,11 @@ test('the compact status line adds only what is on or behind', () => { // R5.9
 });
 test('the tempo reads in whole beats a minute, and not at all without one', () => {
   expect(formatTempo(124)).toBe('124 BPM'); expect(formatTempo(123.6)).toBe('124 BPM'); expect(formatTempo(null)).toBe(''); expect(formatTempo(undefined)).toBe('');
+});
+test('the REC mark, and the compact status while recording', () => {
+  const rec = (on: boolean, seconds: number) => ({ on, seconds, file: 'MiniDJ 2026-12-01 21-05-09.wav', reason: null });
+  expect(recMark(undefined)).toEqual({ text: '○ REC', on: false }); expect(recMark(rec(false, 12))).toEqual({ text: '○ REC', on: false });
+  expect(recMark(rec(true, 75))).toEqual({ text: '● REC 1:15', on: true }); expect(recMark(rec(true, 3725)).text).toBe('● REC 1:02:05');
+  expect(withRec('PLAYING', 'PLAYING', rec(true, 75))).toBe('PLAYING · REC 1:15'); expect(withRec('PLAYING', 'PLAYING', undefined)).toBe('PLAYING');
+  expect(withRec(ENGINE_STOPPED_TEXT, ENGINE_STOPPED_TEXT, rec(true, 5))).toBe(ENGINE_STOPPED_TEXT);
 });

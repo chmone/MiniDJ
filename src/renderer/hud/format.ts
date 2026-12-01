@@ -1,7 +1,7 @@
 // How the HUD writes its values. Pure functions, shared by the page and the tests.
 import { dialFilter } from '../../shared/music';
-import type { AppState, EngineState } from '../../shared/state';
-import { ENGINE_STOPPED_TEXT, type StatusText } from '../../shared/status';
+import type { AppState, EngineState, RecordState } from '../../shared/state';
+import { ENGINE_STOPPED_TEXT, recordTime, type StatusText } from '../../shared/status';
 import type { LiveState } from '../../shared/stream';
 
 /** Positions this close to the centre read as the centre. */
@@ -129,6 +129,21 @@ export function fxLine(e: EngineState | null): FxPart[] {
 export function compactStatus(status: string, parts: readonly FxPart[]): string {
   const shown = parts.filter((p) => p.colour !== 'legend').map((p) => p.text);
   return shown.length === 0 ? status : `${status} · ${shown.join('  ')}`;
+}
+
+// ---- Recording ----
+
+/** The REC mark: `○ REC` while not recording (and before the bus has said), `● REC <time>` while recording. */
+export function recMark(r: RecordState | undefined): { text: string; on: boolean } {
+  return r?.on ? { text: `● REC ${recordTime(r.seconds)}`, on: true } : { text: '○ REC', on: false };
+}
+
+/**
+ * A status line with the recording's time after it while recording (`PLAYING · REC 1:15`); the line alone while
+ * not recording, and whenever the audio engine has stopped (its message needs the whole line).
+ */
+export function withRec(line: string, status: StatusText, r: RecordState | undefined): string {
+  return r?.on && status !== ENGINE_STOPPED_TEXT ? `${line} · REC ${recordTime(r.seconds)}` : line;
 }
 
 // ---- Streaming (Go Live) ----

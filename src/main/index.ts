@@ -35,6 +35,10 @@ import type { StreamKbps } from '../shared/stream';
 import { endTunnelsForExit } from './stream/tunnel';
 import { attachStreaming } from './stream/wiring';
 import { guardWebContents, UiLink } from './windows/uiLink';
+// Updates from GitHub Releases (none of these imports electron-updater: loadUpdater loads it, or the stand-in, by a dynamic import).
+import { loadUpdater } from './update/loadUpdater';
+import { UpdateService } from './update/updateService';
+import { updaterKind } from './update/updaterKind';
 // The settings window, and the Corner HUD: its settings copied, and a warning while it runs.
 import { screen } from 'electron';
 import { askCornerHudRunning, CORNER_HUD_RUNNING, cornerHudMessage, importCornerHud, readCornerHud, watchForCornerHud, type CornerHudImport } from './cornerHud';
@@ -246,6 +250,15 @@ function start(): void {
     // A helper that is not there now was never found; one that is there but cannot be started later is tried again.
     // A stand-in helper (MINIDJ_HELPER) is taken only in a test run.
     const helper = foundHelper(resolveHelper(helperLookupEnv(process.env), process.resourcesPath, app.getAppPath(), process.platform));
+    // ---- Updates from GitHub Releases: only in a packaged MiniDJ on Windows, or in a test run that asks for them
+    // (MINIDJ_UPDATE_URL, MINIDJ_FAKE_UPDATER). Nothing of the updater loads before the first check. Restart to
+    // update quits as any quit does (quitAfterSteps, below): the music goes back to the speakers first. ----
+    const kind = updaterKind({ packaged: app.isPackaged, platform: process.platform, env: process.env });
+    const updates = new UpdateService({
+      load: kind.kind === 'off' ? null : (warn) => loadUpdater(kind, app, warn),
+      log: (line) => log.write('info', line),
+      requestQuit: () => quitAfterSteps('restart'),
+    });
     // When Windows ends the session (shutdown, restart, sign-out) no shutdown step runs, and the app is
     // ended soon after: a cable MiniDJ may use and that may be on is switched off at once, waiting at
     // most SESSION_END_LIMIT_MS for the helper. Every window hears the end of the session; once is enough.
@@ -255,7 +268,10 @@ function start(): void {
     app.on('browser-window-created', (_e, win) => win.on('session-end', () => {
       if (sessionEnded) return;
       sessionEnded = true;
-      if (!helper || !cableMayBeOn()) return;
+      // Updates: the end of the session never installs one. This only turns installing at quit off, and may log
+      // a line: written with the cable's line below, or at once when there is no cable to switch off.
+      updates.beforeQuit('session-end');
+      if (!helper || !cableMayBeOn()) { log.flushSync(); return; }
       const r = switchCableOffNow(helper);
       log.write('info', `The session is ending: the cable was switched off (helper exit ${r.code ?? 'none'}, ${Math.round(r.ms)} ms)`);
       log.flushSync();
@@ -329,9 +345,9 @@ function start(): void {
     });
     keeper.start();
     const link = new UiLink(bus);
-    const hud = new HudWindow(bus, link, current, quit);
+    const hud = new HudWindow(bus, link, current, quit, updates);
     showHud = () => { if (!hud.visible) bus.command({ cmd: 'toggleHud' }); };
-    createTray(bus, join(app.getAppPath(), 'resources/icon.png'), hud);
+    createTray(bus, join(app.getAppPath(), 'resources/icon.png'), hud, updates);
     // Streaming: the Go Live panel, one window at a time, opened by "Go Live panel…" (and by Go Live).
     const livePanel = new LiveWindow(link, quit);
     bus.on('command', (c: AppCommand) => { if (c.cmd === 'showLivePanel') livePanel.show(); });
@@ -429,21 +445,27 @@ function start(): void {
     // Last: what the steps above told the log is in the file before the app ends.
     shutdown.add('write the log', () => log.flush());
     let stepsDone = false;
-    const quitAfterSteps = () => {
-      if (quitting) return;
+    // The kind of quit says what happens to a downloaded update (Updates): an ordinary quit installs it as MiniDJ
+    // quits, a second launch's --quit never does, Restart to update starts its Setup. False while MiniDJ is
+    // already quitting: a later ask, of whatever kind, changes nothing.
+    const quitAfterSteps = (kind: 'ordinary' | 'second-launch' | 'restart' = 'ordinary'): boolean => {
+      if (quitting) return false;
       quitting = true;
       // Streaming: the end into the playlist and off at once, before anything waits.
       streaming.quitBegins();
       void shutdown.run().finally(() => {
         stepsDone = true;
+        // Updates: decided once the steps have given the music back (or their 3 s limit passed), before the app quits.
+        updates.beforeQuit(kind);
         app.quit();
       });
+      return true;
     };
     bus.on('command', (c: AppCommand) => { if (c.cmd === 'quit') quitAfterSteps(); });
     // A second launch with --quit (MiniDJ Setup or its uninstaller): the shutdown steps, as for any quit.
     quitAsSecondLaunchAsks = () => {
       log.write('info', 'A second launch asked MiniDJ to quit (--quit)');
-      quitAfterSteps();
+      quitAfterSteps('second-launch');
     };
     if (quitAskedEarly) quitAsSecondLaunchAsks();
     // A quit from anywhere else (a signal, the last window, app.quit()) is held once for the steps.
@@ -454,6 +476,14 @@ function start(): void {
     });
     if (testMode) globalThis.__minidj!.hud = hud;
     if (testMode) globalThis.__minidj!.goLive = streaming.goLive;
+    // ---- Updates: the update item's two commands (the tray and the HUD's menu), the test bridge's handle, and the
+    // schedule (the first check a minute from now, then every six hours), started once everything above is set up. ----
+    bus.on('command', (c: AppCommand) => {
+      if (c.cmd === 'checkForUpdates') void updates.checkNow();
+      if (c.cmd === 'restartToUpdate') updates.restartToUpdate();
+    });
+    if (testMode) globalThis.__minidj!.updates = updates;
+    updates.start();
     // Start with Windows: Electron's login item agrees with the setting, in a packaged app on Windows
     // only (outside one nothing is written). Put right at each start, and whenever the setting changes.
     const loginItem = { packaged: app.isPackaged, platform: process.platform, exePath: process.execPath };

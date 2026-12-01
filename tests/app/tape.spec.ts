@@ -3,20 +3,26 @@ import { mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os'; import 
 import type { MusicActionId } from '../../src/shared/actions';
 import { launchApp } from '../support/launch'; import { rhythmWav } from '../support/rhythm'; import { testSignal } from '../support/wav';
 const wav = join(mkdtempSync(join(tmpdir(), 'minidj-')), 'signal.wav'); testSignal(wav);
-test('loop on and off through the engine', async () => {
+test('loop on and off through the engine, on the tempo it follows', async () => { // I-3
   const rhythm = join(mkdtempSync(join(tmpdir(), 'minidj-')), 'rhythm.wav'); rhythmWav(rhythm, 120, 8);
   const h = await launchApp({ fakeCapture: rhythm });
   try {
     await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 10000 }).toBe('ok');
-    await new Promise((r) => setTimeout(r, 2000)); // so that the 2 s loop (no tempo yet) is cut from the rhythm, not from the silence before the input came
+    // The loop is pressed once the beat is followed (about 4 s of rhythm), so it is cut on the tracked grid, whose beat is not a whole number of frames.
+    const tempo = async () => (await h.engineState())?.tempo ?? null;
+    await expect.poll(async () => { const t = await tempo(); return t !== null && Math.abs(t - 120) < 1; }, { timeout: 30000 }).toBe(true);
     const live = await h.probe([60], 1); expect(live.rmsDb[0]).toBeGreaterThan(-40);
     await h.dispatch({ id: 'loop_toggle', phase: 'down' }); await h.dispatch({ id: 'loop_toggle', phase: 'up' });
     await expect.poll(async () => (await h.engineState())?.tape?.mode, { timeout: 5000 }).toBe('loop');
-    const looped = await h.probe([60], 1); // the loop replays the rhythm
-    expect((await h.engineState())!.tape?.mode).toBe('loop');
-    expect(Math.abs(looped.rmsDb[0] - live.rmsDb[0])).toBeLessThan(6);
+    const looped = await h.probe([60], 1); // two of the loop's four beats: it replays the rhythm, kicks and all
+    const s = (await h.engineState())!;
+    expect(s.tape).toMatchObject({ mode: 'loop', loopBeats: 4 });
+    expect(Math.abs(looped.rmsDb[0] - live.rmsDb[0])).toBeLessThan(3);
+    expect(Math.abs(looped.toneDb[0][0]! - live.toneDb[0][0]!)).toBeLessThan(3);
     await h.dispatch({ id: 'loop_toggle', phase: 'down' }); await h.dispatch({ id: 'loop_toggle', phase: 'up' });
-    await expect.poll(async () => (await h.engineState())?.tape?.mode, { timeout: 5000 }).toBe('live');
+    // Live again at the end of the loop's cycle: four beats of the tempo followed, plus 2.5 s.
+    const cycleMs = (4 * 60000) / (s.tempo ?? 120);
+    await expect.poll(async () => (await h.engineState())?.tape?.mode, { timeout: cycleMs + 2500 }).toBe('live');
   } finally { await h.close(); }
 });
 test('the extra effect is chosen and held through the engine: the gate chops the music while held', async () => {

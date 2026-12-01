@@ -750,6 +750,25 @@ function freezeMiniDJ(ms: number) {
   return { frozen, done };
 }
 
+/** Resolves true once `child` has exited, or false after `ms`. */
+function exitedWithin(child: ChildProcess, ms: number): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    child.once('exit', () => { clearTimeout(timer); resolve(true); });
+  });
+}
+/** How many processes named `exe` are running now. */
+function playersRunning(exe: string): number {
+  const r = spawnSync('tasklist', ['/FI', `IMAGENAME eq ${exe}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', timeout: 15000, windowsHide: true });
+  return [...(r.stdout ?? '').matchAll(/^"[^"]+","\d+"/gm)].length;
+}
+/** The recording's 440 Hz level in each window that starts in [fromMs, toMs), rounded, for the log. */
+function levelsBetween(r: GapRecording, fromMs: number, toMs: number): string {
+  const out: string[] = [];
+  r.toneDb.forEach((level, i) => { const at = r.startedAtMs + i * r.windowMs; if (at >= fromMs && at < toMs) out.push(typeof level === 'number' ? String(Math.round(level)) : '?'); });
+  return out.join(' ');
+}
 // Section 9's fail-open, with MiniDJ itself: quit, killed and frozen, each with a routed app playing when MiniDJ goes
 // (P) and one started only after it has gone (L), whose route Windows still remembers. Scream is recorded in 20 ms
 // windows from before MiniDJ goes; each five seconds is measured from it, after showing Scream silent where the
@@ -805,13 +824,17 @@ async function musicBackWhenGone(how: 'quit' | 'kill' | 'freeze'): Promise<void>
     const offMs = Date.now() - wentAt;
     // P stops; half a second later L starts again (for the freeze, while MiniDJ is still frozen).
     await sleep(Math.max(0, wentAt + P_STOPS_AFTER_MS[how] - Date.now()));
-    const pStoppedAt = Date.now(); p.kill(); await sleep(500);
+    // P stops when its process has ended, not when it is asked to: the gap before L must be silent from then on.
+    const askedAt = Date.now(); p.kill(); const pExited = await exitedWithin(p, 5000); const pStoppedAt = Date.now();
+    say(`P asked to stop ${askedAt - wentAt} ms after; ${pExited ? `its process ended ${pStoppedAt - askedAt} ms later` : 'its process had not ended 5 s later'}; ${playersRunning(names.playing)} still running`);
+    await sleep(500);
     const lStartedAt = Date.now(); const again = play(late); say(`L started again: ${await toneStarted(again)}`);
     const r = await recording; expect(r.status).toBe(0);
     const rec = r.json as GapRecording;
     const before = loudestBetween(rec, rec.startedAtMs, wentAt);
     const pBack = firstHeard(rec, { fromMs: wentAt });
     const between = loudestBetween(rec, pStoppedAt + 200, lStartedAt);
+    say(`Scream around P's stop and L's start (20 ms windows, dB, from 300 ms before P stopped): ${levelsBetween(rec, pStoppedAt - 300, lStartedAt + 300)}`);
     const lBack = firstHeard(rec, { fromMs: lStartedAt });
     say(`MiniDJ ${how}: the cable read off ${offMs} ms after; P was first heard on Scream ${pBack === null ? 'never' : `${pBack - wentAt} ms after`}; L, started ${lStartedAt - wentAt} ms after, was first heard ${lBack === null ? 'never' : `${lBack - lStartedAt} ms after its start`}; before: ${before.windows} windows, loudest ${before.db.toFixed(1)} dB; between P and L: loudest ${between.db.toFixed(1)} dB`);
     expect(before.windows).toBeGreaterThanOrEqual(25); expect(before.db).toBeLessThan(-70);
@@ -1402,6 +1425,17 @@ async function goLiveForReal(app: AppHandle): Promise<string> {
     await sleep(Math.max(wait, 4000));
   }
 }
+/** fetch, tried again every 3 s while it cannot reach the server at all (a name not found yet), for up to `ms`. */
+async function fetchWithin(url: string, init: RequestInit, ms: number): Promise<Response> {
+  const t0 = Date.now();
+  for (;;) {
+    try { return await fetch(url, init); } catch (e) {
+      if (Date.now() - t0 > ms) throw e;
+      say(`could not reach ${url} yet (${(e as Error & { cause?: { code?: string } }).cause?.code ?? (e as Error).message}); trying again in 3 s`);
+      await sleep(3000);
+    }
+  }
+}
 /** Opens the page at `url` in `browser`, trying the load again every 3 s for up to 60 s (a brand-new name can take a moment), and presses play. */
 async function openListener(browser: Browser, url: string): Promise<Page> {
   const page = await browser.newPage();
@@ -1445,7 +1479,9 @@ test('Go Live: a listener hears MiniDJ through a real quick tunnel, and Stop and
     const page = await openListener(browser, url);
     await expect.poll(async () => (await liveNow(app)).listeners, { timeout: 15000 }).toBe(1);
     say('MiniDJ says 1 listener');
-    const info = await fetch(`${url}/info?l=x`, { headers: TUNNEL_MARKERS });
+    // A brand-new name can take a moment to reach this machine's resolver (the browser may use another): a request
+    // that fails to reach the server at all is tried again every 3 s for up to 60 s, as the page load is.
+    const info = await fetchWithin(`${url}/info?l=x`, { headers: TUNNEL_MARKERS }, 60000);
     say(`a request through the tunnel with the marker headers: ${info.status}`);
     expect(info.status).toBe(200);
     const stoppedAt = Date.now();

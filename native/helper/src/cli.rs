@@ -45,7 +45,7 @@ pub enum Command {
     Freeze { exe: String, ms: u64 },
 }
 
-/// A key `test sendkeys` can send.
+/// A key `test sendkeys` can send: `Letter` is `a` to `z`, `F` is F12 to F24.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendKey { Kp(u8), KpDot, KpDiv, KpMul, KpSub, KpAdd, KpEnter, NumLock, Letter(char), Home, F(u8) }
 
@@ -87,8 +87,13 @@ pub fn held_codes(mods: u8) -> Vec<KeyCodes> {
 const KP_SCAN: [u16; 10] = [0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49];
 /// Virtual keys of the keypad digits 0 to 9 with Num Lock off (their navigation form).
 const KP_NAV_VK: [u16; 10] = [0x2D, 0x23, 0x28, 0x22, 0x25, 0x0C, 0x27, 0x24, 0x26, 0x21];
-/// Scan codes of F13 to F24.
-const F_SCAN: [u16; 12] = [0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x76];
+/// Scan codes of F12 to F24.
+const F_SCAN: [u16; 13] = [0x58, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E, 0x76];
+/// Scan codes of the letters a to z.
+const LETTER_SCAN: [u16; 26] = [
+    0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
+    0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,
+];
 
 impl SendKey {
     /// The codes a keyboard sends for this key; keypad digits and the dot depend on Num Lock.
@@ -106,30 +111,36 @@ impl SendKey {
             SendKey::KpDiv => KeyCodes { vk: 0x6F, scan: 0x35, extended: true },
             SendKey::KpEnter => KeyCodes { vk: 0x0D, scan: 0x1C, extended: true },
             SendKey::NumLock => KeyCodes { vk: 0x90, scan: 0x45, extended: true },
-            SendKey::Letter(_) => plain(0x41, 0x1E),
+            SendKey::Letter(c) => {
+                let i = u32::from(c).saturating_sub(u32::from('a')).min(25) as usize;
+                plain(0x41 + i as u16, LETTER_SCAN[i])
+            }
             SendKey::Home => KeyCodes { vk: 0x24, scan: 0x47, extended: true },
             SendKey::F(n) => {
-                let i = usize::from(n.clamp(13, 24) - 13);
-                plain(0x7C + i as u16, F_SCAN[i])
+                let i = usize::from(n.clamp(12, 24) - 12);
+                plain(0x7B + i as u16, F_SCAN[i])
             }
         }
     }
 }
 
-/// The number of an F key named exactly `f13` … `f24`.
+/// The number of an F key named exactly `f12` … `f24`.
 fn f_number(name: &str) -> Option<u8> {
     let digits = name.strip_prefix('f').filter(|d| d.len() == 2 && d.bytes().all(|b| b.is_ascii_digit()))?;
-    digits.parse().ok().filter(|n| (13..=24).contains(n))
+    digits.parse().ok().filter(|n| (12..=24).contains(n))
 }
 
 fn parse_send_key(name: &str) -> Option<SendKey> {
     Some(match name {
         "kpdot" => SendKey::KpDot, "kpdiv" => SendKey::KpDiv, "kpmul" => SendKey::KpMul,
         "kpsub" => SendKey::KpSub, "kpadd" => SendKey::KpAdd, "kpenter" => SendKey::KpEnter,
-        "numlock" => SendKey::NumLock, "a" => SendKey::Letter('a'), "home" => SendKey::Home,
+        "numlock" => SendKey::NumLock, "home" => SendKey::Home,
         _ => {
             if let Some(n) = f_number(name) {
                 return Some(SendKey::F(n));
+            }
+            if let [c @ b'a'..=b'z'] = name.as_bytes() {
+                return Some(SendKey::Letter(char::from(*c)));
             }
             let d = name.strip_prefix("kp")?;
             if d.len() != 1 || !d.as_bytes()[0].is_ascii_digit() {
@@ -441,11 +452,11 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
     for n in 13..=24u8 { let c = SendKey::F(n).codes(false); assert_eq!(identify(c.vk.into(), c.scan.into(), c.extended as u32), Some(KeyId::F(n)), "F{n}"); }
     assert_eq!(SendKey::F(24).codes(true), KeyCodes { vk: 0x87, scan: 0x76, extended: false });
     assert_eq!(parse_sendkeys(&["ctrl+home", "f13", "f24:down"]), Ok(vec![KeyStep::Press { key: SendKey::Home, mods: MOD_CTRL }, KeyStep::Press { key: SendKey::F(13), mods: 0 }, KeyStep::Down { key: SendKey::F(24), mods: 0 }]));
-    for bad in ["f12", "f25", "end"] { assert!(parse_sendkeys(&[bad]).is_err(), "{bad}"); }
+    for bad in ["f25", "end"] { assert!(parse_sendkeys(&[bad]).is_err(), "{bad}"); }
   }
   #[test] fn sendkeys_halves_and_bad_tokens() {
     assert_eq!(parse_sendkeys(&["ctrl+kpdot:up", "kp0:down"]), Ok(vec![KeyStep::Up { key: SendKey::KpDot, mods: MOD_CTRL }, KeyStep::Down { key: SendKey::Kp(0), mods: 0 }]));
-    for bad in ["b", "kp", "kpx", "kp8:sideways", "ctrl+sleep:5", "sleep:-1", "ctrl+", "kp8:down:up"] { assert!(parse_sendkeys(&[bad]).is_err(), "{bad}"); }
+    for bad in ["kp", "kpx", "kp8:sideways", "ctrl+sleep:5", "sleep:-1", "ctrl+", "kp8:down:up"] { assert!(parse_sendkeys(&[bad]).is_err(), "{bad}"); }
     assert!(parse(&["test", "sendkeys", "kp1", "nope"]).is_err());
     assert_eq!(parse(&["test", "sendkeys", "kp1"]), Ok(Command::SendKeys { steps: vec![KeyStep::Press { key: SendKey::Kp(1), mods: 0 }] }));
   }
@@ -465,5 +476,27 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
     assert!(parse(&["test", "freeze", "--exe", " ", "--ms", "1000"]).is_err());
     assert!(parse(&["test", "freeze", "--exe", "a.exe"]).is_err());
     assert!(parse(&["test", "freeze", "--exe", "a.exe", "--ms", "1000", "--pid", "4"]).is_err());
+  }
+  #[test] fn parses_letter_chords_and_f12() {
+    assert_eq!(parse_sendkeys(&["ctrl+alt+q", "ctrl+alt+f12", "ctrl+alt+g:down", "q:up"]), Ok(vec![
+      KeyStep::Press { key: SendKey::Letter('q'), mods: MOD_CTRL | MOD_ALT }, KeyStep::Press { key: SendKey::F(12), mods: MOD_CTRL | MOD_ALT },
+      KeyStep::Down { key: SendKey::Letter('g'), mods: MOD_CTRL | MOD_ALT }, KeyStep::Up { key: SendKey::Letter('q'), mods: 0 }]));
+    assert_eq!(SendKey::Letter('q').codes(false), KeyCodes { vk: 0x51, scan: 0x10, extended: false }); assert_eq!(SendKey::F(12).codes(false), KeyCodes { vk: 0x7B, scan: 0x58, extended: false });
+    for bad in ["ctrl+alt+", "ctrl+alt+kp"] { assert!(parse_sendkeys(&[bad]).is_err(), "{bad}"); }
+    // Held keys may come in any order (sendkeys_holds_ctrl_alt_shift_and_win_around_a_key), so Alt+Ctrl+Q is Ctrl+Alt+Q.
+    assert_eq!(parse_sendkeys(&["alt+ctrl+q"]), parse_sendkeys(&["ctrl+alt+q"]));
+  }
+  // Beyond the plan: every letter has its own codes, which the hook leaves to the letter chords, as it does F12.
+  #[test] fn sent_letters_and_f12_are_left_to_the_letter_chords() {
+    use crate::keyid::{identify, KeyId};
+    let scans = [0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C];
+    for (vk, (c, scan)) in (0x41..).zip(('a'..='z').zip(scans)) {
+      let codes = SendKey::Letter(c).codes(true); assert_eq!(codes, KeyCodes { vk, scan, extended: false }, "{c}");
+      assert_eq!(identify(codes.vk.into(), codes.scan.into(), 0), None, "{c}");
+      assert_eq!(parse_sendkeys(&[c.to_string().as_str()]), Ok(vec![KeyStep::Press { key: SendKey::Letter(c), mods: 0 }]), "{c}");
+    }
+    let f12 = SendKey::F(12).codes(true); assert_eq!(identify(f12.vk.into(), f12.scan.into(), 0), None);
+    assert_eq!(crate::decider::letter_key(SendKey::Letter('g').codes(true).vk.into()), Some(KeyId::KpMul));
+    for bad in ["Q", "qq", "ctrl+alt+Q", "f11", "f1"] { assert!(parse_sendkeys(&[bad]).is_err(), "{bad}"); }
   }
 }

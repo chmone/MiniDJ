@@ -26,7 +26,7 @@ test('Settings… opens one framed window titled MiniDJ settings; asking again b
     expect(await h.main<number>(`${WINS}.length`)).toBe(1); expect(await h.main<string>(`${WINS}[0].getTitle()`)).toBe('MiniDJ settings');
     expect(await h.main<number[]>(`${WINS}[0].getMinimumSize()`)).toEqual([700, 520]); expect(await h.main<boolean>(`${WINS}[0].isFocusable()`)).toBe(true);
     const [w, ht] = await h.main<number[]>(`${WINS}[0].getSize()`); expect(w).toBeGreaterThanOrEqual(700); expect(ht).toBeGreaterThanOrEqual(520);
-    expect(await p.locator('nav [data-testid^="section-"]').allTextContents()).toEqual(['Keys', 'Feel', 'Sound', 'Apps', 'Recording', 'General', 'About']);
+    expect(await p.locator('nav [data-testid^="section-"]').allTextContents()).toEqual(['Keys', 'Feel', 'Sound', 'Apps', 'Recording', 'Loops and effects', 'Go Live', 'General', 'About']);
     await p.screenshot({ path: 'test-results/settings-keys.png' });
     await h.main(`${WINS}[0].close()`); await expect.poll(() => h.main<number>(`${WINS}.length`), LONG).toBe(0);
     await open(h); expect(await h.main<number>(`${WINS}.length`)).toBe(1);
@@ -118,5 +118,14 @@ test('the settings page never sends keys: a keypad key typed in it does not reac
     const p = await open(h); await expect.poll(async () => (await h.engineState()) !== null, LONG).toBe(true);
     await p.bringToFront(); await p.getByTestId('settings-root').click(); await p.keyboard.press('Numpad9'); await new Promise((r) => setTimeout(r, 2000));
     expect((await h.engineState())!.music.eqHighDb).toBe(0);
+  } finally { await h.close(); }
+});
+
+test("the other steps' sections change their settings as their own controls do", async () => {
+  const h = await launchApp();
+  try {
+    const p = await open(h);
+    await p.getByTestId('section-loops').click(); await p.getByTestId('loops-end').selectOption('continue'); await expect.poll(async () => (await settingsOf(h)).loopEnd, LONG).toBe('continue');
+    await p.getByTestId('section-streaming').click(); await p.getByTestId('stream-kbps').selectOption('320'); await expect.poll(async () => (await settingsOf(h)).stream.kbps, LONG).toBe(320);
   } finally { await h.close(); }
 });

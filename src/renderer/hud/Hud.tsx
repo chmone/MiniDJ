@@ -4,7 +4,7 @@ import { FILTER_POS_LIMIT, MUSIC_EQ_LIMIT_DB } from '../../shared/music';
 import type { AppState, EngineState } from '../../shared/state';
 import {
   BADGE_COLOUR, badgeText, compactStatus, ENGINE_STOPPED_TEXT, formatDb, formatFilter, formatGain, formatTempo, fxLine, LADDER_SIDE_SEGMENTS, ladderLit, liveMark, meterFraction,
-  meterSegmentsLit, METER_SEGMENTS, STATUS_COLOUR, statusText, type LiveMark,
+  meterSegmentsLit, METER_SEGMENTS, recMark, STATUS_COLOUR, statusText, withRec, type LiveMark,
 } from './format';
 
 type View = 'compact' | 'large';
@@ -241,10 +241,18 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
   const drag = useDrag(p.bridge);
   const music = engine?.music;
   const titleShort = view === 'compact' && badge !== null && badge.length > LONG_BADGE_CHARS;
-  const parts = fxLine(engine);
-  const tempo = formatTempo(engine?.tempo);
-  // The compact line names what is on only while the music flows: STARTING and AUDIO STOPPED always show whole.
-  const compactText = !s?.engineStopped && engine?.audioFlowing ? compactStatus(status, parts) : status;
+  // The loop, the effects and the tempo show only while the music flows: a stopped or silent engine's are no
+  // longer true, and STARTING and AUDIO STOPPED always show whole in the compact line.
+  const flowing = !s?.engineStopped && !!engine?.audioFlowing;
+  const parts = flowing ? fxLine(engine) : [];
+  const tempo = flowing ? formatTempo(engine?.tempo) : '';
+  // Recording: the REC mark in the large view's footer, and the time on the compact status line.
+  const rec = recMark(s?.record);
+  // The compact line: the status, the recording's time while recording, then what is on or behind, named only while
+  // the music flows. REC comes before the effects, so that a line cut short loses them first and REC stays in its
+  // place while they come and go.
+  const statusLine = withRec(status, status, s?.record);
+  const compactText = flowing ? compactStatus(statusLine, parts) : statusLine;
   // Streaming: the LIVE mark while Go Live is not off. In the compact view it sits at the status line's right end,
   // left out while the status needs the whole line, and the line is cut with an ellipsis before it.
   const mark = liveMark(s?.live);
@@ -318,11 +326,24 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
 
       {view === 'large' && (
         <>
-          {/* Streaming: the LIVE mark takes the input's name's place while Go Live is not off. */}
-          {mark
-            ? <LiveMarkView mark={mark} bridge={p.bridge} y={SOURCE.footerY} left={SOURCE.footerLeftX} />
-            : <Text x={SOURCE.footerLeftX} y={SOURCE.footerY} size={11} colour="var(--legend)" maxWidth={150} testId="input-label">{engine?.input.label ?? 'No input yet'}</Text>}
-          <Text right={L.width - L.rows.valueX} y={SOURCE.footerY} size={11} colour="var(--legend)" testId="footer-hint">DRAG  •  RIGHT-CLICK SETTINGS</Text>
+          {/* The marks, a row at the footer's left where the input's name was (it is in the settings window now):
+              the streaming step's LIVE mark while Go Live is not off, as it draws it (the row places it), then REC,
+              which starts or stops a recording. */}
+          <div className="el marks" data-testid="footer-marks" style={{ left: SOURCE.footerLeftX, top: SOURCE.footerY }}>
+            {mark && <LiveMarkView mark={mark} bridge={p.bridge} y={0} />}
+            <button
+              type="button"
+              className={rec.on ? 'mark rec on' : 'mark rec'}
+              data-testid="rec-mark"
+              title={rec.on ? 'Stop recording' : 'Start recording'}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => p.bridge.command({ cmd: 'toggleRecording' })}
+            >
+              {rec.text}
+            </button>
+          </div>
+          {/* The hint gives way while a mark is lit: LIVE 100 with ● REC 1:02:05 needs the room. */}
+          {!mark && !rec.on && <Text right={L.width - L.rows.valueX} y={SOURCE.footerY} size={11} colour="var(--legend)" testId="footer-hint">DRAG  •  RIGHT-CLICK SETTINGS</Text>}
         </>
       )}
     </div>

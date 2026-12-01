@@ -46,6 +46,11 @@ test('macro keys come on when the Corner HUD had Ctrl+Home, a G-key or Ctrl + ke
   expect(importCornerHud({ music_g_actions: { F5: 'clutch' } }, off).settings.macroKeys).toBe(false);
 });
 
+test("the import leaves the other steps' settings as they are", () => {
+  const base = sanitizeSettings({ loopEnd: 'continue', holdLatch: true, stream: { kbps: 320, cap: 10, lan: true, dj: 'Night' } }); const s = importCornerHud(full, base).settings;
+  expect(s.musicEnterKeys).toEqual(base.musicEnterKeys); expect([s.loopEnd, s.holdLatch, s.stream]).toEqual([base.loopEnd, base.holdLatch, base.stream]);
+});
+
 test('reading the file: missing, unreadable, not an object, or the object', () => {
   const f = join(mkdtempSync(join(tmpdir(), 'minidj-chud-')), 'settings.json');
   expect(readCornerHud(f)).toBe('missing'); writeFileSync(f, '{nope'); expect(readCornerHud(f)).toBe('unreadable'); writeFileSync(f, '[1]'); expect(readCornerHud(f)).toBe('unreadable');

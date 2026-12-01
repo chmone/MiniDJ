@@ -1228,3 +1228,44 @@ These add to the design's R-l1 to R-l16; each says what it costs if wrong.
   - *I-2* The tracker could report a beat just outside 70 to 180 BPM (whole lags 62 and 161 are 181.5 and 69.9 BPM, and the fine search reaches a hop further), which the core then refused, so music at the ends of the range lost its tempo. The tracker now keeps the beat within the core's bounds; a test feeds patterns at 66, 69, 72, 178, 182 and 190 BPM.
   - *M-1* Two closures were made on audio-thread paths (the deck's resize check, each block while a resize waits; the effects module's state, each state message). Both removed.
   - *M-2* This list, and the amendments above.
+
+## Independent review and its fix wave
+
+An independent review of `05ecaa5..2c8ec74` found one Critical, three Important and six Minor findings. One fix wave (commits `1c6d9aa` to `44c98b7`, then this section) fixed them all.
+
+**What it found, and what changed:**
+
+- **C-1** With a tracked tempo (a beat between whole frames) a loop played silence and loop off never came. *Changed:* a loop's end is the frame nearest its grid point, and a roll's points are its fraction of the grid's own beat; with the length rounded, every bound and head position is a whole frame. The exit test is still exact. Tests on fractional grids for the deck (also 40 random grids and press times) and the core.
+- **I-1** A roll pressed in a loop that had left the tape was silent. *Changed:* a stretch cut while a loop or roll plays comes from that one's own copy, through its cycle and seam, as the brake already read it. It is copied in runs, frame by frame only across the seam (about 0.05 ms a block).
+- **I-2** The tracker confidently reported 2/3, 3/4, 4/5 or 4/3 of the tempo (41 of the review's 250 cases). *Changed:* among the length found and its rivals (2/3, 3/4, 4/5, 5/4, 4/3 and 3/2 of it), it takes the one whose comb meets the most onset strength per beat, weighted by how well a bar of four of its beats repeats in the smoothed onsets. It is confident only while that beat fits 10 % better than each of its own rivals. The review's survey is now a test. An estimate (one hop in 64) takes about 2 ms, 4.5 ms at the 99th percentile; other hops take under a microsecond.
+- **I-3** The loop app test pressed loop before the tracker was confident. *Changed:* it waits for about 120 BPM, then checks that the loop's level and kicks are within 3 dB of live, and that it is live again within one cycle plus 2.5 s.
+- **m-1** A stopped brake outlived Reset all, Num Lock, the keypad switch and lost keys. *Changed:* as the controller ruled (below).
+- **m-2** Loop off just past the exit point played a whole extra cycle. *Changed:* it leaves at that cycle's end, crossfading over the frames that remain.
+- **m-3** A second press did not take back a loop or brake waiting for a crossfade. *Changed:* it does.
+- **m-4** The large HUD kept a stale effects line and tempo under AUDIO STOPPED. *Changed:* both are blank while the audio does not flow, as in the compact line.
+- **m-5** Two `isRing` and three loop-end types. *Changed:* one `isRing` in `shared/ring.ts`; one `LoopEnd`, with `isLoopEnd`, in `shared/settings.ts`, used by the deck and the bus.
+- **m-6** Each sweep worked out its coefficients twice a frame. *Changed:* every 16 frames for both channels, for the middle of those frames. The output stays more than 62 dB from the old.
+
+**The controller's rulings:**
+
+- **I-2:** the tracker prefers no tempo to a wrong one. It is never confident while a rival at 2/3, 3/4, 4/5, 4/3 or 3/2 of its beat scores close to it.
+- **m-1:** a braked or stopped deck fades back to live on Reset all, and when the keys become unavailable (Num Lock on, the keypad switch off, the keyboard helper lost). It comes back the brake's own way: on the next beat with a tempo, else at once, faded in. Loops keep running. This amends R-l8 and R-l9 for the brake.
+
+**Rulings made in the fix wave** (each says what it costs if wrong):
+
+- **Cut from what plays.** A loop or roll pressed while another plays is cut from what that one plays, its cycle and seam, not from the tape. So a loop pressed during a roll holds the roll's stutter, and a roll longer than the loop it is pressed in repeats that loop. It follows "whenever the head is a loop head", and it is what was heard. *Cost if wrong:* a user who expects that loop to hold the music under the roll hears the stutter held. Cutting from the tape while the tape still holds the stretch would give two behaviours, depending on the loop's age.
+- **No carry-on from a loop cut from a loop.** Such a loop always rejoins at its end, even with "carry on" chosen: its end is no place on the tape to carry on from without a jump. *Cost if wrong:* with "carry on", that one kind of loop comes back to live instead of playing on behind.
+- **A cut may wait.** The deck has two copies. A new loop or roll waits, as for a crossfade, while the playing loop still reads part of its stretch through the copy it would overwrite. That is a few blocks after a roll, and up to a tenth of a second after a loop cut from a roll. *Cost if wrong:* a press inside that time starts that much late. A third copy (2.6 MB) would remove the wait.
+- **Late exits.** Past the exit point, in continue mode, a loop carries on without a crossfade if more than its 5 ms seam remains; otherwise it crossfades over what remains to where its end would have carried on. A head that a crossfade carried past the cycle's end leaves at once, over 10 ms. *Cost if wrong:* a few milliseconds of the next cycle are heard in that last case.
+- **A waiting brake is dropped.** On Reset all and release-all, a brake still waiting for a crossfade does not start. Otherwise it would stop the deck just after the keys went. *Cost if wrong:* a brake pressed in the same 10 ms as Reset all is lost.
+- **Blank, not dimmed.** The large HUD blanks its effects line and tempo while the audio does not flow. That matches the compact line, and a silent or stopped engine's loop, effects and tempo are no longer true. *Cost if wrong:* the line is empty while MiniDJ starts or stops; dimming instead is one condition.
+- **The core keeps its own loop-end check.** The audio worklet does not import the settings module for a two-value test, and the core's edit stays small for the parcel working on it in parallel. *Cost if wrong:* one duplicated literal check.
+- **The tracker's fit assumes bars of four beats.** That is true of nearly all the music it is for. 5/4 joins the rivals, as 4/5's inverse. The margin is 10 %: the survey's right readings beat their rivals by at least 7 % in 99 % of cases, and 10 % leaves room for real music. *Cost if wrong:* music whose bars do not repeat, or are in three, gets no tempo more often; a margin too small could let an ambiguous song read wrong. Each is one constant.
+- **The six patterns' tests assert the figures this plan states**, 0.03 BPM and 4 ms, rather than 1 BPM and 20 ms. *Cost if wrong:* a future change of tuning must keep that accuracy, or change those two numbers on purpose.
+- **The survey test reads at every estimate, not only at 12 s**, and wants at least 45 of each style's 50 cases confident at 12 s. A loop can be pressed at any time; and a tracker that is never confident must not pass. *Cost if wrong:* retuning has less slack. The test runs as five files, about 10 s in all.
+
+**The tracker's known limits** (these replace Task 2.2's):
+
+- The survey (five styles, 90 to 174 BPM, starts 0 to 0.4 s, read at 12 s): 196 of 250 right; 52 at half tempo; 1 with no tempo (syncopated, 140 BPM, from 0.3 s); 1 right but on the off-beat (syncopated, 100 BPM, from 0.3 s, as before); none wrong. The half-tempo cases are every style at 172 and 174 BPM, and breaks at 140 from two starts. Before: 182 right, 26 at half tempo, 41 wrong, never without a tempo.
+- 100 more cases at other tempi (95 to 178 BPM) and starts: 69 right, 3 off-beat, 26 at half tempo (145 BPM and up), 2 with no tempo, none wrong. Of all 356 cases, none reads a wrong tempo confidently at any estimate.
+- Only synthetic patterns were run. Task 6.1's checklist item should read: "the tempo shown matches the song, or is half or double it, or no tempo shows; never another tempo".
