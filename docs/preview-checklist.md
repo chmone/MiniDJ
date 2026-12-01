@@ -164,7 +164,8 @@ These keys sit on the Enter layer: hold keypad Enter, then press the key. The RE
   Seconds until the link was there: ______ s
   Note: ____________________
 
-- [ ] **43. A friend on a computer.** Send the link to a friend on another network. They press PLAY: within a few seconds they hear your mix, a few seconds behind you; the HUD says `LIVE 1` and their page says "1 listening". They switch to another tab and play a game or watch a video for ten minutes: your mix keeps playing for them. Mute with `7`: they hear silence a few seconds later. When they close the page, `LIVE 1` goes back to `LIVE 0` within about ten seconds.
+- [ ] **43. A friend on a computer.** Send the link to a friend on another network. If their browser says the page cannot be reached, they wait a minute and reload: a brand-new link can take that long to reach everyone. They press PLAY: within a few seconds they hear your mix, a few seconds behind you; the HUD says `LIVE 1` and their page says "1 listening". They switch to another tab and play a game or watch a video for ten minutes: your mix keeps playing for them. Mute with `7`: they hear silence a few seconds later. When they close the page, `LIVE 1` goes back to `LIVE 0` within about ten seconds.
+  Did the link need a reload, and about how long after you sent it did it open? ______
   Note: ____________________
 
 - [ ] **44. A friend on an iPhone.** In Safari they press PLAY, then lock the phone for ten minutes: they keep hearing your mix (the iPhone plays it with its own player). In another iPhone browser (Chrome, for example), the page says "To keep listening with the screen locked, open this link in Safari."
@@ -342,7 +343,7 @@ Those runs used a test tone, a virtual sound device and keys sent by a program, 
 - The installer and the updates are not signed. Windows shows "Windows protected your PC" for a Setup downloaded with a browser. An update that MiniDJ downloads itself is expected not to show it (item 71 checks).
 - The previews (version 0.1.0) do not update themselves: install Build 1 over them once. Installing over the very first preview runs that preview's own uninstaller, which still waits without a time limit for the cable to switch off; from the second preview on, every step of Setup and the uninstaller has a limit.
 - Updates were tried on the test machine from a local copy of a release, not from GitHub itself. Until the owner publishes a release, every check finds no update. An update waits for an ordinary quit: if MiniDJ is only ever closed by shutting Windows down, the update keeps waiting.
-- Go Live depends on Cloudflare's free quick tunnels, which promise no uptime and give a new link each time. Friends hear the mix 3 to 5 seconds after you.
+- Go Live depends on Cloudflare's free quick tunnels, which promise no uptime and give a new link each time. A brand-new link can take up to a minute or so to open for everyone. Friends hear the mix 3 to 5 seconds after you.
 - A locked Android phone is not yet proven to keep playing (item 45). If Chrome on Android stops when the phone locks, Build 1 has no other way to play there yet. On an iPhone, only Safari keeps playing with the screen locked.
 - The tempo was tested on made-up drum patterns, not real songs (item 19). MiniDJ prefers no tempo to a wrong one: some songs show no tempo and get fixed-length loops, and very fast songs (about 170 BPM and up) may show half their tempo, with loops twice as long.
 - The effects have fixed settings: no knobs for speed, depth or mix. Only one extra effect plays at a time, and the choice starts at Flanger each time MiniDJ starts.
