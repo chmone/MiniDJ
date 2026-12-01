@@ -15,6 +15,7 @@ mod sendkeys;
 mod sessions;
 mod stream;
 mod tone;
+mod tunnel;
 mod witness;
 
 use crate::cli::{CableOp, Command};
@@ -82,6 +83,7 @@ pub fn run(cmd: &Command) -> Result<Value> {
             guard::watch(*parent, beat_file, *timeout_ms, matcher)
         }
         Command::GuardCheck { app_exe, matcher } => guard::check(app_exe, matcher),
+        Command::TunnelRun { parent, program, args } => tunnel::run(*parent, program, args).map(|never| match never {}),
         Command::Keys => hook::run().map(|never| match never {}),
         Command::CornerHud => cornerhud::run(),
         Command::Tone { hz, seconds } => tone::run(*hz, *seconds),
