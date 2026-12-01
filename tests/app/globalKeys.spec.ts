@@ -164,3 +164,20 @@ test('through the hook, * held then a key gives the * layer, and so does a key c
     await expect.poll(async () => { const m = (await h.engineState())!.music; return [m.eqHighDb, m.eqLowDb]; }, LONG).toEqual([0, 0]);
   } finally { await h.close(); }
 });
+test('through the hook, Enter held gives the Enter layer: an effect held past Enter, a loop, the extra effect chosen and held, and Num Lock lets go', async () => { // Review Focus 2, R-l8
+  const f = fakeHelper(); const h = await launchOnHook(f);
+  try {
+    const engine = async () => (await h.engineState())!; const filterOn = (await engine()).music.filterOn;
+    f.send('{"k":"kp:enter","m":0,"d":true}', '{"k":"kp:8","m":16,"d":true}');
+    await expect.poll(async () => (await engine()).fx?.echo, LONG).toBe(true);
+    f.send('{"k":"kp:enter","m":0,"d":false}'); await pause(500); expect((await engine()).fx?.echo).toBe(true); // Enter came up first: the echo lasts until 8 does
+    f.send('{"k":"kp:8","m":16,"d":false}'); await expect.poll(async () => (await engine()).fx?.echo, LONG).toBe(false);
+    f.send('{"k":"kp:enter","m":0,"d":true}', '{"k":"kp:4","m":16,"d":true}', '{"k":"kp:4","m":16,"d":false}', '{"k":"kp:enter","m":0,"d":false}');
+    await expect.poll(async () => (await engine()).tape?.mode, LONG).toBe('loop');
+    f.send('{"k":"kp:/","m":16,"d":true}', '{"k":"kp:/","m":16,"d":false}', '{"k":"kp:*","m":16,"d":true}'); // keys carrying the Enter bit, Enter not held here
+    await expect.poll(async () => (await engine()).fx, LONG).toMatchObject({ extra: 'phaser', extraOn: true });
+    f.send('{"numLockOff":false}'); // the keypad stops being armed: the held extra effect is let go at once
+    await expect.poll(async () => (await engine()).fx?.extraOn, LONG).toBe(false);
+    const e = await engine(); expect(e.music.filterOn).toBe(filterOn); expect(e.tape?.mode).toBe('loop');
+  } finally { await h.close(); }
+});
