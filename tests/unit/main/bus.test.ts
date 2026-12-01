@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Bus, ENGINE_STALE_MS, type AppCommand } from '../../../src/main/bus';
+import { APP_ACTIONS, Bus, ENGINE_STALE_MS, type AppCommand } from '../../../src/main/bus';
 import { SettingsStore } from '../../../src/main/settingsStore';
 import type { AppState } from '../../../src/shared/state';
 import type { Settings } from '../../../src/shared/settings';
@@ -22,6 +22,7 @@ function fakeEngine() {
     wc: api as unknown as WebContents,
     state: (s: EngineState) => ipc.emit('engine:state', {}, s),
     emit: (event: string) => wc.emit(event),
+    ipc: (channel: string, ...args: unknown[]) => ipc.emit(channel, {}, ...args),
     destroy: () => { wc.destroyed = true; wc.emit('destroyed'); },
   };
 }
@@ -32,6 +33,8 @@ const state = (seq: number): EngineState => ({
   input: { status: 'ok', label: 'Cable', fillMs: 80, underruns: 0 },
   music: { gainDb: 0, muted: false, clutched: false, fadedOut: false, eqLowDb: 0, eqMidDb: 0, eqHighDb: 0, filterPos: 0, filterOn: true, peakDb: [-20, -20] },
 });
+
+const sentOf = (e: ReturnType<typeof fakeEngine>) => (e.wc as unknown as { sent: [string, unknown][] }).sent;
 
 const testStore = () => new SettingsStore(mkdtempSync(join(tmpdir(), 'minidj-bus-')));
 
@@ -275,4 +278,41 @@ test('setLoopEnd and setHoldLatch change the settings, and only with good values
   for (const bad of [{ cmd: 'setLoopEnd', end: 'sometimes' }, { cmd: 'setLoopEnd' }, { cmd: 'setHoldLatch', on: 'yes' }, { cmd: 'setHoldLatch' }]) bus.command(bad as unknown as AppCommand);
   expect(store.get()).toMatchObject({ loopEnd: 'continue', holdLatch: true }); expect(settings).toHaveLength(2);
   bus.command({ cmd: 'setLoopEnd', end: 'rejoin' }); expect(store.get().loopEnd).toBe('rejoin');
+});
+
+test('a settings patch changes the settings and says so; one that would not be kept exactly is ignored whole', () => { // Review Focus 2
+  const store = testStore(); const bus = new Bus(store); const seen: string[] = []; for (const ev of ['settings', 'app', 'command']) bus.on(ev, () => seen.push(ev));
+  bus.command({ cmd: 'patchSettings', patch: { hud: { opacity: 0.5 }, steps: { eqDb: 3 } } });
+  expect(seen).toEqual(['settings', 'app', 'command']); expect(store.get().hud.opacity).toBe(0.5); expect(store.get().steps.eqDb).toBe(3); expect(bus.currentSettings).toEqual(store.get());
+  seen.length = 0;
+  bus.command({ cmd: 'patchSettings', patch: { hud: { opacity: 7 } } }); bus.command({ cmd: 'patchSettings', patch: { version: 3 } } as never); bus.command({ cmd: 'patchSettings' } as never);
+  expect(seen).toEqual([]); expect(store.get().hud.opacity).toBe(0.5);
+});
+test('the record key toggles recording and never reaches the engine', () => {
+  const bus = new Bus(testStore()); const e = fakeEngine(); bus.attachEngine(e.wc); const commands: AppCommand[] = []; bus.on('command', (c: AppCommand) => commands.push(c));
+  bus.dispatchAction({ id: 'record_toggle', phase: 'down' }); bus.dispatchAction({ id: 'record_toggle', phase: 'up' }); bus.dispatchAction({ id: 'high_up', phase: 'down' });
+  expect(commands).toEqual([{ cmd: 'toggleRecording' }]); expect(APP_ACTIONS).toEqual({ record_toggle: { cmd: 'toggleRecording' } });
+  expect(sentOf(e)).toEqual([['engine:action', { id: 'high_up', phase: 'down' }]]);
+});
+test('recording chunks from the engine are passed on with their session; anything malformed is dropped', () => {
+  const bus = new Bus(testStore()); const e = fakeEngine(); bus.attachEngine(e.wc); const got: [number, number][] = []; bus.on('record', (id: number, b: Uint8Array) => got.push([id, b.length]));
+  e.ipc('engine:record', 3, new Uint8Array(8)); e.ipc('engine:record', 0, new Uint8Array(8)); e.ipc('engine:record', 1.5, new Uint8Array(8)); e.ipc('engine:record', 3, [1, 2]); e.ipc('engine:record', 3);
+  expect(got).toEqual([[3, 8]]);
+});
+test("the engine's device lists are kept and passed on when they change, and forgotten when the engine goes", () => {
+  const bus = new Bus(testStore()); const e = fakeEngine(); bus.attachEngine(e.wc); const got: unknown[] = []; bus.on('devices', (d) => got.push(d));
+  const d = { inputs: ['CABLE Output (VB-Audio Virtual Cable)'], outputs: ['Speakers (Realtek)'], outputMissing: false };
+  expect(bus.devices).toBeNull(); e.ipc('engine:devices', d); e.ipc('engine:devices', { ...d }); e.ipc('engine:devices', { inputs: 'x' });
+  expect(got).toEqual([d]); expect(bus.devices).toEqual(d);
+  e.destroy(); expect(bus.devices).toBeNull(); expect(got).toEqual([d, null]);
+});
+test('the recording state joins the app state once the recorder has said it', () => {
+  const bus = new Bus(testStore()); const apps: AppState[] = []; bus.on('app', (s: AppState) => apps.push(s));
+  expect(bus.appState.record).toBeUndefined(); const r = { on: true, seconds: 3, file: 'MiniDJ 2026-12-01 21-05-09.wav', reason: null };
+  bus.setRecord(r); bus.setRecord({ ...r }); expect(apps).toHaveLength(1); expect(bus.appState.record).toEqual(r);
+});
+test('the new commands are announced', () => {
+  const bus = new Bus(testStore()); const commands: string[] = []; bus.on('command', (c: AppCommand) => commands.push(c.cmd));
+  const cmds = ['startRecording', 'stopRecording', 'toggleRecording', 'showRecordings', 'showSettings', 'openVbCable', 'importCornerHud'] as const;
+  for (const cmd of cmds) bus.command({ cmd }); expect(commands).toEqual([...cmds]);
 });
