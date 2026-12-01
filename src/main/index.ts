@@ -1,9 +1,8 @@
 import { app, BrowserWindow, powerMonitor, session, shell, systemPreferences } from 'electron';
 import { existsSync, mkdirSync } from 'node:fs';
-import { release } from 'node:os';
+import { homedir, release } from 'node:os';
 import { dirname, join } from 'node:path';
 import { handleAppProtocol, registerAppScheme } from './appProtocol';
-import { DEFAULT_STEPS } from '../shared/actions';
 import type { Settings } from '../shared/settings';
 import type { EngineState } from '../shared/state';
 import type { AppCommand } from './bus';
@@ -24,7 +23,7 @@ import { attachRouting, giveBackForQuit, RoutingManager, type MicAccess } from '
 import { SettingsStore } from './settingsStore';
 import { ShutdownSteps } from './shutdown';
 import { attachSleep } from './sleep';
-import { helperLookupEnv, testUserData } from './testHooks';
+import { helperLookupEnv, recordDialogs, testMusicDir, testUserData } from './testHooks';
 import { createTray } from './tray';
 import { musicSettingsOf, type MusicSettings } from '../engine/protocol';
 import { EngineKeeper } from './engineKeeper';
@@ -36,6 +35,11 @@ import type { StreamKbps } from '../shared/stream';
 import { endTunnelsForExit } from './stream/tunnel';
 import { attachStreaming } from './stream/wiring';
 import { guardWebContents, UiLink } from './windows/uiLink';
+// Recording, the engine's step sizes and output device, Start with Windows, and the test seams.
+import type { MessageBoxOptions } from 'electron';
+import { syncLoginItem } from './loginItem';
+import { attachRecording } from './record/attach';
+import { Recorder } from './record/recorder';
 
 const testMode = process.env.MINIDJ_TEST === '1';
 const onWindows = process.platform === 'win32';
@@ -49,6 +53,19 @@ function microphoneAccess(): MicAccess {
   const status = systemPreferences.getMediaAccessStatus('microphone');
   if (status === 'granted') return 'granted';
   return status === 'denied' || status === 'restricted' ? 'denied' : 'unknown';
+}
+
+/**
+ * The user's Music folder, which recordings go under. Electron throws when it cannot find it; then
+ * `Music` in the home folder stands in, so that MiniDJ still starts (and a recording there that cannot
+ * be made says so as any other).
+ */
+function musicFolder(): string {
+  try {
+    return app.getPath('music');
+  } catch {
+    return join(homedir(), 'Music');
+  }
 }
 
 /**
@@ -215,6 +232,55 @@ function start(): void {
       log.write('info', `The session is ending: the cable was switched off (helper exit ${r.code ?? 'none'}, ${Math.round(r.ms)} ms)`);
       log.flushSync();
     }));
+    // ---- Recording, and the test seams for message boxes and for what MiniDJ opens. ----
+    // The recorder is made before the engine keeper: each new engine window starts with the session it
+    // goes on recording into. A recording that cannot start gives its reason (shown in the settings
+    // window); one that fails part-way (a full disk, a folder gone) stops, keeps what was written, and
+    // says so once in a message box. Neither touches the music: only the engine's copy of it stops.
+    /**
+     * A message box, over the HUD while it is there (the HUD is made below; nothing asks for a box
+     * before). With MINIDJ_TEST_DIALOGS=record (test mode only) it is kept in `__minidj.messages`
+     * instead, since the box at a first start comes before a test could replace the dialog. A box that
+     * cannot be shown rejects; this never throws.
+     */
+    const showMessage = async (o: MessageBoxOptions): Promise<void> => {
+      if (recordDialogs(process.env)) {
+        (globalThis.__minidj!.messages ??= []).push(o);
+        return;
+      }
+      await hud.showMessage(o);
+    };
+    /** Opens a web address in the browser; in test mode it is kept in `__minidj.opened` instead. */
+    const openExternal = async (url: string): Promise<void> => {
+      if (testMode) {
+        (globalThis.__minidj!.opened ??= []).push(url);
+        return;
+      }
+      await shell.openExternal(url);
+    };
+    /** Opens a folder in Explorer; in test mode it is kept in `__minidj.opened` instead. */
+    const openFolder = async (dir: string): Promise<void> => {
+      if (testMode) {
+        (globalThis.__minidj!.opened ??= []).push(dir);
+        return;
+      }
+      // Electron answers with what went wrong, or '' once the folder is open.
+      if ((await shell.openPath(dir)) !== '') throw new Error('the folder could not be opened');
+    };
+    // Recordings go to Music\MiniDJ\Recordings (in test mode, under MINIDJ_MUSIC_DIR when set); the log
+    // names a recording by its file name only, and a failure by its error code.
+    const recordLog = (line: string) => log.write('info', line);
+    const recorder = new Recorder({
+      musicDir: testMusicDir(process.env) ?? musicFolder(),
+      engine: (id) => bus.engineCommand({ cmd: 'record', id }),
+      log: recordLog,
+    });
+    attachRecording(bus, recorder, { showMessage, openFolder, mkdir: (d) => mkdirSync(d, { recursive: true }), log: recordLog });
+    if (testMode) globalThis.__minidj!.recorder = recorder;
+    // VB-CABLE's own address (About's link), on every platform: nothing a page sends chooses it.
+    bus.on('command', (c: AppCommand) => {
+      if (c.cmd === 'openVbCable') void openExternal('https://www.vb-cable.com').catch((e: unknown) => console.warn('Could not open the VB-CABLE address:', e));
+    });
     // The engine window, made again after a growing wait whenever its page process dies or the
     // window is destroyed, other than while the app is ending. Its configuration is the one of the
     // moment. Routing takes the apps back by its own rules once audio flows again.
@@ -223,7 +289,7 @@ function start(): void {
     let streamConfig = (): { kbps: StreamKbps } | null => null;
     const keeper = new EngineKeeper({
       make: () => keptEngineWindow({
-        inputMatch: inputMatch(), feel: current.feel, music: keptMusic, tape: { loopEnd: current.loopEnd, holdLatch: current.holdLatch }, steps: DEFAULT_STEPS, output: null, record: null,
+        inputMatch: inputMatch(), feel: current.feel, music: keptMusic, tape: { loopEnd: current.loopEnd, holdLatch: current.holdLatch }, steps: current.steps, output: current.outputDevice, record: recorder.session,
         testMode, stream: streamConfig(),
       }, (wc) => bus.attachEngine(wc)),
       quitting: () => quitting || quit.ending,
@@ -268,7 +334,7 @@ function start(): void {
       // Running Setup again is how MiniDJ comes to a cable it may use. Said on every platform.
       if (c.cmd === 'cableSetupHelp') void hud.showMessage(CABLE_SETUP_HELP).catch((e: unknown) => console.warn('Could not say how to set up the cable:', e));
       if (!onWindows) return;
-      const open = (page: string) => shell.openExternal(page).catch((e: unknown) => console.warn(`Could not open ${page}:`, e));
+      const open = (page: string) => openExternal(page).catch((e: unknown) => console.warn(`Could not open ${page}:`, e));
       if (c.cmd === 'openVolumeMixer') void open('ms-settings:apps-volume');
       if (c.cmd === 'openMicPrivacy') void open('ms-settings:privacy-microphone');
     });
@@ -279,6 +345,8 @@ function start(): void {
     // First, however the app was asked to quit: the keys stop (the hook's helper ends as its input
     // closes), and whatever a held key was turning is let go.
     shutdown.add('stop the keys', () => keys.stop());
+    // Then a recording under way ends, its file closed whole (header and all).
+    shutdown.add('stop the recording', () => recorder.stop());
     if (routed) shutdown.add('give the music back to the speakers', routed.giveBack);
     // Streaming: the tunnel and the stream's sockets end (Go Live itself went off as quitting began).
     shutdown.add('end the stream', () => streaming.endForQuit());
@@ -310,6 +378,10 @@ function start(): void {
     });
     if (testMode) globalThis.__minidj!.hud = hud;
     if (testMode) globalThis.__minidj!.goLive = streaming.goLive;
+    // Start with Windows: Electron's login item agrees with the setting, in a packaged app on Windows
+    // only (outside one nothing is written). Put right at each start, and whenever the setting changes.
+    const loginItem = { packaged: app.isPackaged, platform: process.platform, exePath: process.execPath };
+    syncLoginItem(app, current.startWithWindows, loginItem);
     bus.on('settings', (next: Settings) => {
       const prev = current;
       current = next;
@@ -317,6 +389,10 @@ function start(): void {
       if (next.musicInputMatch !== prev.musicInputMatch) bus.engineCommand({ cmd: 'inputMatch', match: engineInputMatch(next.musicInputMatch, cableAllowed) });
       // The tape's choices reach the engine at once (and each new engine starts with them, above).
       if (next.loopEnd !== prev.loopEnd || next.holdLatch !== prev.holdLatch) bus.engineCommand({ cmd: 'tape', loopEnd: next.loopEnd, holdLatch: next.holdLatch });
+      // The step sizes and the output device reach the engine at once (and each new engine starts with them, above).
+      if (JSON.stringify(next.steps) !== JSON.stringify(prev.steps)) bus.engineCommand({ cmd: 'steps', steps: next.steps });
+      if (next.outputDevice !== prev.outputDevice) bus.engineCommand({ cmd: 'output', label: next.outputDevice });
+      if (next.startWithWindows !== prev.startWithWindows) syncLoginItem(app, next.startWithWindows, loginItem);
     });
   });
 }
