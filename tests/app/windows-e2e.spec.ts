@@ -1698,14 +1698,22 @@ async function fetchWithin(url: string, init: RequestInit, ms: number): Promise<
     }
   }
 }
-/** Opens the page at `url` in `browser`, trying the load again every 3 s for up to 60 s (a brand-new name can take a moment), and presses play. */
-async function openListener(browser: Browser, url: string): Promise<Page> {
+/**
+ * Opens the page at `url` in `browser`, trying the load again every 3 s for up to `withinMs` (a brand-new name can
+ * take a while to reach this machine), and presses play. Each load that fails says why: the browser's error, or
+ * the status and title of a page that is not the listener page (Cloudflare's own error page, say).
+ */
+async function openListener(browser: Browser, url: string, withinMs = 60000): Promise<Page> {
   const page = await browser.newPage();
   const t0 = Date.now();
   for (;;) {
-    const there = await page.goto(url, { timeout: 15000 }).then(() => page.getByTestId('listen-play').isVisible(), () => false);
-    if (there) break;
-    if (Date.now() - t0 > 60000) throw new Error(`the listener page at ${url} did not load within 60 s`);
+    const why = await page.goto(url, { timeout: 15000 }).then(
+      async (r) => (await page.getByTestId('listen-play').isVisible()) ? null : `status ${r?.status() ?? 'none'}, title "${clip(await page.title().catch(() => ''), 80)}"`,
+      (e: Error) => clip(e.message.split('\n')[0] ?? String(e), 160));
+    if (why === null) break;
+    const after = Date.now() - t0;
+    if (after > withinMs) throw new Error(`the listener page at ${url} did not load within ${withinMs / 1000} s (last: ${why})`);
+    say(`the listener page did not load yet, ${after} ms in (${why}); trying again in 3 s`);
     await sleep(3000);
   }
   say(`the listener page loaded after ${Date.now() - t0} ms`);
@@ -1721,7 +1729,8 @@ async function openListener(browser: Browser, url: string): Promise<Page> {
 }
 
 test('Go Live: a listener hears MiniDJ through a real quick tunnel, and Stop and a kill leave no cloudflared running', async () => {
-  test.setTimeout(300000);
+  // Two Go Lives (each may wait out Cloudflare's 429), and up to 3 minutes each for the page and the request below.
+  test.setTimeout(600000);
   // A config of the runner's own for cloudflared, which MiniDJ's cloudflared must not read (it has a home of its own).
   const cfDir = join(homedir(), '.cloudflared');
   const cfFile = join(cfDir, 'config.yaml');
@@ -1738,12 +1747,14 @@ test('Go Live: a listener hears MiniDJ through a real quick tunnel, and Stop and
     const app = h;
     const url = await goLiveForReal(app);
     browser = await chromium.launch({ headless: false });
-    const page = await openListener(browser, url);
+    // A brand-new link took 10 to 30 s to load in runs 46688754993 (#109) to 46708015548 (#111), and once more than
+    // 60 s (1 to 2 s in run 46608218623, #108): the page and the request below are each given up to 3 minutes.
+    const page = await openListener(browser, url, 180000);
     await expect.poll(async () => (await liveNow(app)).listeners, { timeout: 15000 }).toBe(1);
     say('MiniDJ says 1 listener');
-    // A brand-new name can take a moment to reach this machine's resolver (the browser may use another): a request
-    // that fails to reach the server at all is tried again every 3 s for up to 60 s, as the page load is.
-    const info = await fetchWithin(`${url}/info?l=x`, { headers: TUNNEL_MARKERS }, 60000);
+    // A brand-new name can take a while to reach this machine's resolver (the browser may use another): a request
+    // that fails to reach the server at all is tried again every 3 s for up to 3 minutes, as the page load is.
+    const info = await fetchWithin(`${url}/info?l=x`, { headers: TUNNEL_MARKERS }, 180000);
     say(`a request through the tunnel with the marker headers: ${info.status}`);
     expect(info.status).toBe(200);
     const stoppedAt = Date.now();

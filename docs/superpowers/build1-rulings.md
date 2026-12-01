@@ -494,6 +494,8 @@ These are the decisions taken on the owner's behalf while Build 1 was built (the
 38. **R-c-d4:** The final hand-over names the rulings most likely to matter and points to this file for all of them, because the full list runs to about 15,000 words. *If wrong:* one file to open for the rest.
 39. **R-c-pr1:** An app unticked while MiniDJ holds the cable is sent back to its own device on the next poll (about 2 s), once per process; so is any unticked app found playing into the cable, and letting go clears both (Codex's review of pull request #1). *If wrong:* an app someone routed to the cable by hand in Windows' volume mixer is sent back to its own device while MiniDJ holds the cable.
 40. **R-c-pr2:** The blocked-microphone runner test's cable reads may be up to 2 s apart (it was 0.5 s), after run #109 measured a 560 ms gap while no read found the cable on; a cable left on for the 5 s MiniDJ waits for an input would still be seen. *If wrong:* a switch-on shorter than about 2 s could pass unseen on the runner; the routing unit tests still pin that the cable is never switched on while access is denied.
+41. **R-c-pr3:** The tunnel runner test gives a brand-new link up to 3 minutes to load, and its request through the tunnel up to 3 minutes, says why each load failed, and has 10 minutes in all (the step 67 minutes, the job 225), after Cloudflare's new links took 10 to 30 s in runs #109 to #111 and once more than 60 s; main's failed leg in run #111 was re-run once. *If wrong:* a run where Cloudflare is really down takes a few minutes longer to fail.
+42. **R-c-pr4:** MiniDJ still shows and copies a link as soon as cloudflared has registered it; checking first that the link opens is left for the next build, and the README and the checklist tell friends to wait a minute and reload. *If wrong:* a friend who opens the link in its first moments may see "cannot be reached" for up to a minute.
 
 ---
 **Counts**
@@ -504,8 +506,8 @@ These are the decisions taken on the owner's behalf while Build 1 was built (the
 - Step 2, Go Live (streaming): 78
 - Step 3, recording, settings, tray, key editor, Corner HUD import: 173
 - Step 4, updates and runner tests: 66
-- The controller's own rulings: 40
-- Total: 477
+- The controller's own rulings: 42
+- Total: 479
 
 **Notes**
 - The tape plan's rulings R5.1 to R5.9 are under Step 1, where the loops design keeps them.

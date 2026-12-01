@@ -238,7 +238,7 @@ When Windows goes to sleep, MiniDJ first gives Spotify back to your speakers and
 Go Live gives your friends a link. They open it on a phone or a computer, press play, and hear what MiniDJ plays. You need an internet connection; your friends need nothing but a web browser. The link comes from a Cloudflare "quick tunnel": a free Cloudflare service that gives your PC a temporary web address without showing your own. MiniDJ brings the program that makes it, `cloudflared`; you need no Cloudflare account.
 
 1. Choose **Go Live**: in the tray menu, in the HUD's right-click menu, or in the Go Live panel. MiniDJ opens the panel and makes the link. Within about ten seconds the link is on your clipboard (paste it anywhere), the panel shows it, and the HUD shows `LIVE 0`.
-2. Send the link to your friends. They open it and press **PLAY**. They hear your mix a few seconds after you (about 3 to 5 seconds).
+2. Send the link to your friends. They open it and press **PLAY**. They hear your mix a few seconds after you (about 3 to 5 seconds). A brand-new link can take up to a minute or so to reach everyone: if a friend's browser says the page cannot be reached, they wait a minute and reload.
 3. The HUD counts them: `LIVE 3`. When someone leaves, the count comes down within about ten seconds. Someone who presses STOP drops out of the count until they play again, and one person with the page open in two tabs counts twice.
 4. To end it, choose **Stop the stream** (in either menu) or **STOP** (in the panel). Quitting MiniDJ ends it too. Your friends' pages say "The stream has ended", and the link stops working within seconds.
 
