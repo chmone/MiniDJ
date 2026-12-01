@@ -67,7 +67,8 @@ test('the panel shows each state in words, and nothing in it is cut off', async 
         await expect(panel.getByTestId('live-firewall')).toHaveCount(lan ? 1 : 0);
         await expect(panel.getByTestId('live-retry')).toHaveCount(l.status === 'failed' ? 1 : 0);
         await expect(panel.getByTestId('live-wifi-instead')).toHaveCount(l.status === 'failed' ? 1 : 0);
-        await expect(panel.getByTestId('live-go')).toHaveText(l.status === 'starting' || l.status === 'live' ? 'STOP' : 'GO LIVE');
+        // STOP whenever Go Live is not off: after a failure it clears the failure, beside TRY AGAIN.
+        await expect(panel.getByTestId('live-go')).toHaveText(l.status === 'off' ? 'GO LIVE' : 'STOP');
         expect(await cutOff(panel), `${JSON.stringify(l)} lan ${lan}`).toEqual([]);
         if (lan) await panel.screenshot({ path: `test-results/live-panel-${++n}.png` });
       }
@@ -99,6 +100,7 @@ test('every control sends its command', async () => {
     await act(LIVE, 'live-go', { cmd: 'stopLive' });
     await act(live({ status: 'failed', problem: 'tunnel-timeout' }), 'live-retry', { cmd: 'goLive' });
     await act(live({ status: 'failed', problem: 'tunnel-timeout' }), 'live-wifi-instead', { cmd: 'setStream', stream: { lan: true } }, { cmd: 'goLive', wifiOnly: true });
+    await act(live({ status: 'failed', problem: 'tunnel-timeout' }), 'live-go', { cmd: 'stopLive' });
     await act(live({}), 'live-go', { cmd: 'goLive' });
     await show(h, LIVE);
     const before = (await commands(h)).length;

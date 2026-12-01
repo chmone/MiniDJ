@@ -216,6 +216,30 @@ test('a silent tunnel fails with its reason, and Share on this Wi-Fi instead goe
   }
 });
 
+test('a failed Go Live can be stopped: STOP clears NO LINK on the HUD at once and gives the input its place back', async () => {
+  const t = tunnelEnv('silent', { MINIDJ_TUNNEL_READY_MS: '2000' });
+  const h = await launchApp({ fakeCapture: wav, env: t.env });
+  try {
+    const hud = await h.windowByPath('/hud/');
+    await command(h, { cmd: 'goLive' });
+    const panel = await h.windowByPath('/live/');
+    await expect.poll(async () => (await live(h)).status, { timeout: 6000 }).toBe('failed');
+    await expect(hud.getByTestId('live-mark-text')).toHaveText('NO LINK', { timeout: 4000 });
+    await expect(hud.getByTestId('input-label')).toHaveCount(0);
+    await expect(panel.getByTestId('live-go')).toHaveText('STOP');
+    await panel.getByTestId('live-go').click();
+    // At once: the state is off as soon as the click arrives (the waits below are only margins).
+    await expect.poll(async () => (await live(h)).status, { timeout: 2000 }).toBe('off');
+    expect(await live(h)).toEqual(LIVE_OFF);
+    await expect(hud.getByTestId('live-mark')).toHaveCount(0, { timeout: 3000 });
+    await expect(hud.getByTestId('input-label')).toHaveCount(1);
+    await expect(panel.getByTestId('live-go')).toHaveText('GO LIVE');
+    await expect.poll(() => fakePids(t.log).filter(running).length, { timeout: 5000 }).toBe(0);
+  } finally {
+    await h.close();
+  }
+});
+
 test("quitting while live leaves no tunnel program, and no listener's address or the link is kept anywhere", async () => {
   // A data folder of the test's own, so that it outlives the app.
   const data = mkdtempSync(join(tmpdir(), 'minidj-stream-data-'));

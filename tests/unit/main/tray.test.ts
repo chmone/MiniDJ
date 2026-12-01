@@ -27,10 +27,16 @@ test('the Go Live group follows the live state', () => {
   expect(labels(withLive({ status: 'live', url: 'https://a.trycloudflare.com', lanUrl: null, listeners: 1, problem: null }))).toEqual(['Hide HUD', 'Keypad keys', '', 'Stop the stream', 'Copy the link', 'Go Live panel…', '', 'Show keybinds', '', 'Quit MiniDJ']);
   expect(labels(withLive({ status: 'starting', url: null, lanUrl: null, listeners: 0, problem: null }))).toEqual(['Hide HUD', 'Keypad keys', '', 'Stop the stream', 'Go Live panel…', '', 'Show keybinds', '', 'Quit MiniDJ']);
   expect(labels(withLive({ status: 'live', url: null, lanUrl: 'http://192.168.1.23:47474/', listeners: 0, problem: null }))).toContain('Copy the link');
-  expect(labels(withLive({ status: 'failed', url: null, lanUrl: null, listeners: 0, problem: 'tunnel-timeout' }))[3]).toBe('Go Live');
   const cmds = buildTrayMenu(withLive({ status: 'live', url: 'https://a.trycloudflare.com', lanUrl: null, listeners: 1, problem: null }), true).slice(3, 6).map((i) => i.command);
   expect(cmds).toEqual([{ cmd: 'stopLive' }, { cmd: 'copyLiveLink' }, { cmd: 'showLivePanel' }]);
   expect(buildTrayMenu(state(true), true)[3]!.command).toEqual({ cmd: 'goLive' });
+});
+test('after a failed Go Live the tray offers Try again and Stop the stream, which clears the failure', () => {
+  for (const problem of ['tunnel-timeout', 'tunnel-missing', 'no-network'] as const) {
+    const m = buildTrayMenu(withLive({ status: 'failed', url: null, lanUrl: null, listeners: 0, problem }), true);
+    expect(m.map((i) => i.label)).toEqual(['Hide HUD', 'Keypad keys', '', 'Try again', 'Stop the stream', 'Go Live panel…', '', 'Show keybinds', '', 'Quit MiniDJ']);
+    expect(m.slice(3, 6).map((i) => i.command)).toEqual([{ cmd: 'goLive' }, { cmd: 'stopLive' }, { cmd: 'showLivePanel' }]);
+  }
 });
 test('the tooltip says LIVE and the count while live, and stays under 128 characters', () => {
   const on = (n: number): AppState => ({ ...playing(), live: { status: 'live', url: 'https://a.trycloudflare.com', lanUrl: null, listeners: n, problem: null } });

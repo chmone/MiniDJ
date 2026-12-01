@@ -66,6 +66,27 @@ test('without the Wi-Fi link, a failed tunnel fails Go Live and ends everything'
   expect(m.g.state.status).toBe('failed'); expect(m.logs()).toContain('Go Live: the public link could not be made: tunnel-missing');
 });
 
+test('Stop after a failed Go Live clears the failure at once and leaves everything as it was before Go Live', async () => {
+  for (const wifiOnly of [false, true]) {
+    const h = harness();
+    if (wifiOnly) h.setAddress(null); else h.tunnel.answers.push({ ok: false, problem: 'tunnel-timeout', detail: null });
+    h.g.start({ wifiOnly }); await vi.advanceTimersByTimeAsync(0);
+    expect(h.g.state).toMatchObject({ status: 'failed', problem: wifiOnly ? 'no-network' : 'tunnel-timeout' });
+    const calls = { engine: h.deps.engineStream.mock.calls.length, close: h.servers[0]!.close.mock.calls.length, tunnelStop: h.tunnel.stop.mock.calls.length };
+    const published = h.states.length;
+    h.g.stop();
+    expect(h.g.state).toEqual({ status: 'off', url: null, lanUrl: null, listeners: 0, problem: null });
+    expect(h.states.slice(published)).toEqual([{ status: 'off', url: null, lanUrl: null, listeners: 0, problem: null }]);
+    // Everything had already ended with the failure: Stop starts nothing and ends nothing more.
+    await vi.advanceTimersByTimeAsync(4000);
+    expect({ engine: h.deps.engineStream.mock.calls.length, close: h.servers[0]!.close.mock.calls.length, tunnelStop: h.tunnel.stop.mock.calls.length }).toEqual(calls);
+    expect(h.tunnel.start).toHaveBeenCalledTimes(wifiOnly ? 0 : 1); expect(h.deps.makeServer).toHaveBeenCalledTimes(1);
+    // Go Live afterwards starts afresh.
+    h.setAddress(LAN); h.tunnel.answers.push({ ok: true, url: U1, ms: 300 }); h.g.start(); await vi.advanceTimersByTimeAsync(0);
+    expect(h.g.state).toMatchObject({ status: 'live', url: U1, problem: null }); expect(h.deps.makeServer).toHaveBeenCalledTimes(2);
+  }
+});
+
 test('Share on this Wi-Fi instead goes live on the Wi-Fi alone', async () => {
   const h = harness(); h.tunnel.answers.push({ ok: false, problem: 'tunnel-timeout', detail: null });
   h.g.start(); await vi.advanceTimersByTimeAsync(0); expect(h.g.state.status).toBe('failed');
