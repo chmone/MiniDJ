@@ -172,3 +172,68 @@ test('releaseAll lets go of a held roll as its release would, and leaves a loop 
   feed(e, c.l, c.r, 0, at(20.1)); e.loopToggle(); feed(e, c.l, c.r, at(20.1), at(21)); e.releaseAll();
   feed(e, c.l, c.r, at(21), at(26)); expect(e.state()).toMatchObject({ mode: 'loop', exiting: false });
 });
+const zeroCrossings = (x: Float32Array) => { let n = 0; for (let i = 1; i < x.length; i++) if ((x[i - 1]! < 0) !== (x[i]! < 0)) n++; return n; };
+test('the brake slows the music to a stop over one beat, and stays silent', () => {
+  const d = deck(); const l = sine(1000, 0.5, at(26)), r = l.slice();
+  feed(d, l, r, 0, at(20)); d.brakeToggle(); expect(d.state().mode).toBe('brake');
+  const out = feed(d, l, r, at(20), at(22));
+  const zc = Array.from({ length: 9 }, (_, k) => zeroCrossings(out.l.subarray(k * 2400, (k + 1) * 2400)));
+  for (let k = 1; k < 9; k++) expect(zc[k]).toBeLessThan(zc[k - 1]!);
+  expect(rmsDb(out.l.subarray(B))).toBeLessThan(-90); expect(d.state().mode).toBe('stopped');
+  expect(maxDelta(out.l)).toBeLessThan(maxDelta(l) * 1.05);
+});
+test('a second press brings live back on the next beat, faded in', () => {
+  const d = deck(); const l = sine(1000, 0.5, at(26)), r = l.slice();
+  feed(d, l, r, 0, at(20)); d.brakeToggle(); feed(d, l, r, at(20), at(22.6)); d.brakeToggle();
+  const out = feed(d, l, r, at(22.6), at(25));
+  expect(rmsDb(out.l.subarray(0, at(23) - at(22.6)))).toBeLessThan(-90);
+  expect(out.l.subarray(at(23) - at(22.6) + 480)).toEqual(l.subarray(at(23) + 480, at(25)));
+  expect(maxDelta(out.l)).toBeLessThan(maxDelta(l) * 1.05);
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+});
+test('a brake from a loop or a delay comes back to live', () => {
+  const d = deck('continue'); const m = music(at(40));
+  feed(d, m.l, m.r, 0, at(20.1)); d.loopToggle(); feed(d, m.l, m.r, at(20.1), at(25)); d.loopToggle(); feed(d, m.l, m.r, at(25), at(30)); // delayed 8 beats
+  d.brakeToggle(); feed(d, m.l, m.r, at(30), at(32)); d.brakeToggle(); const out = feed(d, m.l, m.r, at(32), at(35));
+  expect(out.l.subarray(480)).toEqual(m.l.subarray(at(32) + 480, at(35))); // 32 is a beat: back at once, after the fade-in
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+});
+test('without a confident tempo the brake takes half a second and comes back at once', () => {
+  const d = new LoopDeck({ sampleRate: 48000 }); d.setGrid({ periodFrames: 28800, anchorFrame: 0, confident: false }); const l = sine(1000, 0.5, 48000 * 8), r = l.slice();
+  feed(d, l, r, 0, 48000 * 4); d.brakeToggle(); feed(d, l, r, 48000 * 4, 48000 * 4 + 24000); expect(d.state().mode).toBe('stopped');
+  d.brakeToggle(); const out = feed(d, l, r, 48000 * 4 + 24000, 48000 * 6);
+  expect(out.l.subarray(480)).toEqual(l.subarray(48000 * 4 + 24000 + 480, 48000 * 6));
+});
+test('the brake takes one beat of the tempo it follows, not the half second of no tempo', () => {
+  const d = new LoopDeck({ sampleRate: 48000 }); d.setGrid({ periodFrames: 28800, anchorFrame: 0, confident: true }); // 100 BPM
+  const l = sine(1000, 0.5, 28800 * 10), r = l.slice();
+  feed(d, l, r, 0, 28800 * 5); d.brakeToggle(); // 144000, a beat of this grid
+  const first = feed(d, l, r, 28800 * 5, 28800 * 5 + 24000);
+  expect(d.state().mode).toBe('brake'); // without a tempo it would have stopped by now
+  expect(rmsDb(first.l.subarray(21600, 24000))).toBeGreaterThan(-12); // still sounding: the level fade is the last tenth of 28800 frames
+  expect(maxDelta(first.l)).toBeLessThan(maxDelta(l) * 1.05);
+  const rest = feed(d, l, r, 28800 * 5 + 24000, 28800 * 7);
+  expect(d.state().mode).toBe('stopped'); expect(rmsDb(rest.l.subarray(4800))).toBeLessThan(-90); // silent from 28800 frames after the press
+  d.brakeToggle(); const back = feed(d, l, r, 28800 * 7, 28800 * 9); // 201600 is a beat of this grid: back at once, faded in
+  expect(back.l.subarray(480)).toEqual(l.subarray(28800 * 7 + 480, 28800 * 9));
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+});
+test("a brake from a loop that has left the tape slows the loop's own copy", () => { // F4
+  const d = deck(); const l = sine(1000, 0.5, at(266)), r = l.slice();
+  feed(d, l, r, 0, at(20.1)); d.loopToggle(); feed(d, l, r, at(20.1), at(260)); // 120 s on: the loop's beats 16 to 19 have left the 90 s tape
+  d.brakeToggle(); const out = feed(d, l, r, at(260), at(262));
+  expect(rmsDb(out.l.subarray(0, 4800))).toBeGreaterThan(-12); // full level at first: the copy, not the silence of a tape that no longer holds it
+  const zc = Array.from({ length: 9 }, (_, k) => zeroCrossings(out.l.subarray(k * 2400, (k + 1) * 2400)));
+  for (let k = 1; k < 9; k++) expect(zc[k]).toBeLessThan(zc[k - 1]!);
+  expect(maxDelta(out.l)).toBeLessThan(maxDelta(l) * 1.05); expect(d.state().mode).toBe('stopped');
+});
+test('while braking or stopped, the loop, roll and catch-up keys do nothing, and the brake still comes back on the beat', () => { // R-l18
+  const d = deck('continue'); const l = sine(1000, 0.5, at(26)), r = l.slice();
+  feed(d, l, r, 0, at(20)); d.brakeToggle(); feed(d, l, r, at(20), at(20.5));
+  d.loopToggle(); d.rollDown(1); d.catchUp(); expect(d.state()).toMatchObject({ mode: 'brake', rollBeats: null, exiting: false, behindMs: 0 });
+  feed(d, l, r, at(20.5), at(22)); d.rollUp(1); d.releaseAll(); d.loopToggle(); d.halve();
+  expect(d.state()).toMatchObject({ mode: 'stopped', loopBeats: 2 });
+  d.brakeToggle(); const out = feed(d, l, r, at(22), at(25));
+  expect(out.l.subarray(480)).toEqual(l.subarray(at(22) + 480, at(25))); // 22 is a beat: back at once, after the fade-in
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0, exiting: false, loopBeats: 2 });
+});

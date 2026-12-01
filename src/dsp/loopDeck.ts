@@ -1,4 +1,4 @@
-import { beatFrames, nearestPoint, type BeatGrid } from './beatGrid';
+import { beatFrames, nearestPoint, nextPoint, type BeatGrid } from './beatGrid';
 import { raisedCosine } from './crossfade';
 import { Tape } from './tape';
 
@@ -13,12 +13,24 @@ export const GAP_CATCH_UP_SECONDS = 0.3; // catching up in a gap
 export const GAP_DB = -50; export const GAP_SECONDS = 0.4; // a gap: live input under -50 dBFS RMS for 0.4 s
 export const MAX_BEHIND_SECONDS = 60;
 export const MAX_LOOP_SECONDS = (8 * 60) / 70; // the longest loop the deck's own copy holds: 8 beats at 70 BPM
+export const BRAKE_FADE_IN_SECONDS = 0.01;
+/** The brake's level falls to nothing over the last tenth of its time, so a stopped tape never holds a sample's value. */
+const BRAKE_FADE_SHARE = 0.1;
 
 export interface LoopDeckState { loopBeats: number; mode: 'live' | 'loop' | 'roll' | 'delayed' | 'brake' | 'stopped'; rollBeats: number | null; exiting: boolean; behindMs: number }
 
 const TAPE_SECONDS = 90;
 /** Frames copied from the tape into a loop's own copy at a time. */
 const COPY_CHUNK = 4096;
+
+/** 4-point cubic Hermite through y[0..3] at `t` between y[1] and y[2]. */
+function hermite(y: Float64Array, t: number): number {
+  const y0 = y[0]!, y1 = y[1]!, y2 = y[2]!, y3 = y[3]!;
+  const c1 = 0.5 * (y2 - y0);
+  const c2 = y0 - 2.5 * y1 + 2 * y2 - 0.5 * y3;
+  const c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+  return ((c3 * t + c2) * t + c1) * t + y1;
+}
 
 /** Non-negative remainder. */
 function mod(a: number, n: number): number {
@@ -54,6 +66,8 @@ class LoopCopy {
 
 const TAPE_HEAD = 0;
 const LOOP_HEAD = 1;
+/** The brake: the tape or a loop's copy read from where it was, slower and slower, then silence. */
+const BRAKE_HEAD = 2;
 
 /** A read head: the tape at a fixed delay behind now, or a loop's copy at a position. */
 class Head {
@@ -71,7 +85,7 @@ class Head {
 }
 
 /** An action that waits for the crossfade in progress to end. */
-const NO_ACTION = 0, LOOP_ACTION = 1, ROLL_ACTION = 2, CATCH_UP_ACTION = 3;
+const NO_ACTION = 0, LOOP_ACTION = 1, ROLL_ACTION = 2, CATCH_UP_ACTION = 3, BRAKE_ACTION = 4;
 
 /**
  * The tape and what plays from it: the live input is written to a 90 s tape, and the output is live, a
@@ -113,6 +127,13 @@ export class LoopDeck {
   private pendingBeats = 0;
   /** A halve (-1) or double (+1) that waits until the play position is clear of the loop's end. */
   private pendingResize = 0;
+  /** The brake: its position on the tape (or in the loop's copy), how far into its time, its length and when live comes back. */
+  private brakePos = 0;
+  private brakeFrames = 0;
+  private brakeLength = 1;
+  private returnAt = -1;
+  private readonly h0 = new Float64Array(4);
+  private readonly h1 = new Float64Array(4);
   /** The sample the last call to `read` produced. */
   private readL = 0;
   private readR = 0;
@@ -189,8 +210,16 @@ export class LoopDeck {
     if (this.mode === 'delayed') this.request(CATCH_UP_ACTION, 0);
   }
 
+  /** Slows the tape to a stop over a beat; pressed again, live comes back on the next beat. */
   brakeToggle(): void {
-    // The brake comes with its own task.
+    if (this.mode === 'brake' || this.mode === 'stopped') {
+      if (this.returnAt < 0) {
+        const confident = this.grid !== null && this.grid.confident;
+        this.returnAt = confident ? nextPoint(this.grid!, this.now, beatFrames(this.grid, 1, this.sampleRate)) : this.now;
+      }
+      return;
+    }
+    this.request(BRAKE_ACTION, 0);
   }
 
   state(): LoopDeckState {
@@ -211,6 +240,7 @@ export class LoopDeck {
     for (let i = 0; i < frames; i++) {
       const t = this.now + i;
       if (cur.kind === LOOP_HEAD) this.atLoopEdges(t);
+      else if (cur.kind === BRAKE_HEAD && this.returnAt >= 0 && t >= this.returnAt && !this.fading) this.backFromBrake();
       if (this.fading && old.kind === LOOP_HEAD && old.position >= old.copy!.end) old.position = old.copy!.start;
       this.read(cur, t);
       let yl = this.readL, yr = this.readR;
@@ -220,9 +250,11 @@ export class LoopDeck {
         yl = this.readL + w * (yl - this.readL);
         yr = this.readR + w * (yr - this.readR);
         if (old.kind === LOOP_HEAD) old.position++;
-        if (++this.fadePos >= this.fadeLen) { this.fading = false; old.copy = null; }
+        else if (old.kind === BRAKE_HEAD) this.advanceBrake();
+        if (++this.fadePos >= this.fadeLen) { this.fading = false; old.copy = null; old.kind = TAPE_HEAD; }
       }
       if (cur.kind === LOOP_HEAD) cur.position++;
+      else if (cur.kind === BRAKE_HEAD) this.advanceBrake();
       l[i] = yl;
       r[i] = yr;
     }
@@ -251,6 +283,44 @@ export class LoopDeck {
     if (action === LOOP_ACTION) this.startLoop(this.pendingBeats, false);
     else if (action === ROLL_ACTION) this.startLoop(this.pendingBeats, true);
     else if (action === CATCH_UP_ACTION && this.mode === 'delayed') this.toLive(Math.round(CATCH_UP_SECONDS * this.sampleRate));
+    else if (action === BRAKE_ACTION && this.mode !== 'brake' && this.mode !== 'stopped') this.startBrake();
+  }
+
+  /**
+   * The brake starts where the head is, at full speed, so nothing jumps: on the tape, or in the loop's own
+   * copy (wrapping as the loop does, so a loop that has left the tape brakes like any other).
+   */
+  private startBrake(): void {
+    const cur = this.cur;
+    if (cur.kind === LOOP_HEAD) {
+      this.brakePos = cur.position;
+    } else {
+      this.brakePos = this.now - cur.delay;
+      cur.copy = null;
+    }
+    cur.kind = BRAKE_HEAD;
+    this.brakeFrames = 0;
+    this.brakeLength = Math.max(1, Math.round(beatFrames(this.grid, 1, this.sampleRate)));
+    this.returnAt = -1;
+    this.mode = 'brake';
+    this.rollBeats = null;
+    this.exiting = false;
+    this.carryOn = false;
+    this.loopDelay = 0;
+    this.pendingResize = 0;
+  }
+
+  /** Live fades back in; whatever loop or delay there was is gone. */
+  private backFromBrake(): void {
+    this.returnAt = -1;
+    this.fadeTo(TAPE_HEAD, 0, null, 0, Math.max(1, Math.round(BRAKE_FADE_IN_SECONDS * this.sampleRate)));
+    this.mode = 'live';
+  }
+
+  private advanceBrake(): void {
+    if (this.brakeFrames >= this.brakeLength) return;
+    this.brakePos += 1 - this.brakeFrames / this.brakeLength;
+    if (++this.brakeFrames >= this.brakeLength && this.mode === 'brake') this.mode = 'stopped';
   }
 
   /** Where the playing head is on the tape now. */
@@ -340,14 +410,21 @@ export class LoopDeck {
 
   /** The sample of `head` at output frame `t`, into readL and readR. */
   private read(head: Head, t: number): void {
+    if (head.kind === BRAKE_HEAD) {
+      this.readBrake(head.copy);
+      return;
+    }
     if (head.kind === TAPE_HEAD) {
       this.tape.read(t - head.delay, this.oneL, this.oneR, 1);
       this.readL = this.oneL[0]!;
       this.readR = this.oneR[0]!;
       return;
     }
-    const copy = head.copy!;
-    const q = head.position;
+    this.readLoop(head.copy!, head.position);
+  }
+
+  /** The loop's sample at position `q` of its cycle, with the seam's blend, into readL and readR. */
+  private readLoop(copy: LoopCopy, q: number): void {
     const i = copy.index(q);
     let yl = copy.l[i]!, yr = copy.r[i]!;
     const fromSeam = q - (copy.end - this.seam);
@@ -360,6 +437,41 @@ export class LoopDeck {
     }
     this.readL = yl;
     this.readR = yr;
+  }
+
+  /** The braking head's sample: cubic between four neighbours, from the tape or the loop's copy, faded out over the brake's last tenth. */
+  private readBrake(copy: LoopCopy | null): void {
+    const done = this.brakeFrames;
+    const length = this.brakeLength;
+    if (done >= length) { this.readL = 0; this.readR = 0; return; }
+    const fadeFrom = length * (1 - BRAKE_FADE_SHARE);
+    const level = done < fadeFrom ? 1 : (length - done) / (length - fadeFrom);
+    const pos = this.brakePos;
+    const i = Math.floor(pos);
+    const f = pos - i;
+    if (copy) {
+      for (let k = 0; k < 4; k++) {
+        const q = copy.start + mod(i - 1 + k - copy.start, copy.len);
+        this.readLoop(copy, q);
+        this.h0[k] = this.readL;
+        this.h1[k] = this.readR;
+      }
+      this.readL = level * hermite(this.h0, f);
+      this.readR = level * hermite(this.h1, f);
+      return;
+    }
+    const tape = this.tape;
+    if (tape.has(i - 1, 4)) {
+      this.readL = level * tape.sample(0, pos);
+      this.readR = level * tape.sample(1, pos);
+    } else {
+      // At the newest frame written, as at the start of a brake from live: linear between the two frames around it.
+      tape.read(i, this.scratchL, this.scratchR, 2);
+      const hasNext = tape.has(i + 1, 1);
+      const nl = hasNext ? this.scratchL[1]! : this.scratchL[0]!, nr = hasNext ? this.scratchR[1]! : this.scratchR[0]!;
+      this.readL = level * (this.scratchL[0]! + f * (nl - this.scratchL[0]!));
+      this.readR = level * (this.scratchR[0]! + f * (nr - this.scratchR[0]!));
+    }
   }
 
   /** Copies what the tape now holds of the loop's stretch into its own copy. */
