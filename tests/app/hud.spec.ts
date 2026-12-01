@@ -28,7 +28,7 @@ test('the keybind guide opens with the HUD and shows the key table from the sett
   const h = await launchApp(); const guide = await h.windowByPath('/guide/');
   try {
     await expect(guide.getByTestId('guide-key-9')).toContainText('Highs +1.92 dB'); await expect(guide.getByTestId('guide-key-enter')).toContainText('Toggle music filter');
-    await expect(guide.getByTestId('guide-key-/')).toContainText('Reset all'); await expect(guide.getByTestId('guide-key-*')).toContainText('Hold for the second line');
+    await expect(guide.getByTestId('guide-key-/')).toContainText('Reset all'); await expect(guide.getByTestId('guide-key-*')).toContainText('Hold for the grey line');
     await guide.screenshot({ path: 'test-results/guide.png' });
   } finally { await h.close(); }
 });

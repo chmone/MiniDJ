@@ -3,7 +3,7 @@ import type { KeypadKey, Settings } from '../shared/settings';
 import { MOD_ENTER, MOD_STAR } from './keyIds';
 
 /** The settings the layers read. */
-export type LayerRules = Pick<Settings, 'musicKeys' | 'musicStarKeys'>;
+export type LayerRules = Pick<Settings, 'musicKeys' | 'musicStarKeys' | 'musicEnterKeys'>;
 export type LayerTable = Readonly<Partial<Record<KeypadKey, MusicActionId | 'none'>>>;
 
 /** A keypad key that, held, gives the other keys a second set of actions. */
@@ -14,11 +14,9 @@ export interface KeyLayer {
   table(s: LayerRules): LayerTable;
 }
 
-const NO_ASSIGNMENTS: LayerTable = Object.freeze({});
-
 /** Enter first: when both bits arrive on one key, Enter's layer wins. */
 export const KEY_LAYERS: readonly KeyLayer[] = [
-  { key: 'enter', bit: MOD_ENTER, table: () => NO_ASSIGNMENTS },
+  { key: 'enter', bit: MOD_ENTER, table: (s) => s.musicEnterKeys },
   { key: '*', bit: MOD_STAR, table: (s) => s.musicStarKeys },
 ];
 
