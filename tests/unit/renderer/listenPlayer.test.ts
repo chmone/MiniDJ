@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { toneLevelDb } from '../../../src/renderer/listen/levels';
 import { choosePlayer, iosNotSafari } from '../../../src/renderer/listen/player';
-import { LISTEN_WORDS, retryDelayMs, SAFARI_HINT } from '../../../src/renderer/listen/words';
+import { LISTEN_WORDS, retryDelayMs, SAFARI_HINT, startAllowanceMs } from '../../../src/renderer/listen/words';
 const apple = 'Apple Computer, Inc.', google = 'Google Inc.';
 test('Apple’s player on Apple’s browsers, hls.js wherever Media Source exists, Apple’s player as a last resort', () => {
   expect(choosePlayer({ vendor: apple, nativeHls: true, mse: true, forced: null })).toBe('native');
@@ -20,6 +20,9 @@ test('iPhone browsers other than Safari are told about Safari', () => {
   expect(iosNotSafari('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0 Safari/537.36')).toBe(false);
 });
 test('retries after 1, 2, 4 and 8 s, then every 8 s', () => expect([0, 1, 2, 3, 4, 9].map(retryDelayMs)).toEqual([1000, 2000, 4000, 8000, 8000, 8000]));
+test('a new player may take 10 s to start, then 5 s more on each try since the stream last played, at most 30 s; far more than a stall’s 3 s', () => {
+  expect([0, 1, 2, 3, 4, 9].map(startAllowanceMs)).toEqual([10000, 15000, 20000, 25000, 30000, 30000]);
+});
 test('the page’s words', () => {
   expect(LISTEN_WORDS).toEqual({ press: 'Press play', connecting: 'Connecting…', playing: 'Playing', reconnecting: 'Reconnecting…', ended: 'The stream has ended', full: 'The room is full', unsupported: "This browser can't play the stream" });
   expect(SAFARI_HINT).toBe('To keep listening with the screen locked, open this link in Safari.');
