@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Puts the unmodified VB-CABLE package (a VB-Audio product, www.vb-cable.com) in vendor/vbcable/.
+// Puts the unmodified VB-CABLE package (a VB-Audio product, www.vb-cable.com) in vendor/vbcable/, then the
+// single files listed under "files" (cloudflared and its licence) in vendor/.
 //
 //   node scripts/fetch-vendor.mjs [--allow-unpinned]
 //
@@ -7,9 +8,11 @@
 // the one recorded for that URL under "sha256", or, with --allow-unpinned, when no hash is recorded
 // for it. A recorded hash that does not match is always refused, as is a download that is not a zip
 // file; the next URL is then tried. A package that is accepted but cannot be unpacked ends the script
-// with exit 1 (no further URL is tried). On success it prints {"name":"vbcable","url":"…","sha256":"…"}
-// and exits 0; otherwise it exits 1.
-// Node built-ins only. The package is never committed: vendor/vbcable/ is git-ignored.
+// with exit 1 (no further URL is tried). On success it prints {"name":"vbcable","url":"…","sha256":"…"}.
+// Then each entry of "files" is fetched with scripts/pinned-file.mjs: accepted only when its SHA-256 is
+// exactly the pinned one (--allow-unpinned never applies to them: no first-use trust), and printed the same
+// way. Any refusal exits 1; otherwise it exits 0.
+// Node built-ins only. Nothing fetched is ever committed: vendor/vbcable/ and vendor/bin/ are git-ignored.
 
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -17,6 +20,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fetchPinned } from './pinned-file.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const lockPath = join(root, 'vendor', 'vendor.lock.json');
@@ -44,6 +48,20 @@ try {
 const entry = lock?.vbcable;
 if (!entry || !Array.isArray(entry.urls) || entry.urls.length === 0) fail(`${lockPath}: vbcable.urls is missing`);
 const pinned = entry.sha256 ?? {};
+const files = lock?.files ?? [];
+if (!Array.isArray(files)) fail(`${lockPath}: files is not a list`);
+
+/** The single files (cloudflared and its licence), each refused unless its SHA-256 is the pinned one. */
+async function fetchFiles() {
+  for (const file of files) {
+    try {
+      const r = await fetchPinned(file, join(root, 'vendor'));
+      console.log(JSON.stringify({ name: r.name, url: r.url, sha256: r.sha256 }));
+    } catch (e) {
+      fail(e.message);
+    }
+  }
+}
 
 /** Runs a program: `ok` only when it ran and exited 0; `note` describes what went wrong or what it printed. */
 function tryRun(file, argv, env = process.env) {
@@ -130,6 +148,7 @@ for (const url of entry.urls) {
     fail(`${url}: the package has no ${expected} at its top level (found: ${readdirSync(outDir).join(', ')})`);
   }
   console.log(JSON.stringify({ name: 'vbcable', url, sha256 }));
+  await fetchFiles();
   process.exit(0);
 }
 fail(`no usable download:\n  ${refusals.join('\n  ')}`);
