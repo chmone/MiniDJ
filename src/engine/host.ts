@@ -2,6 +2,8 @@ import workletUrl from './worklet.ts?worker&url';
 import InputWorker from './input.worker.ts?worker';
 import type { EngineBridge, EngineCommand } from '../preload/engine';
 import type { Feel } from '../shared/actions';
+import type { FxState } from '../dsp/fx/musicFx';
+import type { LoopDeckState } from '../dsp/loopDeck';
 import type { EngineState, MusicState } from '../shared/state';
 import { InputCapture } from './input';
 import { ENGINE_SAMPLE_RATE, type CoreInputState, musicSettingsOf, type FromCore, type MusicSettings, type ToCore } from './protocol';
@@ -28,7 +30,7 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
   let music: MusicSettings | null = opts.music ?? null;
   let node: AudioWorkletNode | null = null;
   let seq = 0;
-  let core: { music: MusicState; input: CoreInputState } | null = null;
+  let core: { music: MusicState; input: CoreInputState; tempo: number | null; tape: LoopDeckState; fx: FxState } | null = null;
   let coreAt = -Infinity;
   let sentAt = -Infinity;
   let sendTimer: ReturnType<typeof setTimeout> | null = null;
@@ -44,6 +46,9 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
       audioFlowing: ctx.state === 'running' && now - coreAt < FLOWING_WINDOW_MS,
       input: { status: capture.status(now), label: capture.label, fillMs: core.input.fillMs, underruns: core.input.underruns },
       music: core.music,
+      tempo: core.tempo,
+      tape: core.tape,
+      fx: core.fx,
     };
     bridge.sendState(state);
   };
@@ -65,7 +70,7 @@ export async function startEngine(bridge: EngineBridge, opts: { inputMatch: stri
         bridge.sendProbe(msg.result);
       } else if (msg.t === 'state') {
         const now = performance.now();
-        core = { music: msg.music, input: msg.input };
+        core = { music: msg.music, input: msg.input, tempo: msg.tempo, tape: msg.tape, fx: msg.fx };
         music = musicSettingsOf(msg.music);
         coreAt = now;
         capture.update(msg.input, now);

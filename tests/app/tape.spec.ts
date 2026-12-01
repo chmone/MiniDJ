@@ -1,0 +1,36 @@
+import { expect, test } from '@playwright/test';
+import { mkdtempSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
+import type { MusicActionId } from '../../src/shared/actions';
+import { launchApp } from '../support/launch'; import { rhythmWav } from '../support/rhythm'; import { testSignal } from '../support/wav';
+const wav = join(mkdtempSync(join(tmpdir(), 'minidj-')), 'signal.wav'); testSignal(wav);
+test('loop on and off through the engine', async () => {
+  const rhythm = join(mkdtempSync(join(tmpdir(), 'minidj-')), 'rhythm.wav'); rhythmWav(rhythm, 120, 8);
+  const h = await launchApp({ fakeCapture: rhythm });
+  try {
+    await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 10000 }).toBe('ok');
+    await new Promise((r) => setTimeout(r, 2000)); // so that the 2 s loop (no tempo yet) is cut from the rhythm, not from the silence before the input came
+    const live = await h.probe([60], 1); expect(live.rmsDb[0]).toBeGreaterThan(-40);
+    await h.dispatch({ id: 'loop_toggle', phase: 'down' }); await h.dispatch({ id: 'loop_toggle', phase: 'up' });
+    await expect.poll(async () => (await h.engineState())?.tape?.mode, { timeout: 5000 }).toBe('loop');
+    const looped = await h.probe([60], 1); // the loop replays the rhythm
+    expect((await h.engineState())!.tape?.mode).toBe('loop');
+    expect(Math.abs(looped.rmsDb[0] - live.rmsDb[0])).toBeLessThan(6);
+    await h.dispatch({ id: 'loop_toggle', phase: 'down' }); await h.dispatch({ id: 'loop_toggle', phase: 'up' });
+    await expect.poll(async () => (await h.engineState())?.tape?.mode, { timeout: 5000 }).toBe('live');
+  } finally { await h.close(); }
+});
+test('the extra effect is chosen and held through the engine: the gate chops the music while held', async () => {
+  const h = await launchApp({ fakeCapture: wav });
+  try {
+    await expect.poll(async () => (await h.engineState())?.input.status, { timeout: 10000 }).toBe('ok');
+    const tap = async (id: MusicActionId) => { await h.dispatch({ id, phase: 'down' }); await h.dispatch({ id, phase: 'up' }); };
+    const fx = async () => (await h.engineState())?.fx;
+    await expect.poll(fx, { timeout: 5000 }).toMatchObject({ extra: 'flanger', extraOn: false });
+    const base = (await h.probe([1000], 1)).toneDb[0]![0]!;
+    await tap('fx_next'); await tap('fx_next'); await expect.poll(fx, { timeout: 5000 }).toMatchObject({ extra: 'gate', extraOn: false });
+    await h.dispatch({ id: 'fx_hold', phase: 'down' }); await expect.poll(fx, { timeout: 5000 }).toMatchObject({ extra: 'gate', extraOn: true });
+    expect((await h.probe([1000], 1)).toneDb[0]![0]!).toBeLessThan(base - 4); // open half of every eighth of a second (no tempo in a steady tone): about 6 dB down
+    await h.dispatch({ id: 'fx_hold', phase: 'up' }); await expect.poll(fx, { timeout: 5000 }).toMatchObject({ extra: 'gate', extraOn: false });
+    expect(Math.abs((await h.probe([1000], 1)).toneDb[0]![0]! - base)).toBeLessThan(1);
+  } finally { await h.close(); }
+});

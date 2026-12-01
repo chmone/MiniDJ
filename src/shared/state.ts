@@ -1,3 +1,6 @@
+import type { FxState } from '../dsp/fx/musicFx';
+import type { LoopDeckState } from '../dsp/loopDeck';
+
 export interface MusicState {
   gainDb: number;
   muted: boolean;
@@ -19,6 +22,11 @@ export interface EngineState {
   audioFlowing: boolean;
   input: { status: InputStatus; label: string | null; fillMs: number; underruns: number };
   music: MusicState;
+  // The tape and the effects (absent until an engine that has them reports).
+  /** The tempo in BPM to one decimal while the beat tracker is confident, else null. */
+  tempo?: number | null;
+  tape?: LoopDeckState;
+  fx?: FxState;
 }
 
 /**
