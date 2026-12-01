@@ -1663,3 +1663,52 @@ as its source says (the runner's real tunnel now runs with `--metrics 127.0.0.1:
 cloudflared when MiniDJ's main process alone is ended by force (the runner's kill test is the proof); the PowerShell
 path check of a leftover; a real 429 shown as busy. The review recommends two checklist items for the owner: pull the network for
 30 s while live and see what the HUD and a friend's page say; a phone listener walking from home Wi-Fi to mobile data.
+
+### Re-review and its follow-up
+
+A re-review of the fix wave (at 8cb3edc) found three Minor items and, outside its diff, the long pause behind the
+long-pause test's failures. One follow-up after ed81dff fixed all four.
+
+**Each item, and what changed**
+
+- **The long pause:** play now moves a player more than about 5 s behind the live edge to about 3 s behind, in the
+  same player (it came back 3 to 10 s behind, and near 10 s stayed there); this replaces design 6.8's "10 s" (R-f13, R-f14).
+- **A start ready for a cloudflared that had ended** (`tunnel.ts`): ready only while it runs and within its time (R-f16).
+- **A killed helper's suspended cloudflared outside any job** (`tunnel.rs`): it is now created inside the job (R-f17).
+- **The start allowance during the hls.js download** (`listen/main.ts`): an overtaken try does nothing (R-f15).
+
+**The controller's rulings**
+
+- The long pause: on play, more than about 5 s behind the live edge goes to about 3 s behind (hls.js's live sync
+  position, or the page's own catch-up below hls.js's threshold), smoothly and without a new player; at most about 5 s
+  behind is left alone. The long-pause test passes every time (15 runs or more), with a second case after hls.js has
+  pulled the player forward once; Apple's player behaves the same where the page can make it.
+- The Minor items, as the re-review suggests: ready only while cloudflared is alive and the start has not timed out
+  (with a unit test of the exit seen before the last lines); cloudflared created inside the job with
+  `PROC_THREAD_ATTRIBUTE_JOB_LIST` (`STARTUPINFOEX`, Windows 10 and later), every other behaviour of `tunnel run` kept,
+  refusing as today if the attribute fails; a try overtaken while awaiting the import does nothing.
+
+**Rulings of the follow-up**
+
+- **R-f13 How far behind a player is counts from the end of what it may seek to; it moves to hls.js's own live
+  position (for Apple's player, 3 s short of that end), never outside that range or backwards, and only once it has
+  played.** hls.js's latency is stale after a pause (it updates only while playing); its live position is where it
+  starts and pulls to. *Cost if wrong:* if Safari's seekable range ends 3 target durations short of the edge, Apple's
+  player comes back about 6 s behind; the owner's iPhone check shows it.
+- **R-f14 "Smoothly": the same player, no Reconnecting…, no wait for sound: a seek as play begins, into what hls.js has
+  already buffered (it buffers to the edge while paused); not a faster playback rate, which would play the mix audibly
+  fast for many seconds.** Chromium answers the seek with `waiting` and `playing` in the same instant (one stall in the
+  test readout; the stall rule never fires). *Cost if wrong:* the listener hears the music jump forward as it resumes.
+- **R-f15 Every stop of the player, and so every start, counts a try; the start allowance still runs during the
+  download,** so a download that hangs or fails is still answered. *Cost if wrong:* on a very slow first load the page
+  says Reconnecting… while hls.js arrives, and may join again (the unused session has lapsed: nobody counts twice).
+- **R-f16 Ready needs `exitCode` and `signalCode` null and the time limit not reached; a `stop()` during a start is left
+  as it was** (Go Live ignores a start it no longer waits for). *Cost if wrong:* a cloudflared that ends just after
+  registering may show as a failed start (Try again) instead of a dropped link made again by itself.
+- **R-f17 No fallback to `AssignProcessToJobObject` (Electron 45 runs only on Windows 10 and later), and the new process
+  is checked to be in the job (`IsProcessInJob`), else ended before it runs and refused.** The start returns its refusal
+  (the same line and exit code), so two Windows-only unit tests run in CI's Windows job. *Cost if wrong:* R-f12's.
+
+**Left to CI, the Windows runner and the owner:** the two `tunnel.rs` tests run only in CI's Windows job; the runner's
+kill test still proves `tunnel run`; Firefox runs the new browser tests only in Linux CI; Apple's player's catch-up only
+the owner's iPhone check can show.
