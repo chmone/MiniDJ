@@ -66,8 +66,9 @@ function Invoke-Limited {
     param([string] $FilePath, [string[]] $Arguments = @(), [int] $TimeoutSeconds = 60, [hashtable] $Environment = @{})
     $info = [System.Diagnostics.ProcessStartInfo]::new($FilePath)
     foreach ($a in $Arguments) { $info.ArgumentList.Add($a) }
+    # EnvironmentVariables (a StringDictionary, a public type) starts as this process's environment.
     foreach ($name in $Environment.Keys) {
-        if ($null -eq $Environment[$name]) { $null = $info.Environment.Remove($name) } else { $info.Environment[$name] = $Environment[$name] }
+        if ($null -eq $Environment[$name]) { $info.EnvironmentVariables.Remove($name) } else { $info.EnvironmentVariables[$name] = $Environment[$name] }
     }
     $info.UseShellExecute = $false
     $info.RedirectStandardOutput = $true
