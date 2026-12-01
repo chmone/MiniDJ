@@ -2,7 +2,7 @@
 
 Date: 2026-12-01. Build 1, step 6. Status: ready to plan from. The owner asked for the work to go
 ahead without being asked, so every choice that the design spec and the earlier plans left open,
-or that later facts overturned, is made here as a ruling (R-s1 to R-s17, section 10), each with
+or that later facts overturned, is made here as a ruling (R-s1 to R-s25, section 10; R-s18 to R-s25 answer the builder check, see "Builder check: answers"), each with
 what it costs if it turns out wrong. No decision the owner made is changed.
 
 Read with: the design spec, `2026-11-27-minidj-design.md` (sections 2, 3, 4 "How the link carries
@@ -194,9 +194,22 @@ engine window (hidden)                                     main process
   changes each time an encoder starts. The worker transfers the bytes and keeps nothing. An encoder
   error ends the worker, and the host starts a new one after 1 s (a new epoch). Nothing the worker
   does can reach the audio thread: the ring fills and drops instead.
-- The encoder is built from LAME (LGPL), pinned to an exact version, runs both in the worker and in
-  Node (for the tests' fixtures), and has its WebAssembly bundled into the app. Its licence text
-  ships in the app and the README names it.
+- The encoder is LAME (LGPL) compiled to WebAssembly, from a pinned npm package (R-s18). The first
+  choice is `wasm-media-encoders` (an MIT wrapper whose MP3 encoder is LAME); the builder vets the
+  exact version: it must run in a browser worker and in Node (for the tests' fixtures) and ship its
+  `.wasm` as a separate file. The `.wasm` is shipped as a separate file next to the app's code, never
+  inlined into a JavaScript bundle, so that a user can replace it; it is served over `app://` with
+  `application/wasm` and the engine window's existing cross-origin isolation headers. The installer
+  carries LAME's licence text and a third-party notice, and the README's "Third-party software" lists
+  it with a link to its source. If no such package passes vetting, the fallback is `lamejs` (LGPL,
+  pure JavaScript) as a separate, unbundled script file under the same notice. No GPL code. The
+  worker reaches the encoder only through one interface, so swapping it touches nothing else.
+- The worker reads the program bus copy from the 2 s ring (6.2). If it falls more than 1 s behind
+  (half the ring), the oldest audio is dropped and the next segment is marked as a discontinuity; the
+  audio thread never waits. A crash or restart of the engine window costs segment continuity (a
+  discontinuity), never Spotify's sound (R-s22).
+- Segments are packed MP3 with their ID3 timestamps, written behind a `SegmentWriter` interface, so
+  that a different wrapping (MPEG-TS, R-s20) replaces only that writer.
 - Main's `SegmentStore` (plain TypeScript, shared with the tests) numbers the segments in sequence,
   puts in front of each the ID3 timestamp tag that HLS requires of packed audio (owner
   `com.apple.streaming.transportStreamTimestamp`, 90 kHz units, counted on one running sample count
@@ -231,7 +244,11 @@ The routes are the contract between the server and the page:
 - Headers: segments `Cache-Control: public, max-age=60, immutable` (R-s17); everything else
   `no-store`. Every answer carries `X-Content-Type-Options: nosniff` and `Referrer-Policy:
   no-referrer`. The page also gets a Content-Security-Policy that allows its own origin only (plus
-  `blob:` for media and for hls.js' worker) and `noindex`.
+  `blob:` for media and for hls.js' worker) and `noindex`. It has no `wasm-unsafe-eval`: the page has
+  no WebAssembly. The page's icon is an inline SVG, so nothing is fetched from elsewhere (R-s25).
+- Load limits (R-s24): the server serves at most 2 segment responses at a time per listener session
+  and 150 in all (Cloudflare's quick tunnels allow 200 requests in flight); beyond that it answers 503
+  with `Retry-After: 1`, which players retry. The default room size stays as above.
 - The server reads a request's method, path, query and `Range` header, and nothing else: never the
   socket's address, never any other header. It logs nothing per request; a failed request is logged
   without its details.
@@ -486,18 +503,26 @@ is not logged) holds and now covers the Wi-Fi link too.
 ### 6.13 Packaging and fetching
 
 - `scripts/fetch-vendor.mjs` learns single files beside the VB-CABLE zip: `cloudflared` release
-  **2026.11.2** (R-s6), `https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-windows-amd64.exe`,
+  **2026.11.2** (R-s6, R-s21), `https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-windows-amd64.exe`,
   into `vendor/bin/cloudflared.exe`; and its licence,
   `https://raw.githubusercontent.com/cloudflare/cloudflared/2026.11.2/LICENSE`, SHA-256
   `58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd` (the file at that tag), into
-  `vendor/bin/cloudflared-LICENSE.txt`. The executable's SHA-256 is copied from that release's notes on
-  GitHub; if the plan writer cannot read them, it is the hash of the runner's first download of that
-  official file, recorded in `vendor/vendor.lock.json` and as an amendment. A mismatch is refused, as
-  for VB-CABLE.
+  `vendor/bin/cloudflared-LICENSE.txt`. The executable's SHA-256 must come from Cloudflare's
+  published checksums for that release (its GitHub release page lists them), never from a first
+  download: trust on first use is not allowed (R-s21). If 2026.11.2's published checksum cannot be
+  read, the step stays on 2026.8.0, whose checksum is already pinned in `scripts/fetch-vendor.mjs` or
+  the earlier plan. A release marked "do not use" is skipped for the next one with a published
+  checksum. The pinned hash is recorded in `vendor/vendor.lock.json`. A mismatch is refused, as for
+  VB-CABLE.
 - `electron-builder.yml` ships both under `resources/bin/`. The installer job fetches them, and the
   floor of its size check rises by what `cloudflared` adds, so that an installer without it fails.
-- `package.json` gains hls.js and the MP3 encoder at exact versions; `npm run build` also builds the
-  page; a `test:browser` script runs the browser tests.
+- `package.json` gains hls.js (Apache-2.0) and the MP3 encoder at exact versions; a second Vite
+  configuration, `vite.listen.config.ts`, builds the listener page into `out/listen/`, and
+  `npm run build` runs it after the app (R-s19); a `test:browser` script runs the browser tests.
+  hls.js is bundled into `out/listen/assets` and loaded as a lazily imported chunk from the same
+  origin. The packaged app keeps `out/listen` inside the asar (electron-builder's `files: out/**`);
+  the `StreamServer` reads it with Electron's `fs`, which reads from asar. The installer carries
+  LAME's licence text and the third-party notice (R-s18).
 
 ### 6.14 Tests
 
@@ -510,7 +535,8 @@ is not logged) holds and now covers the Wi-Fi link too.
   a failure; a missing or blocked program; dying later gives a new link; stop; the leftover clean-up;
   the child's own home folder; the scrub); the choice of Wi-Fi address; the Go Live state machine with
   fakes, every path in 6.7; settings; the tray and menu items; the LIVE mark's texts and colours.
-- **Browser tests (Playwright with plain browsers, headed under xvfb, in CI):** a real `StreamServer`
+- **Browser tests (Playwright with plain browsers, headed under xvfb, in CI; the Linux job installs
+  Firefox with `npx playwright install --with-deps firefox`):** a real `StreamServer`
   fed in real time with real MP3 segments of the test signal (`tests/support/wav.ts`: 440 Hz left only,
   620 Hz right only). hls.js in Chromium and in Firefox, and Chromium's own player if it says it has
   one: playing within 5 s of play; in Chromium, 440 Hz left and 620 Hz right each within 3 dB of the
@@ -538,9 +564,12 @@ is not logged) holds and now covers the Wi-Fi link too.
   15 s, and the markers are nowhere in the data folder. Then Go Live again, and MiniDJ's main process
   alone ended by force (`taskkill /F /PID <pid>`, without `/T`): no `cloudflared.exe` within 5 s
   (R-s7). Then the Wi-Fi link: the page at the runner's own private address plays. A tunnel start is
-  tried at most twice; a second failure fails the test with `cloudflared`'s last lines printed (the
-  runner's, nobody's personal data). The workflow's lists gain the new tests in every leg, and the e2e
-  job installs Playwright's Chromium.
+  tried at most twice, with a total limit of 5 minutes for the test; a second failure fails the test
+  with `cloudflared`'s last lines printed (the runner's, nobody's personal data), and the workflow's
+  limits grow to fit. The whole chain with a real quick tunnel and a listener connecting through it
+  runs only here (it needs `cloudflared` and the internet); the Linux CI proves the server, the
+  segments, the page and its playback with the fake `cloudflared` (R-s23). The workflow's lists gain
+  the new tests in every leg, and the e2e job installs Playwright's Chromium.
 - **Test hooks (test mode only):** `MINIDJ_TUNNEL_PROGRAM` (a `.mjs` file runs with Electron's own
   Node: `process.execPath` with `ELECTRON_RUN_AS_NODE=1`); `MINIDJ_LAN_ADDRESS`; the page's test
   meta and `__listen`; the loopback address through the test bridge, never in the app state.
@@ -597,40 +626,76 @@ tape plan's work on the engine chain happens before the program bus, so the tap 
 | --- | --- |
 | An iPhone will not play MP3 segments. | The owner's checklist (no test machine can run an iPhone's Safari). If so, the segments become AAC (R-s2). |
 | Android stops hls.js when the screen locks. | The owner's checklist. If so, Android uses Chrome's own player (R-s3). |
-| hls.js cannot play MP3 packed audio in Firefox. | The browser tests run Firefox. If so, the segments move to MPEG-TS, which hls.js converts; only the segment writer changes. |
+| hls.js cannot play MP3 packed audio in Firefox. | A Linux CI test plays a live stream from the `StreamServer` in Playwright's Chromium and Firefox. If Firefox fails, the `SegmentWriter` switches to MPEG-TS wrapping, which hls.js converts (a contingent task in the plan, R-s20). Apple's own player plays packed MP3 natively. |
 | Cloudflare limits, changes or withdraws quick tunnels. | The Wi-Fi link always works; the server does not depend on the tunnel; `cloudflared` is pinned. |
 | Antivirus removes or blocks `cloudflared`. | A plain message, the Wi-Fi link offered, and a README note. |
 | The DJ's network blocks UDP. | `cloudflared` 2026.11.2 falls back to HTTP/2 for quick tunnels. |
 | The DJ's upload is too small for the room. | The panel shows the upload a full room needs; lower quality or a smaller room. |
 | A brand-new link does not resolve for a few seconds. | Ready only once a connection registers; the page retries; the runner retries for 60 s. |
-| The encoder is starved on a busy PC. | The tap's ring drops and counts; the DJ's sound is untouched. |
+| The encoder is starved on a busy PC. | The tap's ring drops and counts; past 1 s behind, the oldest audio is dropped and a discontinuity marked (listeners hear a gap); the DJ's sound is untouched (R-s22). |
+| A crowded stream asks for more than the tunnel allows. | At most 2 segment responses per listener and 150 in all; beyond that 503 with `Retry-After: 1` (R-s24). |
+| `cloudflared`'s published checksum cannot be read, or its release is marked "do not use". | The step stays on 2026.8.0 (checksum already pinned) or moves to the next release with a published checksum; never a first download (R-s21). |
 
 ## 9. Left to the plan writer
 
-- The MP3 encoder package (built from LAME, exact version, running in a worker and in Node) and its
-  quality setting: the best that encodes at least ten times faster than real time on the runner.
-- The hls.js version (exact), its configuration, and how it is split out and loaded.
+- Vetting the exact version of the encoder package (`wasm-media-encoders` first, `lamejs` as the
+  fallback, R-s18) and its quality setting: the best that encodes at least ten times faster than real
+  time on the runner.
+- The hls.js version (exact) and its configuration; how it is split out is settled (a lazily imported
+  chunk in `out/listen/assets`, R-s19).
 - How the stream worker waits for audio (a short timer or `Atomics.waitAsync`).
 - The exact segment length (about a second, whole MP3 frames), the playlist window and how long
   segments are kept (at least 30 s).
-- Files and module names (section 11 suggests them), the page's own Vite configuration, and the CI
-  steps for the browser tests.
+- Files and module names (section 11 suggests them), the contents of `vite.listen.config.ts`, and the
+  CI steps for the browser tests.
 - Wording, sizes and spacing within the tokens, and test ids.
 - How a leftover `cloudflared` is recognised (its process id from `tunnel.pid` and its image name are
   suggested).
 - The fake `cloudflared`'s modes, and how it is run.
 - How virtual network adapters are recognised.
-- Range answers, `noindex`, the page's icon.
-- The installer size check's new floor, and the e2e job's time limits.
+- Range answers, `noindex`, and the drawing of the page's icon (an inline SVG in the new look, R-s25).
+- The installer size check's new floor, and the e2e job's time limits (the tunnel test's own limit is
+  5 minutes, R-s23).
 - The README, the checklist and the runner results at hand-over, in plain words: Go Live, the links,
   what friends see, Safari on an iPhone, the Windows Firewall question, quality, room and upload,
   that listeners' addresses are never kept and that they cannot see the DJ's, that the link changes
   each time and stops with Stop, that friends hear the mix a few seconds after the DJ, that Cloudflare
-  promises no uptime, and `cloudflared` (Apache-2.0) and the MP3 encoder (LAME, LGPL) named with their
+  promises no uptime, and `cloudflared` (Apache-2.0) and the MP3 encoder (LAME, LGPL; "Third-party software", with a link to its source) named with their
   licences. The checklist adds: a friend on another network on a computer, in a background tab; on an
   iPhone in Safari and on Android in Chrome, each locked for 10 minutes; the Wi-Fi link from a phone at
   home; the firewall question; the qualities audibly different; the room full; Stop and Quit end it for
   listeners; and after a crash the link stops working.
+
+## Builder check: answers
+
+A builder checked this document and raised questions. The owner said to go ahead without being
+asked, so each is answered here, and the answers are rulings R-s18 to R-s25 (section 10), with the
+body text changed to match.
+
+1. **The encoder and its licence.** MP3 is made by the LAME encoder, compiled to WebAssembly, from a
+   pinned npm package. The first choice is `wasm-media-encoders` (MIT wrapper; LAME is LGPL). The
+   builder checks the exact version. The encoder's `.wasm` file ships as a separate file next to the
+   app's code, so a user can replace it, and the installer carries LAME's licence and a notice; the
+   README lists it with a link to its source. If no package passes, `lamejs` is the fallback, shipped
+   as a separate script file. No GPL code. (R-s18, 6.3)
+2. **How the listener page is built.** A second Vite configuration builds it into `out/listen/`;
+   `npm run build` does that after the app. hls.js is bundled in and loaded from the same address.
+   The page may load only from itself and `blob:`. It stays inside the packaged app and the server
+   reads it from there. (R-s19, 6.13, 6.4)
+3. **The segment format.** Packed MP3, behind a `SegmentWriter` so it can be swapped. A Linux test
+   plays a live stream in Chromium and Firefox; if Firefox cannot, the writer changes to MPEG-TS.
+   Apple's player plays packed MP3 itself. (R-s20, section 8)
+4. **cloudflared's checksum.** Taken only from Cloudflare's published list for that release, never
+   from a first download. If it cannot be read, the step stays on 2026.8.0; a release marked "do not
+   use" is skipped for the next one with a published checksum. (R-s21, 6.13)
+5. **The encoder under load.** It runs in a worker of the engine window, reading a 2 s ring. If it
+   falls more than 1 s behind, the oldest audio is dropped and a gap is marked; the audio thread never
+   waits. A crash of the engine window costs a gap for listeners, never Spotify's sound. (R-s22, 6.3)
+6. **Where the whole chain is proven.** With a real tunnel, only on the Windows runner (two attempts,
+   5 minutes in all). Linux proves everything else with a fake `cloudflared`. (R-s23, 6.14)
+7. **Listener load.** At most 2 segment responses at a time per listener and 150 in all; beyond that
+   the server says "try again in a second" (503). The default room size is unchanged. (R-s24, 6.4)
+8. **The page's icon.** An inline SVG, drawn in the new look. (R-s25)
 
 ## 10. Rulings
 
@@ -660,9 +725,9 @@ tape plan's work on the engine chain happens before the program bus, so the tap 
 - **R-s5 The tap sits after the limiter, the encoder in a worker of the engine window, and whole
   segments go to main; an engine window made again goes on encoding, marked as a discontinuity.** The
   tap message is shaped so that recording adds its own. *Cost if wrong:* an encoder that falls more
-  than 2 s behind loses that audio for listeners (counted and logged), never for the DJ; an encoder
+  than 1 s behind loses that audio for listeners (counted and logged), never for the DJ; an encoder
   fault that took the engine window's process down would restart the engine through the keeper's
-  usual path.
+  usual path. (R-s22 sets the behaviour: past 1 s behind, the oldest audio is dropped.)
 - **R-s6 `cloudflared` 2026.11.2, not 2026.8.0; always with `--no-autoupdate` and a home folder of
   its own.** It replaces R6.5: Cloudflare's release page tells users not to use 2026.8.0, and only
   2026.11.1 and later let a quick tunnel fall back to HTTP/2 where UDP is blocked. Without
@@ -709,6 +774,51 @@ tape plan's work on the engine chain happens before the program bus, so the tap 
 - **R-s17 Cloudflare may cache the segments, which are named once and never reused; the upload
   estimate assumes it does not.** *Cost if wrong:* none; if Cloudflare caches them, the DJ uploads less
   than the panel says.
+- **R-s18 MP3 comes from LAME compiled to WebAssembly, from a pinned npm package: first
+  `wasm-media-encoders`, else `lamejs`; the `.wasm` ships as a separate file.** The builder vets the
+  exact version (it must run in a browser worker and in Node and ship its `.wasm` separately). The
+  `.wasm` sits next to the app's code, never inlined into a bundle, so a user can replace it (LAME is
+  LGPL); the installer carries LAME's licence text and a third-party notice, and the README's
+  "Third-party software" lists it with a link to its source. If no package passes, `lamejs` (LGPL,
+  pure JavaScript) is shipped as a separate, unbundled script file under the same notice. Not GPL
+  code. *Cost if wrong:* swapping the encoder later behind the same interface.
+- **R-s19 The listener page has its own build: `vite.listen.config.ts` into `out/listen/`, run by
+  `npm run build` after the app.** hls.js (exact version, Apache-2.0) is bundled into
+  `out/listen/assets` and loaded as a lazily imported chunk from the same origin; the page's
+  Content-Security-Policy allows only its own origin and `blob:` (no `wasm-unsafe-eval`: the page has
+  no WebAssembly). The packaged app keeps `out/listen` inside the asar (`files: out/**`) and the
+  `StreamServer` reads it with Electron's `fs`, which reads from asar. *Cost if wrong:* one more
+  build step to adjust.
+- **R-s20 Segments are packed MP3 with ID3 timestamps behind a `SegmentWriter` interface; Firefox is
+  proved in Linux CI, with MPEG-TS as the contingent fallback.** A Linux CI test plays a live stream
+  from the `StreamServer` in Playwright's Chromium and Firefox (Firefox installed in the job with
+  `npx playwright install --with-deps firefox`); if Firefox cannot play packed MP3 through hls.js, the
+  writer switches to MPEG-TS wrapping, which stays in the plan as a contingent task. Apple's own
+  player on Safari and iPhone plays packed MP3 natively. *Cost if wrong:* one more segment writer.
+- **R-s21 cloudflared's pinned SHA-256 comes only from Cloudflare's published checksums for that
+  release; trust on first use is not allowed.** If 2026.11.2's published checksum cannot be read, the
+  step stays on 2026.8.0, whose checksum is already pinned in `scripts/fetch-vendor.mjs` or the earlier
+  plan. A release marked "do not use" is skipped for the next one with a published checksum. This
+  amends R-s6 (the plan writer's first-download fallback is gone). *Cost if wrong:* an older
+  `cloudflared`.
+- **R-s22 The encoder runs in a worker of the engine window (R-s5 stands), reading a 2 s
+  SharedArrayBuffer ring; past 1 s behind, the oldest audio is dropped and a discontinuity is
+  marked.** Its WebAssembly is served over `app://` with `application/wasm` and the window's existing
+  cross-origin isolation headers. The audio thread never waits; a crash or restart of the engine
+  window costs segment continuity (a discontinuity), never Spotify's sound. *Cost if wrong:* a gap
+  listeners hear when the PC is overloaded.
+- **R-s23 The whole chain with a real quick tunnel runs only on the Windows runner; Linux CI uses a
+  fake `cloudflared`.** The real chain (it needs `cloudflared` and the internet) has a listener
+  connect through the tunnel; the Linux CI proves the server, the segments, the page and its playback
+  with the fake. The runner's tunnel test has two attempts and a total limit of 5 minutes, and the
+  workflow's limits grow to fit. *Cost if wrong:* a slow runner day makes the test fail and it is
+  re-run.
+- **R-s24 The server serves at most 2 segment responses at a time per listener session and 150 in
+  all; beyond that it answers 503 with `Retry-After: 1`.** Cloudflare's quick tunnels allow 200
+  requests in flight; players retry a 503. The default room size stays as the document says. *Cost if
+  wrong:* a listener on a crowded stream waits a second longer.
+- **R-s25 The listener page's icon is an inline SVG that the builder draws in the new look.** Nothing
+  is fetched from elsewhere. *Cost if wrong:* none worth naming; drawing it again.
 
 ## 11. Parallel work
 
