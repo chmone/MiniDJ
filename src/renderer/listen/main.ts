@@ -5,6 +5,7 @@
 import type Hls from 'hls.js';
 import './listen.css';
 import { toneLevelDb } from './levels';
+import { catchUpTo } from './liveEdge';
 import { choosePlayer, iosNotSafari, type PlayerKind } from './player';
 import { LISTEN_WORDS, retryDelayMs, SAFARI_HINT, startAllowanceMs } from './words';
 
@@ -25,9 +26,6 @@ const STALL_PROGRESS_S = 0.25;
  * playlist), and its seat may have gone to someone else: a retry then joins again, and hears if the room is full.
  */
 const SESSION_LAPSE_MS = 10000;
-/** After a pause, more than this many seconds behind the live edge moves to CATCH_UP_S behind it. */
-const BEHIND_S = 10;
-const CATCH_UP_S = 3;
 
 const byTestId = <T extends HTMLElement>(id: string) => document.querySelector<T>(`[data-testid="${id}"]`)!;
 const audio = document.getElementById('player') as HTMLAudioElement;
@@ -253,12 +251,20 @@ function armStall(): void {
   }, STALL_MS);
 }
 
-/** After a pause: more than 10 s behind the live edge moves to 3 s behind it. */
+/**
+ * Play after a pause: a player more than about 5 s behind the live edge (the end of what it may seek to) moves to
+ * about 3 s behind it, where hls.js itself would put it (catchUpTo), in the same player; one at most about 5 s behind
+ * plays on from where it paused. hls.js alone pulls a paused player forward only beyond 10 s, so without this a
+ * listener came back anywhere from 3 to 10 s behind, and stayed there. Apple's player is moved by what it says it may
+ * seek to.
+ */
 function catchUp(): void {
+  if (!playerPlayed) return;
   const s = audio.seekable;
   if (s.length === 0) return;
-  const edge = s.end(s.length - 1);
-  if (edge - audio.currentTime > BEHIND_S) audio.currentTime = Math.max(s.start(s.length - 1), edge - CATCH_UP_S);
+  const last = s.length - 1;
+  const to = catchUpTo({ currentTime: audio.currentTime, start: s.start(last), edge: s.end(last), syncPosition: hls?.liveSyncPosition ?? null });
+  if (to !== null) audio.currentTime = to;
 }
 
 audio.addEventListener('playing', () => {
