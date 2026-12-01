@@ -1,8 +1,9 @@
 ; MiniDJ's additions to electron-builder's one-click, per-user NSIS installer.
 ;
 ; customInstall runs at the end of the install, after the app's files are in $INSTDIR. It brings the
-; VB-CABLE driver (a VB-Audio product, donationware: www.vb-cable.com) if the PC has none, registers the
-; sign-in check, and leaves the user's default playback and recording devices as it found them.
+; VB-CABLE driver (a VB-Audio product, donationware: www.vb-cable.com) if the PC has none, except during
+; an update (Setup started with --updated), which never installs it; it registers the sign-in check, and
+; leaves the user's default playback and recording devices as it found them.
 ; customUnInstall runs at the start of the uninstall, before the files are removed.
 ; customCheckAppRunning runs, in Setup and in the uninstaller, before anything of a running MiniDJ is
 ; ended: it gives the music back to the speakers first (see below).
