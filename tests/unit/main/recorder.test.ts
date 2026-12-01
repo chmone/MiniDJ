@@ -117,6 +117,16 @@ test('a disk that stops answering holds up nothing: once 30 s of sound waits, th
   await vi.waitFor(() => expect(t.failed).toEqual([{ reason: NOT_WRITTEN, file: NAME }]));
   expect(t.engine).toEqual([1, null]); expect(t.r.state).toMatchObject({ on: false, reason: NOT_WRITTEN }); expect(t.log.at(-1)).toBe(`Recording stopped: ${NAME}: ETIMEDOUT`);
 });
+test("quitting right after Stop recording waits for that file's close too", async () => {
+  let closeIt!: () => void; let quitDone = false;
+  const w: RecordWriter = { files: ['/m/x.wav'], frames: 0, failed: new Promise(() => {}), append: () => {}, close: () => new Promise<void>((resolve) => { closeIt = resolve; }), endNow: () => {} };
+  const r = new Recorder({ musicDir: mkdtempSync(join(tmpdir(), 'minidj-music-')), engine: () => {}, log: () => {}, open: async () => w, setTimer: () => {} }); // its 1 s never comes here
+  await r.start();
+  void r.stop(); // "Stop recording"
+  const quit = r.stop().then(() => { quitDone = true; }); // the quit's shutdown step, at once after it
+  await new Promise((res) => setTimeout(res, 20)); expect(quitDone).toBe(false);
+  closeIt(); await quit; expect(quitDone).toBe(true);
+});
 test('starts and stops run in the order asked, and a stop waits at most a second for a file that will not close', async () => {
   const t = rig(); void t.r.start(); void t.r.toggle(); void t.r.toggle(); await t.r.stop();
   expect(t.engine).toEqual([1, null, 2, null]); expect(t.r.state.on).toBe(false);

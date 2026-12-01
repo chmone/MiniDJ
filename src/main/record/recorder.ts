@@ -68,6 +68,8 @@ export class Recorder extends EventEmitter {
   private id: number | null = null;
   private last = 0;
   private turn: Promise<unknown> = Promise.resolve();
+  /** The closes of files still under way. */
+  private readonly closing = new Set<Promise<void>>();
   /** Windows ended the session: nothing starts any more. */
   private sessionEnded = false;
   private readonly now: () => Date;
@@ -115,18 +117,31 @@ export class Recorder extends EventEmitter {
     return this.inTurn(() => this.begin());
   }
 
-  /** Stops the recording; resolves once its file is closed, or after STOP_WAIT_MS at the most. */
+  /**
+   * Stops the recording; resolves once every file still closing is closed (this one's, and one stopped just before, as by
+   * "Stop recording" right before quitting), or after STOP_WAIT_MS at the most.
+   */
   stop(): Promise<void> {
-    let closed: Promise<void> = Promise.resolve();
-    return this.inTurn(async () => { closed = this.end(); }).then(() => closed);
+    return this.inTurn(async () => { this.end(); }).then(() => this.closed());
   }
 
   toggle(): Promise<void> {
-    let closed: Promise<void> = Promise.resolve();
     return this.inTurn(async () => {
-      if (this.current.on) closed = this.end();
+      if (this.current.on) this.end();
       else await this.begin();
-    }).then(() => closed);
+    }).then(() => this.closed());
+  }
+
+  /** Keeps a file's close until it is done, for `closed()`. */
+  private track(p: Promise<void>): void {
+    this.closing.add(p);
+    void p.finally(() => this.closing.delete(p));
+  }
+
+  /** Resolves once every file still closing is closed, or after STOP_WAIT_MS at the most (a slow disk goes on in the background). */
+  private closed(): Promise<void> {
+    if (this.closing.size === 0) return Promise.resolve();
+    return Promise.race([Promise.all([...this.closing]).then(() => undefined), new Promise<void>((resolve) => { this.setTimer(resolve, STOP_WAIT_MS); })]);
   }
 
   private async begin(): Promise<boolean> {
@@ -164,17 +179,16 @@ export class Recorder extends EventEmitter {
     return true;
   }
 
-  /** Stops at once: the engine is told, the state and the log say so; resolves once the file is closed, or after STOP_WAIT_MS. */
-  private end(): Promise<void> {
+  /** Stops at once: the engine is told, the state and the log say so, and the file closes in the background (see `closed`). */
+  private end(): void {
     const w = this.writer;
-    if (!this.current.on || !w) return Promise.resolve();
+    if (!this.current.on || !w) return;
     this.deps.engine(null);
     this.writer = null;
     this.id = null;
-    const closed = w.close().catch((e: unknown) => this.deps.log(`Recording: the file could not be closed (${codeOf(e)})`));
+    this.track(w.close().catch((e: unknown) => this.deps.log(`Recording: the file could not be closed (${codeOf(e)})`)));
     this.publish({ on: false, seconds: this.current.seconds, file: this.current.file, reason: null });
     this.deps.log(`Recording stopped: ${this.current.file} (${recordTime(this.current.seconds)})`);
-    return Promise.race([closed, new Promise<void>((resolve) => { this.setTimer(resolve, STOP_WAIT_MS); })]);
   }
 
   chunk(id: number, bytes: Uint8Array): void {
@@ -194,7 +208,7 @@ export class Recorder extends EventEmitter {
     this.deps.engine(null);
     this.writer = null;
     this.id = null;
-    void w.close().catch(() => { /* the failure is already being reported */ });
+    this.track(w.close().catch(() => { /* the failure is already being reported */ }));
     // Every file of the recording: one past about five hours runs into parts.
     const files = w.files.length > 0 ? w.files.map((p) => basename(p)) : [file];
     this.publish({ on: false, seconds: this.current.seconds, file: this.current.file, reason });
