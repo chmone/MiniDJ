@@ -759,10 +759,17 @@ const GONE = {
 } as const;
 /** How long the freeze test keeps MiniDJ frozen. */
 const FREEZE_MS = 20000;
-/** When P stops after MiniDJ went: past the five seconds in which it must be back, and for the freeze long before the thaw. L starts half a second later. */
+/** When P stops after MiniDJ went: past the five seconds in which it must be back, and for the freeze long before the thaw. L starts P_TO_L_MS after P's process has ended. */
 const P_STOPS_AFTER_MS = { quit: 6000, kill: 6000, freeze: 8000 } as const;
 /** From P's process ending to L's start: Scream must be silent over the second half of it. */
 const P_TO_L_MS = 1000;
+/**
+ * The recording of Scream starts this long before MiniDJ goes. Scream must be shown silent over at least 25 windows
+ * (0.5 s) before then, which leaves 2.5 s for the helper to open Scream and start counting.
+ */
+const RECORDING_LEAD_MS = 3000;
+/** The recording's length: it ends about 16.5 s after MiniDJ went, some 2.3 s after L's five seconds end in the freeze test. */
+const RECORDING_SECONDS = 19.5;
 const FREEZE_REFUSED = 'test freeze runs only in a test run (MINIDJ_TEST=1)';
 /** The devices of the active sound sessions of `exeName`, as the job's helper lists them. */
 const activeDevices = (exeName: string) => ((runHelper(['audio', 'sessions'], jobHelper).json?.sessions ?? []) as SessionRow[])
@@ -843,8 +850,8 @@ async function musicBackWhenGone(how: 'quit' | 'kill' | 'freeze'): Promise<void>
       expect(runHelper(['test', 'freeze', '--exe', 'MiniDJ.exe', '--ms', '100'], jobHelper, { testRun: false })).toEqual({ status: 1, json: { error: FREEZE_REFUSED } });
       expect((await routingNow(app)).holding).toBe(true);
     }
-    const recording = runHelperAsync(['test', 'gaps', '--loopback', 'Scream', '--hz', '440', '--seconds', '18', '--window-ms', '20'], 80000, jobHelper);
-    await sleep(1500);
+    const recording = runHelperAsync(['test', 'gaps', '--loopback', 'Scream', '--hz', '440', '--seconds', String(RECORDING_SECONDS), '--window-ms', '20'], 80000, jobHelper);
+    await sleep(RECORDING_LEAD_MS);
     // MiniDJ goes.
     let wentAt: number;
     let kill: TaskkillResult | null = null;
@@ -1815,8 +1822,10 @@ async function updateFromFeed(how: 'restart' | 'quit'): Promise<void> {
       await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70);
     }
     await updateReady(app, next);
+    // As in the fail-open tests: the recording leads by RECORDING_LEAD_MS, so that Scream's silence before the command
+    // has room to show, and runs well past the five seconds.
     const recording = managed ? runHelperAsync(['test', 'gaps', '--loopback', 'Scream', '--hz', '440', '--seconds', '20', '--window-ms', '20'], 80000, jobHelper) : null;
-    await sleep(1500);
+    await sleep(RECORDING_LEAD_MS);
     const exited = app.waitForExit(); const wentAt = Date.now();
     await app.main(how === 'restart' ? '__minidj.bus.command({ cmd: "restartToUpdate" })' : '__minidj.bus.command({ cmd: "quit" })');
     expect(await exited).toBe(0); h = null;
