@@ -101,6 +101,14 @@
   Delete "${MINIDJ_SHORTCUT}"
 !macroend
 
+; Removes MiniDJ's own sign-in entry (Start with Windows, written by the app as a login item named
+; MiniDJ) and the switch Task Manager keeps for it. Nothing is run: two registry values are deleted,
+; and a value that is not there is no error.
+!macro MiniDJ_RemoveLoginItem
+  DeleteRegValue HKCU "${MINIDJ_RUN_KEY}" "MiniDJ"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "MiniDJ"
+!macroend
+
 ; Creates the empty file NAME in the cable folder.
 !macro MiniDJ_Marker NAME
   ClearErrors
@@ -396,12 +404,15 @@ Var pid
     DetailPrint "MiniDJ: the cable is not MiniDJ's to manage; it is left as it is"
   ${EndIf}
 
-  ; 2. Remove the sign-in check and the shortcut, except in an upgrade: if replacing the old files fails,
-  ;    the old version is put back and still needs them. The new install's step d writes or removes them.
+  ; 2. Remove the sign-in check, the shortcut and MiniDJ's own sign-in entry (Start with Windows), except
+  ;    in an upgrade: if replacing the old files fails, the old version is put back and still needs them.
+  ;    The new install's step d writes or removes the check and the shortcut; the new MiniDJ writes its own
+  ;    sign-in entry again at its first start, from the kept settings.
   ${If} $miniDJUnUpgrade == 1
-    DetailPrint "MiniDJ: upgrade keeps the sign-in check and the shortcut for the new install to decide"
+    DetailPrint "MiniDJ: upgrade keeps the sign-in check, the shortcut and MiniDJ's own sign-in entry for the new install to decide"
   ${Else}
     !insertmacro MiniDJ_RemoveGuard
+    !insertmacro MiniDJ_RemoveLoginItem
   ${EndIf}
 
   ; 3. An ordinary uninstall tells the user what happened, offers to remove MiniDJ's own driver, and
