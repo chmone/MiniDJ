@@ -286,7 +286,8 @@ export class Tunnel extends EventEmitter {
         reported = true;
         const report = parseLaunchReport(line);
         if (report === null) onLine(line);
-        else if ('pid' in report) this.writePidFile(report.pid);
+        // Read after the launcher has already ended (a program that failed at once): no pid file is left behind.
+        else if ('pid' in report) { if (this.child === child) this.writePidFile(report.pid); }
         else finish({ ok: false, problem: report.missing ? 'tunnel-missing' : 'tunnel-blocked', detail: scrubTunnelLine(report.error) });
       });
       createInterface({ input: child.stderr! }).on('line', onLine);
