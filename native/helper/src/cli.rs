@@ -48,6 +48,36 @@ pub enum Command {
     Freeze { exe: String, ms: u64 },
 }
 
+impl Command {
+    /// The name of a test hook (`test <name>`), which runs only in a test run; `None` for every other command. Every
+    /// command is listed by name, so a new one must be put on one side or the other.
+    pub fn test_hook(&self) -> Option<&'static str> {
+        match self {
+            Command::Tone { .. } => Some("tone"),
+            Command::Listen { .. } => Some("listen"),
+            Command::Gaps { .. } => Some("gaps"),
+            Command::Witness { .. } => Some("witness"),
+            Command::SendKeys { .. } => Some("sendkeys"),
+            Command::MutedCapture { .. } => Some("muted-capture"),
+            Command::Freeze { .. } => Some("freeze"),
+            Command::Version
+            | Command::Devices
+            | Command::Cable { .. }
+            | Command::Sessions
+            | Command::Route { .. }
+            | Command::DefaultsSnapshot { .. }
+            | Command::DefaultsRestore { .. }
+            | Command::DefaultsAvoidCable { .. }
+            | Command::DefaultSet { .. }
+            | Command::GuardWatch { .. }
+            | Command::GuardCheck { .. }
+            | Command::TunnelRun { .. }
+            | Command::Keys
+            | Command::CornerHud => None,
+        }
+    }
+}
+
 /// A key `test sendkeys` can send: `Letter` is `a` to `z`, `F` is F12 to F24.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendKey { Kp(u8), KpDot, KpDiv, KpMul, KpSub, KpAdd, KpEnter, NumLock, Letter(char), Home, F(u8) }
@@ -528,5 +558,26 @@ fn parse_test(args: &[&str]) -> Result<Command, String> {
     let f12 = SendKey::F(12).codes(true); assert_eq!(identify(f12.vk.into(), f12.scan.into(), 0), None);
     assert_eq!(crate::decider::letter_key(SendKey::Letter('g').codes(true).vk.into()), Some(KeyId::KpMul));
     for bad in ["Q", "qq", "ctrl+alt+Q", "f11", "f1"] { assert!(parse_sendkeys(&[bad]).is_err(), "{bad}"); }
+  }
+  // Every `test` command is a test hook under its own name (it runs only in a test run), and no other command is.
+  #[test] fn every_test_command_and_only_those_is_a_test_hook() {
+    let tests: [&[&str]; 7] = [
+      &["test", "tone", "--hz", "440", "--seconds", "1"],
+      &["test", "listen", "--capture", "CABLE Output", "--hz", "440", "--seconds", "1"],
+      &["test", "gaps", "--loopback", "Scream", "--hz", "440", "--seconds", "1"],
+      &["test", "witness", "--seconds", "1"],
+      &["test", "sendkeys", "a"],
+      &["test", "muted-capture", "--seconds", "1"],
+      &["test", "freeze", "--exe", "MiniDJ.exe", "--ms", "100"],
+    ];
+    for args in tests { assert_eq!(parse(args).map(|c| c.test_hook()), Ok(Some(args[1])), "{args:?}"); }
+    let others: [&[&str]; 16] = [
+      &["version"], &["keys"], &["corner-hud"], &["audio", "devices"], &["audio", "sessions"], &["audio", "cable", "off"],
+      &["audio", "route", "set", "--pid", "4"], &["audio", "defaults", "snapshot", "--file", "f"], &["audio", "defaults", "restore", "--file", "f"],
+      &["audio", "defaults", "avoid-cable"], &["audio", "default-set", "--match", "Scream"], &["guard", "watch", "--parent", "7", "--beat-file", "b"],
+      &["guard", "watch", "--parent", "7", "--beat-file", "b", "--foreground"], &["guard", "check", "--app-exe", "MiniDJ.exe"],
+      &["tunnel", "run", "--parent", "7", "--program", "c.exe", "--", "tunnel"], &["audio", "cable", "status", "--notify"],
+    ];
+    for args in others { assert_eq!(parse(args).map(|c| c.test_hook()), Ok(None), "{args:?}"); }
   }
 }

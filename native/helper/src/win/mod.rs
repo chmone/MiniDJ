@@ -62,6 +62,11 @@ impl<T> Context<T> for windows::core::Result<T> {
 
 /// Runs one command and returns the JSON to print.
 pub fn run(cmd: &Command) -> Result<Value> {
+    // A test command (a test hook) asks again, before anything is touched: `main` has refused it already outside a
+    // test run (MINIDJ_TEST=1).
+    if let Some(message) = crate::refusal(cmd, std::env::var("MINIDJ_TEST").ok().as_deref()) {
+        return Err(HelperError::Other(message));
+    }
     // SAFETY: called once, on the main thread, before any other COM call.
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().context("CoInitializeEx")?;
     match cmd {

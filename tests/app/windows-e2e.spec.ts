@@ -18,6 +18,10 @@
 //   MINIDJ_E2E_STEP      upgrade or uninstall: the job step that runs that test with MiniDJ running;
 //                        update: the job step that runs the update from a local feed; in the main run,
 //                        unset, those tests skip themselves
+//
+// The helper's test commands (`test tone`, `test listen`, … `test freeze`) run only in a test run: each helper this
+// spec runs with one of them gets MINIDJ_TEST=1 (helperEnv), and no other helper does. MiniDJ itself is started in
+// test mode by tests/support/launch.ts, and passes that on to the helpers it starts.
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -55,9 +59,27 @@ const at = (() => { const t0 = Date.now(); return () => `${((Date.now() - t0) / 
 const say = (text: string) => console.log(`[${at()}] ${text}`);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Runs the installed helper (or `exe`): its exit code and the last JSON line it printed (null when it printed none). */
-function runHelper(a: string[], exe = helper): { status: number | null; json: any } {
-  const r = spawnSync(exe, a, { encoding: 'utf8', timeout: 30000, windowsHide: true });
+/**
+ * The environment a helper runs `a` with. The helper's `test` commands (a tone, a recording, the key witness, synthetic
+ * key presses, a freeze) run only in a test run, so a helper given one of them, and only such a helper, gets
+ * MINIDJ_TEST=1; every other command runs without it. With `testRun` false a `test` command runs without it too, to show
+ * that it is refused.
+ */
+function helperEnv(a: readonly string[], testRun = a[0] === 'test'): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.MINIDJ_TEST;
+  if (testRun) env.MINIDJ_TEST = '1';
+  return env;
+}
+/** Starts a helper (the installed one, the job's, or a copy of it under another name) with `a`, in the environment `helperEnv` gives. */
+const spawnHelper = (exe: string, a: string[]): ChildProcess => spawn(exe, a, { windowsHide: true, env: helperEnv(a) });
+
+/**
+ * Runs the installed helper (or `exe`): its exit code and the last JSON line it printed (null when it printed none).
+ * `testRun` false runs a `test` command outside a test run (see helperEnv).
+ */
+function runHelper(a: string[], exe = helper, o: { testRun?: boolean } = {}): { status: number | null; json: any } {
+  const r = spawnSync(exe, a, { encoding: 'utf8', timeout: 30000, windowsHide: true, env: helperEnv(a, o.testRun) });
   const lines = (r.stdout ?? '').trim().split('\n').filter((l) => l.trim());
   say(`${exe === helper ? 'helper' : exe === jobHelper ? "the job's helper" : basename(exe)} ${a.join(' ')} -> ${r.error ? `could not run (${r.error.message})` : `exit ${r.status}`}: ${clip(lines.at(-1) ?? '(no output)')}`);
   if (lines.length === 0) return { status: r.status, json: null };
@@ -67,7 +89,7 @@ function runHelper(a: string[], exe = helper): { status: number | null; json: an
 /** As runHelper, without blocking the test while the helper runs, and printing nothing; `exe` is the helper to run. */
 function runHelperAsync(a: string[], timeoutMs = 30000, exe = helper): Promise<{ status: number | null; json: any }> {
   return new Promise((resolve) => {
-    const child = spawn(exe, a, { windowsHide: true });
+    const child = spawnHelper(exe, a);
     let out = '';
     child.stdout?.setEncoding('utf8');
     child.stdout?.on('data', (chunk: string) => { out += chunk; });
@@ -359,7 +381,7 @@ const keysText = (events: WitnessEvent[]) => events.map((e) => `vk 0x${e.vk.toSt
  * key before it, and a key that hook keeps never reaches the witness, nor any window.
  */
 function startWitness(seconds: number) {
-  const child = spawn(helper, ['test', 'witness', '--seconds', String(seconds)], { windowsHide: true });
+  const child = spawnHelper(helper, ['test', 'witness', '--seconds', String(seconds)]);
   const events: WitnessEvent[] = [];
   let ready = false;
   let rest = '';
@@ -475,7 +497,7 @@ function expectMachineAsAfterSetup(): void {
 test('a routed app plays through MiniDJ', async () => {
   test.skip(!managed, 'the declined leg: MiniDJ may not use the cable (the declined test covers what the app does then)');
   test.setTimeout(150000);
-  const tone = spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '120'], { windowsHide: true });
+  const tone = spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '120']);
   let h: AppHandle | null = null;
   try {
     say(`test tone started: ${await toneStarted(tone)}`);
@@ -544,7 +566,7 @@ test('a cable remembered as the default is not left the default: Scream is the d
     runJob('audio', 'cable', 'off'); await expect.poll(cableStateJob, { timeout: 15000 }).toBe('disabled');
     const off = defaultsNow(); say(`with the cable off, the default playback device: ${off.renderName}`);
     expect(off.renderName).toContain('Scream');
-    tone = spawn(tonePlayer, ['test', 'tone', '--hz', '440', '--seconds', '120'], { windowsHide: true });
+    tone = spawnHelper(tonePlayer, ['test', 'tone', '--hz', '440', '--seconds', '120']);
     say(`test tone (${tonePlayer}) started: ${await toneStarted(tone)}`);
     expect(onScream(440)).toBeGreaterThan(-45);
     const launchedAt = Date.now();
@@ -587,7 +609,7 @@ test('a routed app plays through MiniDJ, and survives MiniDJ being killed', asyn
   test.setTimeout(150000);
   const dataParent = join(tmpdir(), 'MiniDJ test é');
   mkdirSync(dataParent, { recursive: true });
-  const tone = spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '120'], { windowsHide: true });
+  const tone = spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '120']);
   let h: AppHandle | null = null;
   try {
     say(`test tone started: ${await toneStarted(tone)}`);
@@ -635,7 +657,7 @@ test('after MiniDJ is killed, the next MiniDJ takes the routed app back with onl
   test.skip(!managed, 'the declined leg: MiniDJ may not use the cable');
   test.setTimeout(240000);
   const player = playerCopy(CRASH_EXE);
-  const tone = spawn(player, ['test', 'tone', '--hz', '440', '--seconds', '220'], { windowsHide: true });
+  const tone = spawnHelper(player, ['test', 'tone', '--hz', '440', '--seconds', '220']);
   const env = { MINIDJ_ROUTED_APPS: CRASH_EXE, MINIDJ_INPUT_MATCH: 'CABLE Output' };
   let first: AppHandle | null = null; let second: AppHandle | null = null;
   try {
@@ -693,7 +715,7 @@ test('Windows going to sleep lets go of the cable, and waking takes the routed a
   test.skip(!managed, 'the declined leg: MiniDJ may not use the cable');
   test.setTimeout(180000);
   const player = playerCopy(SLEEP_EXE);
-  const tone = spawn(player, ['test', 'tone', '--hz', '440', '--seconds', '170'], { windowsHide: true });
+  const tone = spawnHelper(player, ['test', 'tone', '--hz', '440', '--seconds', '170']);
   let h: AppHandle | null = null;
   try {
     say(`test tone (${player}) started: ${await toneStarted(tone)}`);
@@ -749,12 +771,12 @@ const activeDevices = (exeName: string) => ((runHelper(['audio', 'sessions'], jo
 interface FrozenLine { frozen: number[]; threads: number; atMs: number }
 interface ResumedLine { resumed: number[]; threads: number; atMs: number; ms: number }
 /**
- * Freezes every MiniDJ.exe for `ms` with the job's helper (`test freeze` runs only in a test run, so MINIDJ_TEST=1 is
- * set for it alone). `frozen` resolves with its first line, once every thread is suspended; `done` once it has resumed
+ * Freezes every MiniDJ.exe for `ms` with the job's helper (`test freeze`, like every test command, runs only in a test
+ * run: spawnHelper sets MINIDJ_TEST=1 for it alone). `frozen` resolves with its first line, once every thread is suspended; `done` once it has resumed
  * them and ended. It is never killed: a killed freezer could not resume MiniDJ.
  */
 function freezeMiniDJ(ms: number) {
-  const child = spawn(jobHelper, ['test', 'freeze', '--exe', 'MiniDJ.exe', '--ms', String(ms)], { windowsHide: true, env: { ...process.env, MINIDJ_TEST: '1' } });
+  const child = spawnHelper(jobHelper, ['test', 'freeze', '--exe', 'MiniDJ.exe', '--ms', String(ms)]);
   let out = '';
   child.stdout?.setEncoding('utf8');
   const lines = () => out.split(/\r?\n/).filter((l) => l.trim()).map((l) => { try { return JSON.parse(l) as Record<string, unknown>; } catch { return { unreadable: l }; } });
@@ -800,7 +822,7 @@ async function musicBackWhenGone(how: 'quit' | 'kill' | 'freeze'): Promise<void>
   const late = playerCopy(names.late);
   const playing = playerCopy(names.playing);
   const tones: ChildProcess[] = [];
-  const play = (path: string) => { const t = spawn(path, ['test', 'tone', '--hz', '440', '--seconds', '190'], { windowsHide: true }); tones.push(t); return t; };
+  const play = (path: string) => { const t = spawnHelper(path, ['test', 'tone', '--hz', '440', '--seconds', '190']); tones.push(t); return t; };
   let h: AppHandle | null = null;
   let freezer: ReturnType<typeof freezeMiniDJ> | null = null;
   try {
@@ -817,8 +839,8 @@ async function musicBackWhenGone(how: 'quit' | 'kill' | 'freeze'): Promise<void>
     await printSessionsAfter('when MiniDJ heard P', names.playing, async () => { await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45); });
     await app.dispatch({ id: 'music_mute', phase: 'down' }); await expect.poll(() => onScreamJob(440)).toBeLessThan(-70);
     if (how === 'freeze') {
-      // The freeze tool refuses outside a test run, and that leaves MiniDJ as it was.
-      expect(runHelper(['test', 'freeze', '--exe', 'MiniDJ.exe', '--ms', '100'], jobHelper)).toEqual({ status: 1, json: { error: FREEZE_REFUSED } });
+      // The freeze tool refuses outside a test run (without MINIDJ_TEST=1), and that leaves MiniDJ as it was.
+      expect(runHelper(['test', 'freeze', '--exe', 'MiniDJ.exe', '--ms', '100'], jobHelper, { testRun: false })).toEqual({ status: 1, json: { error: FREEZE_REFUSED } });
       expect((await routingNow(app)).holding).toBe(true);
     }
     const recording = runHelperAsync(['test', 'gaps', '--loopback', 'Scream', '--hz', '440', '--seconds', '18', '--window-ms', '20'], 80000, jobHelper);
@@ -948,6 +970,11 @@ test('MiniDJ frozen: a routed app is back on the speakers within five seconds, a
 // never reaches it, nor notepad, which is in front.
 test('keypad keys work with another window in front, and only when armed', async () => {
   test.setTimeout(150000);
+  // The installed helper's key witness and synthetic key presses are test hooks, like every test command: outside a
+  // test run (without MINIDJ_TEST=1) it refuses them, having touched nothing.
+  for (const a of [['test', 'witness', '--seconds', '1'], ['test', 'sendkeys', 'a']]) {
+    expect(runHelper(a, helper, { testRun: false })).toEqual({ status: 1, json: { error: `test ${a[1]} runs only in a test run (MINIDJ_TEST=1)` } });
+  }
   const witness = startWitness(140);
   let h: AppHandle | null = null;
   let pad: ChildProcess | null = null;
@@ -1100,7 +1127,7 @@ test('macro keys: F13 and Ctrl+Home act with Notepad in front and do not reach i
 test('a recording of the routed tone lands in Music\\MiniDJ\\Recordings at 48 kHz, 16-bit stereo, and the log names only the file', async () => {
   test.skip(!managed, 'the declined leg: no app is sent through MiniDJ');
   test.setTimeout(150000);
-  const tone = spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '120'], { windowsHide: true }); let h: AppHandle | null = null; let file = '';
+  const tone = spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '120']); let h: AppHandle | null = null; let file = '';
   try {
     say(`test tone started: ${await toneStarted(tone)}`);
     h = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: 'minidj-helper.exe', MINIDJ_INPUT_MATCH: 'CABLE Output' } }); const app = h;
@@ -1155,7 +1182,7 @@ test("Start with Windows writes MiniDJ's sign-in entry and removes it", async ()
 test('the outputs never list the cable; a chosen output plays, and a missing one falls back to the Windows default', async () => { // Review Focus 5
   test.skip(!managed, 'the declined leg: no app is sent through MiniDJ');
   test.setTimeout(150000);
-  const tone = spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '120'], { windowsHide: true }); let h: AppHandle | null = null;
+  const tone = spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '120']); let h: AppHandle | null = null;
   try {
     say(`test tone started: ${await toneStarted(tone)}`);
     h = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: 'minidj-helper.exe', MINIDJ_INPUT_MATCH: 'CABLE Output' } }); const app = h;
@@ -1194,7 +1221,7 @@ test('quitting normally also switches the cable off', async () => {
 test('the declined leg: the app leaves the cable alone', async () => {
   test.skip(leg !== 'declined', 'only the declined leg');
   test.setTimeout(120000);
-  const tone = spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '60'], { windowsHide: true });
+  const tone = spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '60']);
   let h: AppHandle | null = null;
   try {
     say(`test tone started: ${await toneStarted(tone)}`);
@@ -1264,7 +1291,7 @@ test('with the microphone blocked for desktop apps the app never switches the ca
 
     // The tone starts only now, with the cable off: Windows may still remember it on the cable from the
     // kill test, and the check above had the cable on.
-    tone = spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '120'], { windowsHide: true });
+    tone = spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '120']);
     say(`test tone started: ${await toneStarted(tone)}`);
     expect(onScream(440)).toBeGreaterThan(-45);
     const t0 = Date.now();
@@ -1328,7 +1355,7 @@ test('with the microphone blocked while the app holds the cable, the app lets go
   test.skip(leg !== 'fresh', 'one managed leg only');
   test.setTimeout(180000);
   const mic = micSwitchesNow();
-  const tone = spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '170'], { windowsHide: true });
+  const tone = spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '170']);
   const listening: ReturnType<typeof listenOnScream>[] = [];
   let h: AppHandle | null = null;
   try {
@@ -1454,7 +1481,7 @@ function expectFeedRequests(feed: Feed, next: string, o: { installer: boolean })
 async function musicBackWhile(action: 'upgrade' | 'uninstall'): Promise<void> {
   const next = nextVersion();
   const feed = await serveFolder(NEXT_DIR);
-  const tone = spawn(jobHelper, ['test', 'tone', '--hz', '440', '--seconds', '290'], { windowsHide: true });
+  const tone = spawnHelper(jobHelper, ['test', 'tone', '--hz', '440', '--seconds', '290']);
   const background: { stop(): Promise<void> }[] = [];
   let h: AppHandle | null = null;
   try {
@@ -1591,7 +1618,7 @@ function filesHolding(root: string, needles: string[]): string[] {
 }
 /** The installed app with the routed tone in the managed legs (the job's MINIDJ_ROUTED_APPS and MINIDJ_INPUT_MATCH). */
 async function launchForStreaming(): Promise<{ app: AppHandle; tone: ChildProcess | null }> {
-  const tone = managed ? spawn(helper, ['test', 'tone', '--hz', '440', '--seconds', '280'], { windowsHide: true }) : null;
+  const tone = managed ? spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '280']) : null;
   if (tone) say(`test tone started: ${await toneStarted(tone)}`);
   const app = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: process.env.MINIDJ_ROUTED_APPS ?? 'minidj-helper.exe', MINIDJ_INPUT_MATCH: process.env.MINIDJ_INPUT_MATCH ?? 'CABLE Output' } });
   // In the managed legs the engine records the cable; in the declined leg it may not, has no input, and plays silence.
@@ -1770,7 +1797,7 @@ async function updateFromFeed(how: 'restart' | 'quit'): Promise<void> {
   const logFile = join(MINIDJ_DATA, 'minidj.log');
   const beatFile = join(MINIDJ_DATA, 'guard.beat');
   const player = playerCopy(UPDATE_EXE);
-  const tone = spawn(player, ['test', 'tone', '--hz', '440', '--seconds', '600'], { windowsHide: true });
+  const tone = spawnHelper(player, ['test', 'tone', '--hz', '440', '--seconds', '600']);
   let h: AppHandle | null = null;
   try {
     // A person's settings file, so that the MiniDJ Setup starts routes the tone player; every other setting takes its default.

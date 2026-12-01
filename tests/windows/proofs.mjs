@@ -14,6 +14,10 @@
 //
 // Every proof sets up its own preconditions and ends every process it started, whether it passes,
 // fails or runs out of time. One proof failing never stops the others.
+//
+// The helper's test commands (`test tone`, `test listen`, `test witness`, `test sendkeys`,
+// `test muted-capture`) run only in a test run: each helper started with one of them gets
+// MINIDJ_TEST=1 (helperEnv), and no other helper does.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -92,9 +96,20 @@ class Aborted extends Error {}
 // ---------------------------------------------------------------------------------------------
 // Processes
 
-/** A started process with its standard output split into lines (each parsed as JSON when it is). */
+/**
+ * The environment the helper runs `args` with. Its `test` commands run only in a test run, so a helper given one of
+ * them, and only such a helper, gets MINIDJ_TEST=1; every other command runs without it.
+ */
+function helperEnv(args) {
+  const env = { ...process.env };
+  delete env.MINIDJ_TEST;
+  if (String(args[0]) === 'test') env.MINIDJ_TEST = '1';
+  return env;
+}
+
+/** A started process with its standard output split into lines (each parsed as JSON when it is). `env` is its environment (this process's when not given). */
 class Proc {
-  constructor(label, file, args) {
+  constructor(label, file, args, env) {
     this.label = label;
     this.lines = [];
     this.stderr = '';
@@ -103,7 +118,7 @@ class Proc {
     this.startedAt = now();
     let child;
     try {
-      child = spawn(file, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      child = spawn(file, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, ...(env ? { env } : {}) });
     } catch (e) {
       this.exit = { code: null, error: e.message };
       this.done = Promise.resolve(this.exit);
@@ -285,24 +300,24 @@ function makeCtx(id, transcript = []) {
     ctx.transcript.push(text);
     log(`[${id}] ${text}`);
   };
-  ctx.spawn = (label, file, args, { long = true } = {}) => {
+  ctx.spawn = (label, file, args, { long = true, env } = {}) => {
     ctx.check();
-    const p = new Proc(label, file, args);
+    const p = new Proc(label, file, args, env);
     p.long = long;
     ctx.procs.push(p);
     if (long) ctx.note(`started ${label} (pid ${p.pid ?? 'none'})`);
     return p;
   };
-  ctx.start = (args) => ctx.spawn(`helper ${args.join(' ')}`, helperPath, args.map(String));
-  ctx.exec = async (file, args, { timeoutMs = 30000, label } = {}) => {
+  ctx.start = (args) => ctx.spawn(`helper ${args.join(' ')}`, helperPath, args.map(String), { env: helperEnv(args) });
+  ctx.exec = async (file, args, { timeoutMs = 30000, label, env } = {}) => {
     const name = label ?? [file, ...args].join(' ');
-    const p = ctx.spawn(name, file, args.map(String), { long: false });
+    const p = ctx.spawn(name, file, args.map(String), { long: false, env });
     const r = await finish(p, timeoutMs);
     ctx.note(`$ ${name} -> ${resultText(r)}`);
     ctx.check();
     return r;
   };
-  ctx.helper = (args, opts = {}) => ctx.exec(helperPath, args, { ...opts, label: `helper ${args.join(' ')}` });
+  ctx.helper = (args, opts = {}) => ctx.exec(helperPath, args, { ...opts, label: `helper ${args.join(' ')}`, env: helperEnv(args) });
   ctx.sleep = async (ms) => {
     ctx.check();
     await sleep(ms);
