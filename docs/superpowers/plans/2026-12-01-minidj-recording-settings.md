@@ -2981,7 +2981,7 @@ answered them all.
 - **F-4 The input's name stays in the engine's state to the main process (`bus.engineState`), and is stripped from the AppState.** The runner's checks, in another wave's file, read it there. *Cost:* the name is held in the main process's memory, and never logged or saved.
 - **F-5 M-1 asks again for the recording only, as ruled.** *Cost:* Play on, step and feel changes made while a new engine window loads wait for the next change.
 - **F-6 A release-all keeps passed letters.** *Cost:* after a desktop switch that ate a passed letter's key-up, its next press cannot be a chord.
-- **F-7 A stop waits at most 1 s for its file before quitting gives the music back.** *Cost:* on a slower disk at quit, the header can be up to 10 s short, as after a crash.
+- **F-7 A stop waits at most 1 s, from its call, for every file still closing before quitting gives the music back.** That includes a file stopped just before. *Cost:* on a slower disk at quit, the header can be up to 10 s short, as after a crash.
 - **F-8 30 s of sound waiting for the disk stops the recording as "could not be written".** *Cost:* a disk that comes back after a longer pause loses the rest of that recording.
 - **F-9 G-key names in the Corner HUD's file that are not F keys are left out of its message.** *Cost:* such a name goes unmentioned.
 
