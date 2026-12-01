@@ -58,10 +58,19 @@ impl Decider {
     }
 
     fn applies(&self, key: KeyId, mods: u8) -> bool {
-        self.config.switch_on
-            && self.config.entries.iter().any(|e| {
-                e.key == key && e.mods == mods && (!e.num_lock_off || !self.num_lock_on)
-            })
+        self.config.switch_on && self.config.entries.iter().any(|e| e.key == key && self.matches(e, mods))
+    }
+
+    /// An armed keypad entry (one that needs Num Lock off) takes its key with any Ctrl, Alt and Shift
+    /// held, but never with Win: Windows opens the Start menu when Win comes up with no key seen in
+    /// between. Any other entry (a Ctrl alias or a macro key, which work whatever Num Lock says) takes
+    /// it only with exactly its own modifiers.
+    fn matches(&self, e: &Entry, mods: u8) -> bool {
+        if e.num_lock_off {
+            !self.num_lock_on && mods & MOD_WIN == 0
+        } else {
+            e.mods == mods
+        }
     }
 
     /// Forgets every held key and the Enter and `*` layers, for when key-ups may have been lost.
@@ -96,9 +105,9 @@ impl Decider {
         if let Some(p) = self.down.get(&key) {
             return Decision { swallow: p.swallow, emit: None };
         }
-        // The layers hold keypad keys only, while the keypad is armed: a macro key is swallowed by
-        // its own table entry or not at all, and never marked with a layer's bit.
-        let layered = key.is_keypad() && self.config.switch_on && !self.num_lock_on;
+        // The layers hold keypad keys only, while the keypad is armed and Win is not held: a macro key
+        // is swallowed by its own table entry or not at all, and never marked with a layer's bit.
+        let layered = key.is_keypad() && self.config.switch_on && !self.num_lock_on && mods & MOD_WIN == 0;
         let under_enter = self.enter_swallowed && key != KeyId::KpEnter && layered;
         let under_star = !under_enter && self.star_swallowed && key != KeyId::KpMul && layered;
         let mods = if under_enter {
@@ -161,7 +170,72 @@ pub fn key_line(out: &KeyOut) -> String {
     assert_eq!(d.key(K8, false, 0), Decision { swallow: true, emit: out(K8, 0, false) });
     d.set_num_lock(true); assert_eq!(d.key(K8, true, 0), Decision { swallow: false, emit: None }); assert_eq!(d.key(K8, false, 0), Decision { swallow: false, emit: None });
   }
-  #[test] fn unbound_and_modified_keys_pass() { let mut d = Decider::new(false); d.set_config(cfg(&[("kp:8", 0, true)])); assert!(!d.key(KeyId::KpDiv, true, 0).swallow); assert!(!d.key(K8, true, MOD_SHIFT).swallow); d.key(K8, false, MOD_SHIFT); assert!(!d.key(K8, true, MOD_CTRL).swallow); }
+  // Was "unbound_and_modified_keys_pass", which also expected a bound key to pass with Shift or Ctrl: K1 takes it now.
+  #[test] fn unbound_keys_pass() { let mut d = Decider::new(false); d.set_config(cfg(&[("kp:8", 0, true)])); assert!(!d.key(KeyId::KpDiv, true, 0).swallow); assert_eq!(d.key(KeyId::Kp(9), true, MOD_SHIFT), PASS); assert_eq!(d.key(KeyId::Kp(9), false, 0), PASS); }
+  #[test] fn an_armed_keypad_key_is_taken_whatever_ctrl_alt_and_shift_are_held() { // K1
+    for m in [MOD_CTRL, MOD_ALT, MOD_SHIFT, MOD_CTRL | MOD_ALT, MOD_CTRL | MOD_SHIFT, MOD_ALT | MOD_SHIFT, MOD_CTRL | MOD_ALT | MOD_SHIFT] {
+      let mut d = Decider::new(false); d.set_config(cfg(&[("kp:8", 0, true)]));
+      assert_eq!(d.key(K8, true, m), Decision { swallow: true, emit: out(K8, m, true) }, "{m}");
+      assert_eq!(d.key(K8, true, m), Decision { swallow: true, emit: None }, "{m}"); // its repeat
+      assert_eq!(d.key(K8, false, 0), Decision { swallow: true, emit: out(K8, m, false) }, "{m}"); // the release carries the press's modifiers
+    }
+    // Two keys pressed with different modifiers: each release carries its own press's.
+    let k9 = KeyId::Kp(9); let mut d = Decider::new(false); d.set_config(cfg(&[("kp:8", 0, true), ("kp:9", 0, true)]));
+    assert_eq!(d.key(K8, true, MOD_SHIFT), Decision { swallow: true, emit: out(K8, MOD_SHIFT, true) });
+    assert_eq!(d.key(k9, true, MOD_CTRL | MOD_ALT), Decision { swallow: true, emit: out(k9, MOD_CTRL | MOD_ALT, true) });
+    assert_eq!(d.key(K8, false, MOD_CTRL | MOD_ALT), Decision { swallow: true, emit: out(K8, MOD_SHIFT, false) });
+    assert_eq!(d.key(k9, false, 0), Decision { swallow: true, emit: out(k9, MOD_CTRL | MOD_ALT, false) });
+  }
+  #[test] fn win_lets_a_keypad_key_through_also_under_a_layer() { // K2
+    let k9 = KeyId::Kp(9); let mut d = Decider::new(false); d.set_config(cfg(&[("kp:8", 0, true), ("kp:9", 0, true), ("kp:*", 0, true), ("kp:enter", 0, true)]));
+    for m in [MOD_WIN, MOD_WIN | MOD_SHIFT, MOD_WIN | MOD_CTRL | MOD_ALT] { assert_eq!(d.key(K8, true, m), PASS, "{m}"); assert_eq!(d.key(K8, false, m), PASS, "{m}"); }
+    // A layer key pressed with Win passes and starts no layer.
+    for layer in [KeyId::KpMul, KeyId::KpEnter] {
+      assert_eq!(d.key(layer, true, MOD_WIN), PASS, "{layer:?}");
+      assert_eq!(d.key(k9, true, 0), Decision { swallow: true, emit: out(k9, 0, true) }, "{layer:?}"); d.key(k9, false, 0);
+      assert_eq!(d.key(layer, false, 0), PASS, "{layer:?}");
+    }
+    // Under a held layer key, Win still lets a key through, unreported; without Win the layer takes it, modifiers and all.
+    for (layer, bit) in [(KeyId::KpMul, MOD_STAR), (KeyId::KpEnter, MOD_ENTER)] {
+      d.key(layer, true, 0);
+      assert_eq!(d.key(k9, true, MOD_WIN), PASS, "{layer:?}"); assert_eq!(d.key(k9, false, MOD_WIN), PASS, "{layer:?}");
+      assert_eq!(d.key(KeyId::Kp(3), true, MOD_WIN | MOD_SHIFT), PASS, "{layer:?}"); d.key(KeyId::Kp(3), false, 0); // not in the table either
+      assert_eq!(d.key(k9, true, MOD_SHIFT), Decision { swallow: true, emit: out(k9, MOD_SHIFT | bit, true) }, "{layer:?}");
+      assert_eq!(d.key(k9, false, 0), Decision { swallow: true, emit: out(k9, MOD_SHIFT | bit, false) }, "{layer:?}");
+      d.key(layer, false, 0);
+    }
+  }
+  // Guards: they pass before and after K1.
+  #[test] fn with_num_lock_on_modifiers_change_nothing_and_the_ctrl_alias_needs_exactly_ctrl() { // K4
+    let mut d = Decider::new(true); d.set_config(cfg(&[("kp:8", 0, true), ("kp:8", MOD_CTRL, false)]));
+    for m in [0, MOD_SHIFT, MOD_ALT, MOD_CTRL | MOD_SHIFT, MOD_CTRL | MOD_ALT, MOD_CTRL | MOD_WIN] { assert_eq!(d.key(K8, true, m), PASS, "{m}"); assert_eq!(d.key(K8, false, m), PASS, "{m}"); }
+    assert_eq!(d.key(K8, true, MOD_CTRL), Decision { swallow: true, emit: out(K8, MOD_CTRL, true) });
+  }
+  #[test] fn macro_keys_keep_exactly_their_modifiers_with_num_lock_off_too() { // K4
+    let mut d = Decider::new(false); d.set_config(cfg(&[("kp:8", 0, true), ("home", MOD_CTRL, false), ("f13", 0, false)]));
+    for (key, m) in [(KeyId::Home, MOD_CTRL | MOD_SHIFT), (KeyId::Home, MOD_CTRL | MOD_ALT), (KeyId::Home, 0), (KeyId::F(13), MOD_SHIFT), (KeyId::F(13), MOD_ALT), (KeyId::F(13), MOD_CTRL)] {
+      assert_eq!(d.key(key, true, m), PASS, "{key:?} {m}"); assert_eq!(d.key(key, false, m), PASS, "{key:?} {m}");
+    }
+    assert_eq!(d.key(KeyId::Home, true, MOD_CTRL), Decision { swallow: true, emit: out(KeyId::Home, MOD_CTRL, true) });
+    assert_eq!(d.key(KeyId::F(13), true, 0), Decision { swallow: true, emit: out(KeyId::F(13), 0, true) });
+  }
+  #[test] fn two_keypad_keys_held_together_are_each_taken_and_reported() { // K5
+    let k9 = KeyId::Kp(9);
+    let both = || { let mut d = Decider::new(false); d.set_config(cfg(&[("kp:8", 0, true), ("kp:9", 0, true)])); d };
+    // 8 down, 9 down, 8 up, 9 up; a repeat of either while it is down is swallowed and not reported.
+    let mut d = both();
+    assert_eq!(d.key(K8, true, 0), Decision { swallow: true, emit: out(K8, 0, true) });
+    assert_eq!(d.key(k9, true, 0), Decision { swallow: true, emit: out(k9, 0, true) });
+    assert_eq!(d.key(K8, true, 0), Decision { swallow: true, emit: None }); assert_eq!(d.key(k9, true, 0), Decision { swallow: true, emit: None });
+    assert_eq!(d.key(K8, false, 0), Decision { swallow: true, emit: out(K8, 0, false) });
+    assert_eq!(d.key(k9, true, 0), Decision { swallow: true, emit: None });
+    assert_eq!(d.key(k9, false, 0), Decision { swallow: true, emit: out(k9, 0, false) });
+    // 8 down, 9 down, 9 up, 8 up; a second release is nobody's.
+    let mut e = both();
+    assert_eq!(e.key(K8, true, 0), Decision { swallow: true, emit: out(K8, 0, true) }); assert_eq!(e.key(k9, true, 0), Decision { swallow: true, emit: out(k9, 0, true) });
+    assert_eq!(e.key(k9, false, 0), Decision { swallow: true, emit: out(k9, 0, false) }); assert_eq!(e.key(K8, false, 0), Decision { swallow: true, emit: out(K8, 0, false) });
+    assert_eq!(e.key(K8, false, 0), PASS); assert_eq!(e.key(k9, false, 0), PASS);
+  }
   #[test] fn ctrl_alias_ignores_num_lock() { let mut d = Decider::new(true); d.set_config(cfg(&[("kp:8", 0, true), ("kp:8", MOD_CTRL, false)])); assert_eq!(d.key(K8, true, MOD_CTRL), Decision { swallow: true, emit: out(K8, MOD_CTRL, true) }); assert_eq!(d.key(K8, false, 0), Decision { swallow: true, emit: out(K8, MOD_CTRL, false) }); }
   #[test] fn a_release_pairs_with_its_press() {
     let mut d = Decider::new(false); d.set_config(cfg(&[("kp:8", 0, true)])); d.key(K8, true, 0); d.set_num_lock(true); d.set_config(cfg(&[])); assert_eq!(d.key(K8, false, 0), Decision { swallow: true, emit: out(K8, 0, false) });
