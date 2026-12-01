@@ -1,8 +1,8 @@
-import type { LoopEndSetting } from '../../../shared/settings';
+import type { LoopEnd } from '../../../shared/settings';
 import { Choice, Toggle } from '../controls';
 import type { SectionProps, SettingsSection } from '../sections';
 
-const LOOP_ENDS: readonly { value: LoopEndSetting; label: string }[] = [
+const LOOP_ENDS: readonly { value: LoopEnd; label: string }[] = [
   { value: 'rejoin', label: 'Rejoin Spotify' },
   { value: 'continue', label: 'Carry on from the loop' },
 ];
