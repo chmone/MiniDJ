@@ -26,3 +26,33 @@ export function longestSilence(r: GapRecording, o: { fromMs: number; heardDb?: n
   const b = best as { startMs: number; windows: number; heardAgain: boolean } | null;
   return b ? { startMs: b.startMs, lengthMs: b.windows * r.windowMs, heardAgain: b.heardAgain } : null;
 }
+
+/**
+ * The start (ms since 1970) of the first window starting at or after `fromMs` whose level is above `heardDb`
+ * (-45 by default; a level that is not a number is not heard). Null when there is none.
+ */
+export function firstHeard(r: GapRecording, o: { fromMs: number; heardDb?: number }): number | null {
+  const heardDb = o.heardDb ?? -45;
+  for (let i = 0; i < r.toneDb.length; i++) {
+    const startMs = r.startedAtMs + i * r.windowMs;
+    const level = r.toneDb[i];
+    if (startMs >= o.fromMs && typeof level === 'number' && level > heardDb) return startMs;
+  }
+  return null;
+}
+
+/**
+ * The loudest level among the windows that start in [fromMs, toMs) (a level that is not a number counts as
+ * -Infinity), and how many windows start there. `{ db: -Infinity, windows: 0 }` when none do.
+ */
+export function loudestBetween(r: GapRecording, fromMs: number, toMs: number): { db: number; windows: number } {
+  let db = -Infinity;
+  let windows = 0;
+  r.toneDb.forEach((level, i) => {
+    const startMs = r.startedAtMs + i * r.windowMs;
+    if (startMs < fromMs || startMs >= toMs) return;
+    windows++;
+    if (typeof level === 'number' && level > db) db = level;
+  });
+  return { db, windows };
+}

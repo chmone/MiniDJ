@@ -181,35 +181,45 @@ Var pid
 
 ; Step b, exit code 3: there is no cable. Installs it and sets $miniDJCable to "managed", or to "none"
 ; if it is still missing afterwards (the user refused the Windows prompt, or the setup failed); "none"
-; also clears CableInstalledByMiniDJ and ManageCable from the record.
+; also clears CableInstalledByMiniDJ and ManageCable from the record. During an update (Setup started
+; with --updated) it installs nothing and takes the missing cable as a no.
 !macro MiniDJ_InstallCable
-  ${IfNot} ${Silent}
-    MessageBox MB_OK|MB_ICONINFORMATION|MB_TOPMOST|MB_SETFOREGROUND "MiniDJ uses the VB-CABLE audio driver by VB-Audio to bring Spotify in. VB-CABLE is donationware: www.vb-cable.com. Windows will now ask for permission to install it." /SD IDOK
-  ${EndIf}
-  !insertmacro MiniDJ_RunCableSetup "-i -h"
-
-  ${If} $miniDJShellResult == "error"
-    ; The setup did not start (the user refused the Windows prompt, or it could not be run): ask once.
-    !insertmacro MiniDJ_Helper $miniDJExit "audio cable status"
+  ; An update (Setup started with --updated) never installs the cable: Windows would ask for admin
+  ; rights out of nowhere. A missing cable is taken as the user's no, as when the user refuses Windows'
+  ; prompt: no message, no setup run, and the "still missing" branch below follows. Running Setup by
+  ; hand installs the cable.
+  ${If} ${isUpdated}
+    DetailPrint "MiniDJ: an update does not install VB-CABLE"
+    StrCpy $miniDJExit 3
   ${Else}
-    ; The setup may have run: "ok" (MiniDJ_RunCableSetup waited for it to end), or "no_wait" or anything
-    ; else (it may have started, and may still be running, but there was no handle to wait on). The
-    ; cable's devices take a moment to appear: ask once a second, for up to 30 seconds. A helper that
-    ; was ended at its time limit is stuck: it is not asked again (29 more tries would hold Setup here
-    ; for about a quarter of an hour), and what follows takes it as any other failure.
-    StrCpy $miniDJTries 0
-    ${Do}
+    ${IfNot} ${Silent}
+      MessageBox MB_OK|MB_ICONINFORMATION|MB_TOPMOST|MB_SETFOREGROUND "MiniDJ uses the VB-CABLE audio driver by VB-Audio to bring Spotify in. VB-CABLE is donationware: www.vb-cable.com. Windows will now ask for permission to install it." /SD IDOK
+    ${EndIf}
+    !insertmacro MiniDJ_RunCableSetup "-i -h"
+
+    ${If} $miniDJShellResult == "error"
+      ; The setup did not start (the user refused the Windows prompt, or it could not be run): ask once.
       !insertmacro MiniDJ_Helper $miniDJExit "audio cable status"
-      ${If} $miniDJExit == 0
-      ${OrIf} $miniDJExit == "timeout"
-        ${ExitDo}
-      ${EndIf}
-      IntOp $miniDJTries $miniDJTries + 1
-      ${If} $miniDJTries >= 30
-        ${ExitDo}
-      ${EndIf}
-      Sleep 1000
-    ${Loop}
+    ${Else}
+      ; The setup may have run: "ok" (MiniDJ_RunCableSetup waited for it to end), or "no_wait" or anything
+      ; else (it may have started, and may still be running, but there was no handle to wait on). The
+      ; cable's devices take a moment to appear: ask once a second, for up to 30 seconds. A helper that
+      ; was ended at its time limit is stuck: it is not asked again (29 more tries would hold Setup here
+      ; for about a quarter of an hour), and what follows takes it as any other failure.
+      StrCpy $miniDJTries 0
+      ${Do}
+        !insertmacro MiniDJ_Helper $miniDJExit "audio cable status"
+        ${If} $miniDJExit == 0
+        ${OrIf} $miniDJExit == "timeout"
+          ${ExitDo}
+        ${EndIf}
+        IntOp $miniDJTries $miniDJTries + 1
+        ${If} $miniDJTries >= 30
+          ${ExitDo}
+        ${EndIf}
+        Sleep 1000
+      ${Loop}
+    ${EndIf}
   ${EndIf}
 
   ${If} $miniDJExit == 0
