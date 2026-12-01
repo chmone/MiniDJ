@@ -22,6 +22,12 @@ export class Svf {
     this.setCoefficients(warp(hz, sampleRate), k, 1, -k, -1);
   }
 
+  /** A band-pass whose peak, at `hz`, is 0 dB whatever `q`. */
+  setBandpass(hz: number, q: number, sampleRate: number): void {
+    const k = 1 / q;
+    this.setCoefficients(warp(hz, sampleRate), k, 0, k, 0);
+  }
+
   setBell(hz: number, q: number, gainDb: number, sampleRate: number): void {
     const a = 10 ** (gainDb / 40);
     const k = 1 / (q * a);
