@@ -339,12 +339,17 @@ export class LoopDeck {
    * A loop (or roll) of `beats` from where the head is: it ends at the nearest grid point (or where the
    * key was pressed, without a confident tempo), and the head moves to the place in it that matches
    * where it was, crossfading from what played.
+   *
+   * A tracked beat is seldom a whole number of frames, so a grid point usually falls between two frames:
+   * the loop ends on the frame nearest it. With the length rounded too, every bound of the stretch and
+   * every position of the head is a whole frame, as the tape, the loop's own copy and the exit test need.
    */
   private startLoop(beats: number, roll: boolean): void {
     const p = this.position();
     const length = Math.min(this.maxLoopFrames, Math.round(beatFrames(this.grid, beats, this.sampleRate)));
-    const spacing = Math.min(beatFrames(this.grid, 1, this.sampleRate), length);
-    const end = this.grid !== null && this.grid.confident ? nearestPoint(this.grid, p, spacing) : p;
+    // Points a beat apart, or a roll's fraction of a beat apart, on the grid itself.
+    const spacing = beatFrames(this.grid, Math.min(1, beats), this.sampleRate);
+    const end = this.grid !== null && this.grid.confident ? Math.round(nearestPoint(this.grid, p, spacing)) : p;
     const copy = this.cur.copy === this.copies[0] ? this.copies[1] : this.copies[0];
     copy.start = end - length;
     copy.end = end;

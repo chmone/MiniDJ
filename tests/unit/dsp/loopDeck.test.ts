@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { LoopDeck, type LoopEnd } from '../../../src/dsp/loopDeck';
+import { LOOP_BEATS, LoopDeck, type LoopEnd } from '../../../src/dsp/loopDeck';
 import { maxDelta, rmsDb, sine } from '../../support/measure';
 import { clickTrack } from '../../support/rhythm';
 
@@ -249,4 +249,94 @@ test('while braking or stopped, the loop, roll and catch-up keys do nothing, and
   d.brakeToggle(); const out = feed(d, l, r, at(22), at(25));
   expect(out.l.subarray(480)).toEqual(l.subarray(at(22) + 480, at(25))); // 22 is a beat: back at once, after the fade-in
   expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0, exiting: false, loopBeats: 2 });
+});
+
+// Grids as the beat tracker reports them: a beat that is not a whole number of frames, from an anchor that need not be one either.
+const FRACTIONAL = [
+  { periodFrames: 23226.886125512272, anchorFrame: 37312, confident: true }, // 124 BPM as the tracker read it; its beat rounds up
+  { periodFrames: 24001.417370385396, anchorFrame: 1234.5678, confident: true }, // 120 BPM read a little slow, from between two frames; its beat rounds down
+];
+/** [beat of the grid, input beat] of each click in `out` (which starts at `from`), and how far in frames the furthest lies from its beat. */
+function gridBeats(out: { l: Float32Array }, from: number, g: { periodFrames: number; anchorFrame: number }) {
+  const c = clicksIn(out, from).map(([pos, h]) => [(pos - g.anchorFrame) / g.periodFrames, Math.round((h - 0.2) * 1000)] as const);
+  return { beats: c.map(([b, k]) => [Math.round(b), k]), worst: Math.max(0, ...c.map(([b]) => Math.abs(b - Math.round(b)) * g.periodFrames)) };
+}
+/** Two tones at 0.3 and 0.2: a steady level, and no whole number of cycles in any loop. */
+const twoTones = (frames: number) => { const a = sine(437.3, 0.3, frames), b = sine(1234.5, 0.2, frames); for (let i = 0; i < frames; i++) a[i]! += b[i]!; return a; };
+for (const g of FRACTIONAL) {
+  const P = g.periodFrames, A = g.anchorFrame, name = `on a grid of ${P.toFixed(3)} frames from frame ${A}`;
+  const beat = (b: number) => Math.round(A + b * P);
+  const fdeck = (end: LoopEnd = 'rejoin') => { const d = new LoopDeck({ sampleRate: 48000 }); d.setGrid(g); d.setLoopEnd(end); return d; };
+  test(`${name}, a loop repeats the four beats that ended at the nearest beat and rejoins live at the end of its cycle`, () => { // C-1
+    const d = fdeck(); const c = clickTrack({ frames: beat(36), periodFrames: P, anchorFrame: A });
+    feed(d, c.l, c.r, 0, beat(20.1)); d.loopToggle();
+    const out = feed(d, c.l, c.r, beat(20.1), beat(29.5));
+    const got = gridBeats(out, beat(20.1), g);
+    expect(got.beats).toEqual([[21, 17], [22, 18], [23, 19], [24, 16], [25, 17], [26, 18], [27, 19], [28, 16], [29, 17]]);
+    expect(got.worst).toBeLessThan(3); // the loop is a whole number of frames, a fraction of a frame off four beats
+    d.loopToggle(); expect(d.state()).toMatchObject({ mode: 'loop', exiting: true });
+    const end = beat(20), len = Math.round(4 * P), cycleEnd = end + 3 * len; // the cycle under way at beat 29.5 ends near beat 32
+    const rest = feed(d, c.l, c.r, beat(29.5), beat(35));
+    expect(rest.l.subarray(cycleEnd - beat(29.5))).toEqual(c.l.subarray(cycleEnd, beat(35)));
+    expect(gridBeats(rest, beat(29.5), g).beats).toEqual([[30, 18], [31, 19], [32, 32], [33, 33], [34, 34]]);
+    expect(d.state()).toMatchObject({ mode: 'live', exiting: false, behindMs: 0 });
+  });
+  test(`${name}, a 1-beat roll repeats the beat that ended at the nearest beat, and its release rejoins live at the end of the roll cycle`, () => { // C-1
+    const d = fdeck('continue'); const c = clickTrack({ frames: beat(30), periodFrames: P, anchorFrame: A });
+    feed(d, c.l, c.r, 0, beat(20.3)); d.rollDown(1);
+    const held = feed(d, c.l, c.r, beat(20.3), beat(23.6)); d.rollUp(1);
+    const end = beat(20), len = Math.round(P);
+    const clicks = clicksIn(held, beat(20.3));
+    expect(clicks.map(([, h]) => Math.round((h - 0.2) * 1000))).toEqual([19, 19, 19]); // the beat before the nearest beat, again and again
+    clicks.forEach(([pos], m) => expect(Math.abs(pos - (end + (m + 1) * len))).toBeLessThanOrEqual(1));
+    const cycleEnd = end + 4 * len; // the roll cycle under way at the release
+    const after = feed(d, c.l, c.r, beat(23.6), beat(27));
+    expect(after.l.subarray(cycleEnd - beat(23.6))).toEqual(c.l.subarray(cycleEnd, beat(27)));
+    expect(d.state()).toMatchObject({ mode: 'live', rollBeats: null, behindMs: 0 });
+  });
+  test(`${name}, continue carries on from the loop's end, a whole number of loops behind`, () => { // C-1
+    const d = fdeck('continue'); const l = twoTones(beat(40)), r = l.slice();
+    feed(d, l, r, 0, beat(20.1)); d.loopToggle(); feed(d, l, r, beat(20.1), beat(25)); d.loopToggle();
+    const out = feed(d, l, r, beat(25), beat(34));
+    const end = beat(20), len = Math.round(4 * P), cycleEnd = end + 2 * len; // the cycle under way at beat 25 ends near beat 28
+    expect(d.state()).toMatchObject({ mode: 'delayed', exiting: false });
+    expect(d.state().behindMs).toBeCloseTo((2 * len * 1000) / 48000, 6);
+    expect(out.l.subarray(cycleEnd - beat(25))).toEqual(l.subarray(cycleEnd - 2 * len, beat(34) - 2 * len)); // the input from the loop's end on, two loops late
+    expect(maxDelta(out.l)).toBeLessThan(maxDelta(l) * 1.3);
+  });
+  test(`${name}, halve and double keep the loop sounding without a jump, and loop off rejoins`, () => { // C-1
+    const d = fdeck(); const l = twoTones(beat(48)), r = l.slice();
+    feed(d, l, r, 0, beat(20.1)); d.loopToggle();
+    const out = new Float32Array(beat(44) - beat(20.1)); let from = beat(20.1);
+    const steps: [number, () => void][] = [[beat(21), () => d.halve()], [beat(23), () => d.double()], [beat(25.3), () => d.double()], [beat(33), () => d.loopToggle()]];
+    for (const [to, act] of steps) { out.set(feed(d, l, r, from, to).l, from - beat(20.1)); act(); from = to; }
+    out.set(feed(d, l, r, from, beat(44)).l, from - beat(20.1));
+    expect(maxDelta(out)).toBeLessThan(maxDelta(l) * 1.3);
+    expect(rmsDb(out.subarray(0, beat(33) - beat(20.1)))).toBeCloseTo(rmsDb(l.subarray(beat(20.1), beat(33))), 0);
+    expect(d.state()).toMatchObject({ mode: 'live', loopBeats: 8 });
+    expect(out.subarray(out.length - 4800)).toEqual(l.subarray(beat(44) - 4800, beat(44)));
+  });
+}
+test('random fractional grids and press times: every loop and roll is as loud as what came in, and live again within a cycle and 10 ms of loop off', () => { // C-1
+  let seed = 2026; const rand = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 2 ** 32; };
+  const SR = 48000; const l = twoTones(42 * SR), r = l.slice(); const inDb = rmsDb(l);
+  for (let k = 0; k < 40; k++) {
+    const P = (60 * SR) / (70 + 110 * rand()), g = { periodFrames: P, anchorFrame: 4 * SR * rand(), confident: true };
+    const roll = k % 4 === 3, beats = roll ? [1, 0.5, 0.25][k % 3]! : LOOP_BEATS[Math.floor(rand() * LOOP_BEATS.length)]!;
+    const len = Math.round(P * beats), end: LoopEnd = rand() < 0.5 ? 'rejoin' : 'continue';
+    const d = new LoopDeck({ sampleRate: SR }); d.setGrid(g); d.setLoopEnd(end);
+    if (!roll) { while (d.state().loopBeats > beats) d.halve(); while (d.state().loopBeats < beats) d.double(); }
+    const on = Math.round(SR * (8 + 4 * rand())), off = on + len + Math.round(2 * len * rand()) + 960;
+    const label = `${roll ? 'roll' : 'loop'} of ${beats} beat at ${((60 * SR) / P).toFixed(3)} BPM from frame ${g.anchorFrame.toFixed(3)}, ${end}, on at ${on}, off at ${off}`;
+    feed(d, l, r, 0, on); if (roll) d.rollDown(beats); else d.loopToggle();
+    const looped = feed(d, l, r, on, off);
+    expect(Math.abs(rmsDb(looped.l, 960) - inDb), label).toBeLessThan(3);
+    if (roll) d.rollUp(beats); else d.loopToggle();
+    let back = -1; // the end of the first block after which the deck no longer loops
+    for (let t = off; t < off + len + 480 + 4 * 128 && back < 0; t += 128) { feed(d, l, r, t, t + 128); if (d.state().mode !== 'loop' && d.state().mode !== 'roll') back = t + 128; }
+    expect(back, label).toBeGreaterThan(0);
+    expect(back - off, label).toBeLessThanOrEqual(len + 480 + 128);
+    const after = feed(d, l, r, back, back + 4800);
+    expect(Math.abs(rmsDb(after.l) - inDb), label).toBeLessThan(3);
+  }
 });

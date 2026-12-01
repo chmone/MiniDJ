@@ -156,3 +156,18 @@ test("each hop's onset strength goes to the onset ring as one frame: the strengt
   expect([...r.subarray(0, 4)]).toEqual([0, 1, 2, 3]); expect(r[n - 1]).toBe(n - 1);
   expect(l.every((s) => s >= 0)).toBe(true); expect(Math.max(...l)).toBeGreaterThan(0);
 });
+test('a loop on a grid the way the beat tracker reports one, a beat between whole frames, sounds and rejoins through the core', () => { // C-1
+  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const tap = tapIn(core);
+  const f = signalFeeder((i) => 0.25 * Math.sin((2 * Math.PI * 437.3 * i) / SR) + 0.1 * Math.sin((2 * Math.PI * 1234.5 * i) / SR));
+  const P = 23226.886125512272, len = Math.round(4 * P); // 124 BPM, as the tracker read it
+  core.handle({ t: 'input', ring: f.ring, inputRate: SR }); core.handle({ t: 'grid', grid: { periodFrames: P, anchorFrame: 557312.4, confident: true } });
+  const before = run(core, 10, f.feed); const liveDb = rmsDb(before.out, 5 * SR);
+  tap('loop_toggle'); const looping = run(core, 6, f.feed);
+  const s = states(looping.msgs).at(-1)!; expect(s.tempo).toBe(124); expect(s.tape).toMatchObject({ mode: 'loop', loopBeats: 4, exiting: false });
+  expect(Math.abs(rmsDb(looping.out, SR) - liveDb)).toBeLessThan(1); // the loop sounds as loud as live
+  let worst = 0; for (let i = SR; i < SR + len; i++) worst = Math.max(worst, Math.abs(looping.out[i]! - looping.out[i + len]!));
+  expect(worst).toBeLessThan(1e-5); // and repeats every 4 beats, rounded to a whole frame
+  tap('loop_toggle'); const after = run(core, 3, f.feed); // a cycle is 1.94 s
+  expect(states(after.msgs).at(-1)!.tape).toMatchObject({ mode: 'live', exiting: false, behindMs: 0 });
+  expect(Math.abs(rmsDb(after.out, 2.5 * SR) - liveDb)).toBeLessThan(1);
+});
