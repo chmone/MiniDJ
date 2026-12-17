@@ -497,6 +497,14 @@ These are the decisions taken on the owner's behalf while Build 1 was built (the
 41. **R-c-pr3:** The tunnel runner test gives a brand-new link up to 3 minutes to load, and its request through the tunnel up to 3 minutes, says why each load failed, and has 10 minutes in all (the step 67 minutes, the job 225), after Cloudflare's new links took 10 to 30 s in runs #109 to #111 and once more than 60 s; main's failed leg in run #111 was re-run once. *If wrong:* a run where Cloudflare is really down takes a few minutes longer to fail.
 42. **R-c-pr4:** MiniDJ still shows and copies a link as soon as cloudflared has registered it; checking first that the link opens is left for the next build, and the README and the checklist tell friends to wait a minute and reload. *If wrong:* a friend who opens the link in its first moments may see "cannot be reached" for up to a minute.
 
+**Look-ahead (0.2.1)**
+1. **R-la1:** The strip's arithmetic is `lookAheadMath.ts`, and a unit test fails when two script files differ only in case. *If wrong:* none worth naming.
+2. **R-la2:** During a rejoin loop the strip dims and keeps moving with the point it will return to; it holds still only after a "carry on" loop (the design was amended). *If wrong:* the strip shows the bars after the loop rather than freezing.
+3. **R-la3:** The runner's look-ahead test lets its tones end on their own and allows up to two stray 20 ms fragments in each silence check, printing them. *If wrong:* a delay shorter than 40 ms could pass unseen; any real delay fills every window.
+4. **R-la4:** The look-ahead runner test runs after "a cable remembered as the default …", and that test allows 5 s for Scream to become the default (MiniDJ's 2 s check plus 2 s). *If wrong:* the cause of Windows keeping the cable the default after the look-ahead test stays unknown.
+5. **R-la5:** Main's shutdown fix (pull request #3) was merged into the branch, not rebased onto, because the branch's history was already pushed. *If wrong:* one merge commit more in the history.
+6. **R-la6:** The input reader's fade-in of old samples after an input underrun (about -64 to -84 dBFS) is left for later. *If wrong:* a faint trace of earlier sound after a dropout of the cable.
+
 ---
 **Counts**
 - Step 0, preview follow-ups: 18
@@ -507,7 +515,8 @@ These are the decisions taken on the owner's behalf while Build 1 was built (the
 - Step 3, recording, settings, tray, key editor, Corner HUD import: 173
 - Step 4, updates and runner tests: 66
 - The controller's own rulings: 42
-- Total: 479
+- Look-ahead (0.2.1): 6
+- Total: 485
 
 **Notes**
 - The tape plan's rulings R5.1 to R5.9 are under Step 1, where the loops design keeps them.
