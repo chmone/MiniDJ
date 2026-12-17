@@ -3,6 +3,7 @@
 // captureStream, so the levels are read in Chromium only.
 import { expect, test, type Page } from '@playwright/test';
 import { startLiveFeed } from '../support/liveFeed';
+import { BEHIND_S } from '../../src/renderer/listen/liveEdge';
 import { launchRealChromium } from '../support/realChromium';
 
 type Listen = { player: string | null; playing: boolean; currentTime: number; stalls: number; levels: { leftDb440: number; rightDb620: number; leftDb620: number; rightDb440: number } | null; bytesPerSecond: number; latency: number | null };
@@ -288,13 +289,17 @@ test('after a short pause it plays on from where it paused', async ({ page }) =>
   try {
     await page.goto(feed.url); await page.getByTestId('listen-play').click(); await playing(page, 5000);
     await page.waitForTimeout(2000);
+    // How far behind a player sits rises by a second as each new piece of the stream arrives, then falls as it plays:
+    // pause near its low point, so that the 500 ms paused cannot take it past BEHIND_S (in CI run #196 Firefox was
+    // 4.51 s behind after the pause, against the 4.5 s this test used to require).
+    await expect.poll(async () => (await lag(page)) ?? 99, { timeout: 10000, intervals: [50] }).toBeLessThanOrEqual(3.4);
     const pausedAt = await page.evaluate(() => {
       const a = document.querySelector('audio')!; const w = window as unknown as { __seeks: number };
       w.__seeks = 0; a.addEventListener('seeking', () => { w.__seeks++; }); a.pause();
       return a.currentTime;
     });
     await page.waitForTimeout(500);
-    expect((await lag(page))!).toBeLessThanOrEqual(4.5);
+    expect((await lag(page))!).toBeLessThan(BEHIND_S); // the page leaves it alone: what this test is about
     await page.evaluate(() => document.querySelector('audio')!.play());
     await playing(page, 5000);
     await page.waitForTimeout(2000);
