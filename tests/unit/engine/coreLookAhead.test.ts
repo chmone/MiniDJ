@@ -60,3 +60,18 @@ test('after a tempo change with look-ahead on, the gate steps on the beats of wh
     expect(checked).toBeGreaterThan(10);
   }
 });
+test('after look-ahead is switched off and caught up, a tone that stops leaves silence: nothing from the tape comes back', () => { // Windows proofs run #116
+  // The runner's sequence at 48 kHz in 128-frame blocks: tone A, look-ahead on (the fallback grid), tone A stops, look-ahead off and
+  // the catch-up key, tone B for 4.5 s, then 10 s of silence. From 0.2 s after tone B stops nothing may be heard (below -60 dBFS).
+  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const ring = createRing(SR), w = new RingWriter(ring); let n = 0, on = true;
+  const feed = (k: number) => { const x = on ? sine(440, 0.25, k, SR, (2 * Math.PI * 440 * n) / SR) : new Float32Array(k); w.write(x, x, k); n += k; };
+  core.handle({ t: 'input', ring, inputRate: SR }); run(core, 1, feed); core.handle({ t: 'grid', grid: { periodFrames: 24000, anchorFrame: 1234, confident: false } }); run(core, 2.3, feed);
+  core.handle({ t: 'lookAhead', on: true }); expect(states(run(core, 6.5, feed).msgs).at(-1)!.tape.behindMs).toBe(4000);
+  on = false; run(core, 12.5, feed);
+  core.handle({ t: 'lookAhead', on: false }); core.handle({ t: 'action', ev: { id: 'catch_up', phase: 'down' } }); core.handle({ t: 'action', ev: { id: 'catch_up', phase: 'up' } });
+  expect(states(run(core, 0.1, feed).msgs).at(-1)!.tape).toMatchObject({ mode: 'live', behindMs: 0 });
+  on = true; const b = run(core, 4.5, feed).out; expect(rmsDb(b.subarray(b.length - 4800))).toBeGreaterThan(-20);
+  on = false; const { out } = run(core, 10, feed);
+  let peak = 0; for (let i = Math.round(0.2 * SR); i < out.length; i++) peak = Math.max(peak, Math.abs(out[i]!));
+  expect(peak).toBeLessThan(1e-3);
+});
