@@ -521,6 +521,86 @@ test('a routed app plays through MiniDJ', async () => {
   }
 });
 
+/** How much of a 20 ms-window recording of Scream must cover a measured stretch: all of it but one window. */
+const coversStretch = (r: GapRecording, ms: number) => Math.round(ms / r.windowMs) - 1;
+// Look-ahead, on the real cable and speakers: switched on, MiniDJ plays the routed tone 2 bars late (a steady tone has no
+// tempo, so 2 bars are 8 beats of 0.5 s, 4 s), so a tone that stops is still heard on Scream for 4 s; switched off and
+// caught up, it stops at once. Scream is recorded in 20 ms windows from 1.5 s before the tone stops. Each check keeps
+// 2 s from the 4 s end: heard until 2 s after the stop, silent from 6 s after it (with look-ahead off, from 2 s after
+// it). The heard check is timed from when the tone was asked to stop and the silent ones from when its process had
+// ended (the stricter of the two for each), and the silent ones must cover their whole stretch, so that none could pass
+// on a recording that missed it. A 20 ms window is far wider than the few tenths of a percent by which MiniDJ's tone can
+// be off 440 Hz on the runner (see onScreamLevel), so the windows measure MiniDJ's tone at 440 Hz.
+test('look-ahead on: a routed tone that stops plays on through MiniDJ for 2 bars (4 s without a tempo), then stops; off, it stops at once', async () => {
+  test.skip(!managed, 'the declined leg: MiniDJ may not use the cable');
+  test.setTimeout(150000);
+  const toneA = spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '120']);
+  let toneB: ChildProcess | null = null;
+  let h: AppHandle | null = null;
+  try {
+    say(`tone A started: ${await toneStarted(toneA)}`);
+    expect(onScream(440)).toBeGreaterThan(-45);
+    h = await launchApp({ executablePath: exe, env: { MINIDJ_ROUTED_APPS: 'minidj-helper.exe', MINIDJ_INPUT_MATCH: 'CABLE Output' } });
+    const app = h;
+    await expect.poll(async () => (await engineNow(app))?.input.status, { timeout: 30000 }).toBe('ok'); await expect.poll(() => probe440(app), { timeout: 15000 }).toBeGreaterThan(-45);
+    const lookAheadNow = async (label: string) => {
+      const e = await app.engineState();
+      say(`${label}: look-ahead ${JSON.stringify(e?.lookAhead && { bars: e.lookAhead.bars, frames: e.lookAhead.frames, grid: e.lookAhead.grid !== null })}; tape ${JSON.stringify(e?.tape && { mode: e.tape.mode, behindMs: e.tape.behindMs })}`);
+      return e;
+    };
+    expect((await lookAheadNow('before switching on'))?.lookAhead?.bars ?? 0).toBe(0);
+
+    // On: 2 bars, 4 s behind; then 5 s more, so that all 4 s behind are tone.
+    await app.main('__minidj.bus.command({ cmd: "setLookAhead", on: true })');
+    await expect.poll(async () => (await app.engineState())?.tape?.behindMs, { timeout: 10000 }).toBe(4000);
+    expect((await lookAheadNow('switched on'))?.lookAhead?.bars).toBe(2);
+    await sleep(5000);
+    const recording = runHelperAsync(['test', 'gaps', '--loopback', 'Scream', '--hz', '440', '--seconds', '14', '--window-ms', '20'], 60000, jobHelper);
+    await sleep(1500);
+    const killedAt = Date.now(); toneA.kill(); const aExited = await exitedWithin(toneA, 5000); const aEndedAt = Date.now();
+    say(`tone A asked to stop; ${aExited ? `its process ended ${aEndedAt - killedAt} ms later` : 'its process had not ended 5 s later'}`);
+    expect(aExited).toBe(true);
+    const r = await recording; expect(r.status).toBe(0);
+    const rec = r.json as GapRecording;
+    const heard = loudestBetween(rec, killedAt + 500, killedAt + 2000);
+    const silent = loudestBetween(rec, aEndedAt + 6000, aEndedAt + 9000);
+    const tail = longestSilence(rec, { fromMs: killedAt });
+    say(`look-ahead on, Scream from 3 s to 5.5 s after tone A stopped (20 ms windows, dB): ${levelsBetween(rec, killedAt + 3000, killedAt + 5500)}`);
+    say(`look-ahead on: the recording began ${killedAt - rec.startedAtMs} ms before the stop; heard 0.5 to 2 s after the stop: loudest ${heard.db.toFixed(1)} dB over ${heard.windows} windows; 6 to 9 s after: loudest ${silent.db.toFixed(1)} dB over ${silent.windows} windows; the tone played on for ${tail === null ? '(no silence after the stop)' : `${tail.startMs - killedAt} ms after the stop, then ${tail.lengthMs} ms of silence${tail.heardAgain ? ', then heard again' : ' to the end of the recording'}`}`);
+    expect(heard.db).toBeGreaterThan(-45);
+    expect(silent.windows).toBeGreaterThanOrEqual(coversStretch(rec, 3000)); expect(silent.db).toBeLessThanOrEqual(-45);
+
+    // Off, and caught up: a tone that stops is gone at once.
+    await app.main('__minidj.bus.command({ cmd: "setLookAhead", on: false })');
+    await app.dispatch({ id: 'catch_up', phase: 'down' }); await app.dispatch({ id: 'catch_up', phase: 'up' });
+    await expect.poll(async () => (await app.engineState())?.tape?.mode, { timeout: 5000 }).toBe('live');
+    expect((await lookAheadNow('switched off and caught up'))?.lookAhead?.bars ?? 0).toBe(0);
+    const b = spawnHelper(helper, ['test', 'tone', '--hz', '440', '--seconds', '120']); toneB = b;
+    say(`tone B started: ${await toneStarted(b)}`);
+    await expect.poll(() => probe440(app), { timeout: 30000 }).toBeGreaterThan(-45);
+    // Scream plays it, so that the silence measured below could have failed.
+    await expect.poll(() => onScreamLevelJob()).toBeGreaterThan(-30);
+    const recording2 = runHelperAsync(['test', 'gaps', '--loopback', 'Scream', '--hz', '440', '--seconds', '14', '--window-ms', '20'], 60000, jobHelper);
+    await sleep(1500);
+    const killedAt2 = Date.now(); b.kill(); const bExited = await exitedWithin(b, 5000); const bEndedAt = Date.now();
+    say(`tone B asked to stop; ${bExited ? `its process ended ${bEndedAt - killedAt2} ms later` : 'its process had not ended 5 s later'}`);
+    expect(bExited).toBe(true);
+    const r2 = await recording2; expect(r2.status).toBe(0);
+    const rec2 = r2.json as GapRecording;
+    const before2 = loudestBetween(rec2, rec2.startedAtMs, killedAt2);
+    const silent2 = loudestBetween(rec2, bEndedAt + 2000, bEndedAt + 9000);
+    const tail2 = longestSilence(rec2, { fromMs: rec2.startedAtMs });
+    say(`look-ahead off, Scream from 0.3 s before tone B stopped to 1 s after (20 ms windows, dB): ${levelsBetween(rec2, killedAt2 - 300, killedAt2 + 1000)}`);
+    say(`look-ahead off: the recording began ${killedAt2 - rec2.startedAtMs} ms before the stop; before the stop: loudest ${before2.db.toFixed(1)} dB over ${before2.windows} windows; 2 to 9 s after: loudest ${silent2.db.toFixed(1)} dB over ${silent2.windows} windows; the tone played on for ${tail2 === null ? '(no silence)' : `${tail2.startMs - killedAt2} ms after the stop`}`);
+    expect(silent2.windows).toBeGreaterThanOrEqual(coversStretch(rec2, 7000)); expect(silent2.db).toBeLessThanOrEqual(-45);
+    h = null; await app.close();
+  } finally {
+    await closeLeftOpen(h);
+    toneA.kill();
+    toneB?.kill();
+  }
+});
+
 /** The routed tone player of the test below: a copy of the job's helper under a name of its own. */
 const TONE_EXE = 'minidj-e2e-tone.exe';
 /** The routed player of the crash test below, likewise. */
