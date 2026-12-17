@@ -107,6 +107,40 @@ These keys sit on the Enter layer: hold keypad Enter, then press the key. The RE
 - [ ] **29. The key guide and the HUD's effects line.** The key guide's third line (vermilion, under each key's grey line) is readable at your display scaling, and nothing in the guide is cut off. Its foot reads "Grey line: hold * · Vermilion line: hold Enter". Switch to the compact view and start a loop and an effect: the last line adds them (for example `PLAYING · LOOP 4  ECHO`).
   Note: ____________________
 
+## Look-ahead
+
+Look-ahead plays the song a few bars late and shows the coming bars on a strip. Use real songs. The README explains it.
+
+- [ ] **29a. Switching on in the middle of a song.** Play a song with a clear beat. Right-click the HUD and choose "Look-ahead on / off". The HUD grows upward and a strip appears. The last bars play once more, and the repeat lands on the beat, with no click. Then the song goes on, a few bars late. Do the same on a song with no tempo shown: it should repeat at once, with no click.
+  Note: ____________________
+
+- [ ] **29b. Seeing a drop before you hear it.** Switch look-ahead on, on a song with a drop. Watch the strip: you should see the drop come in from the right before you hear it. Hold Enter with `7` (the low-pass sweep) so that the sweep ends as the drop is heard. Can you time it? Write down how well it worked.
+  Note: ____________________
+
+- [ ] **29c. A loop with look-ahead on.** Switch it on, then hold Enter and press `4`. The strip dims and keeps still while the loop plays. End the loop: the music goes on at the look-ahead point, with no jump and no click, and the strip moves again.
+  Note: ____________________
+
+- [ ] **29d. Switching off.** Switch look-ahead off. The strip goes away and the HUD goes back down. The music does not jump at once. It catches up in the next quiet moment, such as the gap between two songs, with no click. (If Spotify's Crossfade setting is on there may be no gap; write that down.)
+  Note: ____________________
+
+- [ ] **29e. The Catch up key.** Switch it on, wait for the repeat, then press Enter and `-`. The music jumps to where the song is now, with no click, and look-ahead is off. Pause Spotify while it is on: the music goes on for the length you chose before it stops. Does the README say so clearly?
+  Note: ____________________
+
+- [ ] **29f. 1, 2 and 4 bars.** In the settings window, under Loops and effects, choose 1 bar, then 2, then 4. Each time, switch look-ahead on. The music is that many bars late: about 2, 4 and 8 seconds at 120 BPM. A new length changes nothing while look-ahead is already on.
+  Note: ____________________
+
+- [ ] **29g. The strip over a game.** Put a game in front. At your usual HUD opacity, can you read the strip: bass, mids, highs, the white line, the bar lines? Write down anything you cannot read.
+  Note: ____________________
+
+- [ ] **29h. Go Live with look-ahead on.** Start Go Live, then switch look-ahead on. Your friends hear what you hear, late, and the sound has no hole or click. Switch it off: they hear the catch-up the same way you do.
+  Note: ____________________
+
+- [ ] **29i. Growing and shrinking.** Switch look-ahead on and off in the large and the compact view, with the HUD in the bottom right and the bottom left. The HUD grows upward and goes back down, and its bottom edge does not move. Drag it somewhere else while it is on, switch it off and on again: it does not jump.
+  Note: ____________________
+
+- [ ] **29j. It starts off.** Switch it on and quit MiniDJ. Start it again: look-ahead is off, and the menu shows it off.
+  Note: ____________________
+
 ## The settings window
 
 - [ ] **30. Open the settings window.** Choose Settings… in the tray menu: a window titled "MiniDJ settings" opens, in MiniDJ's look, with its sections down the left (Keys, Feel, Sound, Apps, Recording, Loops and effects, Go Live, General, About). Close it, then open it from the top of the HUD's right-click menu. Everything should be readable at your display scaling, you can make the window bigger and smaller, and the music never stops.
