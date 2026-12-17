@@ -135,10 +135,13 @@ Look-ahead plays the song a few bars late and shows the coming bars on a strip. 
 - [ ] **29h. Go Live with look-ahead on.** Start Go Live, then switch look-ahead on. Your friends hear what you hear, late, and the sound has no hole or click. Switch it off: they hear the catch-up the same way you do.
   Note: ____________________
 
-- [ ] **29i. Growing and shrinking.** Switch look-ahead on and off in the large and the compact view, with the HUD in the bottom right and the bottom left. The HUD grows upward and goes back down, and its bottom edge does not move. Drag it somewhere else while it is on, switch it off and on again: it does not jump.
+- [ ] **29i. Growing and shrinking.** Switch look-ahead on and off in the large and the compact view, with the HUD in the bottom right and the bottom left. The HUD grows upward and goes back down, and its bottom edge does not move. Drag it somewhere else while it is on, switch it off and on again: it does not jump. Drag it to the top of the screen and switch look-ahead on and off: it comes back to where you left it.
   Note: ____________________
 
 - [ ] **29j. It starts off.** Switch it on and quit MiniDJ. Start it again: look-ahead is off, and the menu shows it off.
+  Note: ____________________
+
+- [ ] **29k. The brake and the gate on the next song.** Switch look-ahead on, and leave it on into the next song, one with another tempo. Press the brake (Enter and `.`), then press it again: the music comes back on a beat of what you hear. Then choose the Gate (Enter and `/`) and hold Enter and `*`: its chops keep to the beat you hear.
   Note: ____________________
 
 ## The settings window
