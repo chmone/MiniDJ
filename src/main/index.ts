@@ -19,6 +19,7 @@ import { captureConsole, LogFile } from './logFile';
 import { allowPermissionCheck, allowPermissionRequest } from './permissions';
 import { QuitState } from './quitState';
 import { asksToQuit } from './secondLaunch';
+import { SessionEndCable } from './sessionEndCable';
 import { attachRouting, giveBackForQuit, RoutingManager, type MicAccess } from './routing';
 import { SettingsStore } from './settingsStore';
 import { ShutdownSteps } from './shutdown';
@@ -261,27 +262,37 @@ function start(): void {
       requestQuit: () => quitAfterSteps('restart'),
     });
     // When Windows ends the session (shutdown, restart, sign-out) no shutdown step runs, and the app is
-    // ended soon after: a cable MiniDJ may use and that may be on is switched off at once, waiting at
-    // most SESSION_END_LIMIT_MS for the helper; then a recording under way ends with everything recorded
-    // in its header. Every window hears the end of the session; once is enough.
-    let sessionEnded = false;
+    // ended soon after: a cable MiniDJ may use and that may be on is switched off, waiting at most
+    // SESSION_END_LIMIT_MS for the helper; then a recording under way ends with everything recorded in its
+    // header. The cable is switched off already at the shutdown request, while Windows still lets the
+    // helper start, and once more at the end of the session (see SessionEndCable). Every window hears
+    // each event; once per request, and once at the end, is enough.
+    const sessionEndCable = new SessionEndCable();
     // Set once routing runs (only when MiniDJ may use the cable).
     let cableMayBeOn = (): boolean => false;
     // Set once the recorder is made (below).
     let endRecording = (): void => {};
-    app.on('browser-window-created', (_e, win) => win.on('session-end', () => {
-      if (sessionEnded) return;
-      sessionEnded = true;
-      // Updates: the end of the session never installs one. This only turns installing at quit off, and may log
-      // a line: written with the lines below.
-      updates.beforeQuit('session-end');
-      if (helper && cableMayBeOn()) {
-        const r = switchCableOffNow(helper);
-        log.write('info', `The session is ending: the cable was switched off (helper exit ${r.code ?? 'none'}, ${Math.round(r.ms)} ms)`);
-      }
-      endRecording();
-      log.flushSync();
-    }));
+    const cableOffForSessionEnd = (why: string): void => {
+      if (!helper || !cableMayBeOn()) return;
+      const r = switchCableOffNow(helper);
+      log.write('info', `${why}: the cable was switched off (helper exit ${r.code ?? 'none'}, ${Math.round(r.ms)} ms)`);
+    };
+    app.on('browser-window-created', (_e, win) => {
+      win.on('query-session-end', () => {
+        if (!sessionEndCable.atRequest()) return;
+        cableOffForSessionEnd('Windows asked to end the session');
+        log.flushSync();
+      });
+      win.on('session-end', () => {
+        if (!sessionEndCable.atEnd()) return;
+        // Updates: the end of the session never installs one. This only turns installing at quit off, and may log
+        // a line: written with the lines below.
+        updates.beforeQuit('session-end');
+        cableOffForSessionEnd('The session is ending');
+        endRecording();
+        log.flushSync();
+      });
+    });
     // ---- Recording, and the test seams for message boxes and for what MiniDJ opens. ----
     // The recorder is made before the engine keeper: each new engine window starts with the session it
     // goes on recording into. A recording that cannot start gives its reason (shown in the settings
