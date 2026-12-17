@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { firstHeard, loudestBetween, longestSilence, type GapRecording } from '../../support/gaps';
+import { firstHeard, loudestBetween, longestSilence, quietestBetween, type GapRecording } from '../../support/gaps';
 const rec = (levels: number[], startedAtMs = 1000): GapRecording => ({ startedAtMs, windowMs: 20, toneDb: levels });
 const heard = (n: number) => Array(n).fill(-12); const quiet = (n: number) => Array(n).fill(-200);
 test('the longest run of quiet windows after a moment, and whether the tone came back', () => {
@@ -29,4 +29,12 @@ test('the loudest window between two moments, and how many windows start there',
   expect(loudestBetween(rec([-200, -12]), 1000, 1000)).toEqual({ db: -Infinity, windows: 0 });
   expect(loudestBetween(rec([Number.NaN, -90]), 1000, 1040)).toEqual({ db: -90, windows: 2 });
   expect(loudestBetween(rec([-12, -200, -200]), 1010, 1060)).toEqual({ db: -200, windows: 2 });
+});
+test('the quietest window between two moments, leaving out the quietest few, and how many windows start there', () => {
+  expect(quietestBetween(rec([-200, -12, -20, -15]), 1020, 1080)).toEqual({ db: -20, windows: 3 });
+  expect(quietestBetween(rec([-12, -80, -20, -15]), 1000, 1080, 1)).toEqual({ db: -20, windows: 4 });
+  expect(quietestBetween(rec([-12, -80, -90, -15]), 1000, 1080, 1)).toEqual({ db: -80, windows: 4 });
+  expect(quietestBetween(rec([-12, Number.NaN, -15]), 1000, 1060)).toEqual({ db: -Infinity, windows: 3 });
+  expect(quietestBetween(rec([-12, -15]), 1000, 1000)).toEqual({ db: Infinity, windows: 0 });
+  expect(quietestBetween(rec([-12]), 1000, 1020, 1)).toEqual({ db: Infinity, windows: 1 });
 });
