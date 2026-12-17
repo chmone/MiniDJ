@@ -1,11 +1,14 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent, type ReactNode, type Ref } from 'react';
 import type { UiBridge } from '../../preload/ui';
 import { FILTER_POS_LIMIT, MUSIC_EQ_LIMIT_DB } from '../../shared/music';
+import { LOOK_AHEAD_GROWTH_PX, lookAheadOn } from '../../shared/lookAhead';
 import type { AppEngineState, AppState } from '../../shared/state';
 import {
   BADGE_COLOUR, badgeText, compactStatus, ENGINE_STOPPED_TEXT, formatDb, formatFilter, formatGain, formatTempo, fxLine, LADDER_SIDE_SEGMENTS, ladderLit, liveMark, meterFraction,
   meterSegmentsLit, METER_SEGMENTS, recMark, STATUS_COLOUR, statusText, withRec, type LiveMark,
 } from './format';
+import { LookAheadStrip } from './LookAheadStrip';
+import type { ColumnStore } from './lookAheadStrip';
 
 type View = 'compact' | 'large';
 
@@ -230,7 +233,7 @@ function useDrag(bridge: UiBridge) {
   };
 }
 
-export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView: View }) {
+export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView: View; columns?: ColumnStore }) {
   const s = p.state;
   const view: View = s?.hud.view ?? p.fallbackView;
   const L = LAYOUT[view];
@@ -240,6 +243,9 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
   const status = s ? statusText(s) : 'STARTING';
   const drag = useDrag(p.bridge);
   const music = engine?.music;
+  // Look-ahead on: a strip below the header, and everything under the header moves down to make room.
+  const lookAhead = lookAheadOn(engine);
+  const shift = lookAhead ? LOOK_AHEAD_GROWTH_PX[view] : 0;
   const titleShort = view === 'compact' && badge !== null && badge.length > LONG_BADGE_CHARS;
   // The loop, the effects and the tempo show only while the music flows: a stopped or silent engine's are no
   // longer true, and STARTING and AUDIO STOPPED always show whole in the compact line.
@@ -296,7 +302,12 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
         {view === 'large' ? '↙' : '↗'}
       </button>
       {/* The first rule is the band's lower edge, from side to side; the others are inset. */}
-      {L.rules.map((y, i) => <div key={y} className="el rule" style={{ top: y, left: i === 0 ? 0 : L.ruleInset, right: i === 0 ? 0 : L.ruleInset }} />)}
+      <div className="el rule" style={{ top: L.rules[0], left: 0, right: 0 }} />
+      {lookAhead && engine && <LookAheadStrip view={view} engine={engine} columns={p.columns} />}
+
+      {/* Everything below the header; it moves down by the strip's height while look-ahead is on. Its children keep their coordinates. */}
+      <div className="el" data-testid="hud-below" style={{ left: 0, right: 0, top: shift, height: 0 }}>
+      {L.rules.slice(1).map((y) => <div key={y} className="el rule" style={{ top: y, left: L.ruleInset, right: L.ruleInset }} />)}
 
       {view === 'large' && (
         <>
@@ -346,6 +357,7 @@ export function Hud(p: { state: AppState | null; bridge: UiBridge; fallbackView:
           {!mark && !rec.on && <Text right={L.width - L.rows.valueX} y={SOURCE.footerY} size={11} colour="var(--legend)" testId="footer-hint">DRAG  •  RIGHT-CLICK SETTINGS</Text>}
         </>
       )}
+      </div>
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { AppCommand } from '../main/bus';
 import type { UiKey } from '../main/keys/focusedKeySource';
 import type { ActionEvent } from '../shared/actions';
+import type { ColumnBatch } from '../shared/lookAhead';
 import type { Settings } from '../shared/settings';
 import type { SettingsInfo } from '../shared/settingsInfo';
 import type { AppState } from '../shared/state';
@@ -14,6 +15,8 @@ export interface GuideKey { key: string; label: string }
 
 export interface UiBridge {
   onState(cb: (s: AppState) => void): void;
+  /** The HUD: each batch of band columns for the look-ahead strip, as the engine reports them. */
+  onColumns(cb: (b: ColumnBatch) => void): void;
   onGuide(cb: (keys: GuideKey[]) => void): void;
   /** The settings window: the full settings, when its page loads and on every change. */
   onSettings(cb: (s: Settings) => void): void;
@@ -30,6 +33,7 @@ export interface UiBridge {
 
 const bridge: UiBridge = {
   onState: (cb) => void ipcRenderer.on('ui:state', (_e, s: AppState) => cb(s)),
+  onColumns: (cb) => void ipcRenderer.on('ui:columns', (_e, b: ColumnBatch) => cb(b)),
   onGuide: (cb) => void ipcRenderer.on('ui:guide', (_e, keys: GuideKey[]) => cb(keys)),
   onSettings: (cb) => void ipcRenderer.on('ui:settings', (_e, s: Settings) => cb(s)),
   onInfo: (cb) => void ipcRenderer.on('ui:info', (_e, i: SettingsInfo) => cb(i)),
