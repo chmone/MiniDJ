@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { hudSize, keepOnScreen, placeGuide, placeHud, resizeKeepingCorner, savedPosition } from '../../../src/main/hudPlacement'; import { DEFAULT_SETTINGS } from '../../../src/shared/settings';
+import { followLookAheadBounds, hudSize, keepOnScreen, placeGuide, placeHud, resizeKeepingCorner, savedPosition } from '../../../src/main/hudPlacement'; import { DEFAULT_SETTINGS } from '../../../src/shared/settings';
 const one = [{ x: 0, y: 0, width: 1920, height: 1080 }]; const two = [...one, { x: 1920, y: 0, width: 2560, height: 1440 }];
 test('default is bottom right of the first display', () => { expect(placeHud(DEFAULT_SETTINGS.hud, one)).toEqual({ x: 1920 - 366 - 24, y: 1080 - 306 - 70, width: 366, height: 306 }); });
 test('bottom left and the second monitor are honoured', () => { expect(placeHud({ ...DEFAULT_SETTINGS.hud, corner: 'bottom-left', monitor: 1, view: 'compact' }, two)).toEqual({ x: 1920 + 24, y: 1440 - 154 - 70, width: 240, height: 154 }); });
@@ -59,4 +59,17 @@ test('a position saved while look-ahead is on brings the window back with the sa
   const back = placeHud({ ...DEFAULT_SETTINGS.hud, ...saved }, one); expect(back.y + back.height).toBe(dropped.y + dropped.height);
   expect(placeHud({ ...DEFAULT_SETTINGS.hud, ...saved }, one, true)).toEqual(dropped);
   expect(savedPosition({ x: 24, y: 856, width: 240, height: 154 }, 'compact', false)).toEqual({ x: 24, y: 856 });
+});
+test('look-ahead on then off near the top of the screen puts the HUD back where it was', () => { // whole-step review, finding 7
+  const at = { x: 1530, y: 10, width: 366, height: 306 };
+  const grown = followLookAheadBounds(at, 'large', 'bottom-right', one[0]!, true, null);
+  expect(grown).toEqual({ x: 1530, y: 0, width: 366, height: 378 }); // clamped to the top: the bottom edge moved down
+  expect(followLookAheadBounds(grown, 'large', 'bottom-right', one[0]!, false, { before: at, after: grown })).toEqual(at);
+  // Moved since it grew (or no record): the bottom edge stays where it is.
+  const moved = { ...grown, y: 100 };
+  expect(followLookAheadBounds(moved, 'large', 'bottom-right', one[0]!, false, { before: at, after: grown })).toEqual({ x: 1530, y: 172, width: 366, height: 306 });
+  expect(followLookAheadBounds(grown, 'large', 'bottom-right', one[0]!, false, null)).toEqual({ x: 1530, y: 72, width: 366, height: 306 });
+  // A record from another view (switched while on) is not used.
+  const compactAt = { x: 1656, y: 10, width: 240, height: 154 };
+  expect(followLookAheadBounds(grown, 'large', 'bottom-right', one[0]!, false, { before: compactAt, after: grown })).toEqual({ x: 1530, y: 72, width: 366, height: 306 });
 });

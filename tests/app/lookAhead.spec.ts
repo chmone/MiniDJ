@@ -104,3 +104,23 @@ test('look-ahead: the settings keep the length but not the switch', async () => 
     expect(await sizeOf(h)).toEqual([366, 306]);
   } finally { await h.close(); }
 });
+
+test('look-ahead: on then off near the top of the screen puts the HUD back where it was', async () => { // whole-step review, finding 7
+  test.setTimeout(90000);
+  const h = await launchApp({ fakeCapture: wav }); const get = la(h);
+  try {
+    await ready(h); await h.windowByPath('/hud/');
+    await expect.poll(() => sizeOf(h)).toEqual([366, 306]);
+    const top = await h.app.evaluate(({ screen }) => screen.getPrimaryDisplay().workArea.y);
+    await h.main(`${HUD}.setPosition(${HUD}.getBounds().x, ${top + 10})`);
+    await expect.poll(async () => (await bounds(h)).y).toBe(top + 10);
+    const before = await bounds(h);
+    await h.main('__minidj.bus.command({ cmd: "setLookAhead", on: true })');
+    await expect.poll(async () => (await get())?.bars, { timeout: 10000 }).toBe(2);
+    // Grown 72 px but kept on the screen: its top is at the screen's top, so its bottom edge moved down.
+    await expect.poll(() => bounds(h), { timeout: 10000 }).toEqual({ ...before, y: top, height: 378 });
+    await h.main('__minidj.bus.command({ cmd: "setLookAhead", on: false })');
+    await expect.poll(async () => (await get())?.bars, { timeout: 5000 }).toBe(0);
+    await expect.poll(() => bounds(h), { timeout: 5000 }).toEqual(before);
+  } finally { await h.close(); }
+});

@@ -71,6 +71,22 @@ export function resizeKeepingCorner(current: Rect, to: 'compact' | 'large', corn
   return inside({ x, y, ...size }, display);
 }
 
+const sameRect = (a: Rect, b: Rect) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
+/**
+ * The window's bounds when look-ahead goes on (grown upward from its anchored bottom corner, kept on
+ * `display`) or off (shrunk back the same way). Growing near the top of the display moves the bottom edge
+ * down; so, going off, a window still exactly where growing put it (`grown.after`) goes back to where it was
+ * before (`grown.before`), if that has the size it now needs.
+ */
+export function followLookAheadBounds(current: Rect, view: 'compact' | 'large', corner: Corner, display: Rect, on: boolean, grown: { before: Rect; after: Rect } | null): Rect {
+  if (!on && grown !== null && sameRect(current, grown.after)) {
+    const size = hudSize(view, false);
+    if (grown.before.width === size.width && grown.before.height === size.height) return { ...grown.before };
+  }
+  return resizeKeepingCorner(current, view, corner, display, on);
+}
+
 /** `r` unchanged if MIN_VISIBLE_PX of it shows on some display, else moved the shortest way until it does. */
 export function keepOnScreen(r: Rect, displays: Rect[]): Rect {
   if (displays.length === 0 || displays.some((d) => showsOn(r, d))) return r;

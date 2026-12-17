@@ -9,7 +9,7 @@ import { liveMenuItems } from '../stream/liveMenu';
 import type { QuitState } from '../quitState';
 import { insertBeforeQuit, updateMenuItem, type UpdateMenuItem, type UpdateSource } from '../update/updateMenu';
 import { monitorLabels } from '../settingsInfoFeed';
-import { keepOnScreen, placeGuide, placeHud, resizeKeepingCorner, savedPosition, type Rect } from '../hudPlacement';
+import { followLookAheadBounds, keepOnScreen, placeGuide, placeHud, resizeKeepingCorner, savedPosition, type Rect } from '../hudPlacement';
 import { GUIDE_SIZE, GuideWindow } from './guideWindow';
 import { IS_WINDOWS, uiWindowOptions, type UiLink } from './uiLink';
 
@@ -111,6 +111,8 @@ export class HudWindow extends EventEmitter {
   private settings: Settings;
   private shown = true;
   private lookAhead = false;
+  /** Where the window was before look-ahead grew it, and where growing put it. */
+  private grown: { before: Rect; after: Rect } | null = null;
   private readonly guide: GuideWindow;
 
   constructor(private readonly bus: Bus, private readonly link: UiLink, settings: Settings, private readonly quit: QuitState, private readonly updates: UpdateSource | null = null) {
@@ -175,14 +177,21 @@ export class HudWindow extends EventEmitter {
     if (hud.guide !== prev.guide) this.syncGuide();
   }
 
-  /** The strip appears or goes: the window grows or shrinks upward from its anchored corner. Nothing is saved: the bottom edge is the same. */
+  /**
+   * The strip appears or goes: the window grows or shrinks upward from its anchored corner. Nothing is saved:
+   * the bottom edge is the same, unless growing near the top of the display moved it; then shrinking puts the
+   * window back where it was, if it has not moved since.
+   */
   private followLookAhead(on: boolean): void {
     if (on === this.lookAhead) return;
     this.lookAhead = on;
     if (!this.alive) return;
     const bounds = this.win.getBounds();
     const { view, corner } = this.settings.hud;
-    this.moveTo(resizeKeepingCorner(rect(bounds), view, corner, rect(screen.getDisplayMatching(bounds).workArea), on));
+    const grown = this.grown;
+    this.grown = null;
+    this.moveTo(followLookAheadBounds(rect(bounds), view, corner, rect(screen.getDisplayMatching(bounds).workArea), on, grown));
+    if (on) this.grown = { before: rect(bounds), after: rect(this.win.getBounds()) };
   }
 
   private moveTo(r: Rect): void {
