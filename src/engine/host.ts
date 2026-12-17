@@ -351,7 +351,7 @@ export async function startEngine(
       case 'test:restoreInput': if (opts.testMode) capture.restore(); return;
       // As if the audio device in use reported an error (the context's own `error` event).
       case 'test:outputError': if (opts.testMode) ctx.dispatchEvent(new Event('error')); return;
-      case 'tape': tape = { loopEnd: c.loopEnd, holdLatch: c.holdLatch }; toCore({ t: 'tape', ...tape }); return;
+      case 'tape': tape = { loopEnd: c.loopEnd, holdLatch: c.holdLatch, lookAheadBars: c.lookAheadBars }; toCore({ t: 'tape', ...tape }); return;
       case 'stream': streamCommand(c.kbps); return;
       case 'steps': steps = c.steps; toCore({ t: 'steps', steps }); return;
       case 'output': output.choose(typeof c.label === 'string' && c.label !== '' ? c.label : null); return;

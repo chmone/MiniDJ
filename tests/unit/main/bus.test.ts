@@ -378,3 +378,8 @@ test('the update commands are only announced', () => {
   bus.command({ cmd: 'checkForUpdates' }); bus.command({ cmd: 'restartToUpdate' });
   expect(seen).toEqual([{ cmd: 'checkForUpdates' }, { cmd: 'restartToUpdate' }]); expect(settings).toBe(0); expect(store.get()).toEqual(before);
 });
+test('setLookAhead is announced and changes no setting; a malformed one is ignored', () => {
+  const bus = new Bus(testStore()); const commands: AppCommand[] = []; bus.on('command', (c: AppCommand) => commands.push(c)); const before = bus.currentSettings;
+  bus.command({ cmd: 'setLookAhead', on: true }); bus.command({ cmd: 'setLookAhead', on: 'yes' } as never);
+  expect(commands).toEqual([{ cmd: 'setLookAhead', on: true }]); expect(bus.currentSettings).toEqual(before);
+});

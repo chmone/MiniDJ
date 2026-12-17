@@ -1,5 +1,6 @@
 import type { FxState } from '../dsp/fx/musicFx';
 import type { LoopDeckState } from '../dsp/loopDeck';
+import type { LookAheadState } from './lookAhead';
 import type { LiveState, StreamSettings } from './stream';
 
 // Streaming (Go Live): the live state's types live in ./stream.
@@ -32,6 +33,8 @@ export interface EngineState {
   tempo?: number | null;
   tape?: LoopDeckState;
   fx?: FxState;
+  /** Look-ahead (absent until an engine that has it reports). */
+  lookAhead?: LookAheadState;
 }
 
 /**

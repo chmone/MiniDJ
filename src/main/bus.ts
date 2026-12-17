@@ -31,6 +31,8 @@ export type AppCommand =
   | { cmd: 'quit' }
   // The tape: what a loop's end does, and whether hold effects latch.
   | { cmd: 'setLoopEnd'; end: LoopEnd }
+  /** Look-ahead on or off: announced only, nothing is saved. */
+  | { cmd: 'setLookAhead'; on: boolean }
   | { cmd: 'setHoldLatch'; on: boolean }
   // The settings window and recording.
   | { cmd: 'patchSettings'; patch: SettingsPatch }
@@ -377,6 +379,7 @@ function settingsPatch(c: AppCommand): ((s: Settings) => void) | { patch: unknow
     case 'setHudPosition': return isFiniteNumber(c.x) && isFiniteNumber(c.y) && isIndex(c.monitor) ? (s) => { s.hud.x = c.x; s.hud.y = c.y; s.hud.monitor = c.monitor; } : 'ignore';
     case 'showGuide': return isBool(c.show) ? (s) => { s.hud.guide = c.show; } : 'ignore';
     case 'setLoopEnd': return isLoopEnd(c.end) ? (s) => { s.loopEnd = c.end; } : 'ignore';
+    case 'setLookAhead': return isBool(c.on) ? null : 'ignore';
     case 'setHoldLatch': return isBool(c.on) ? (s) => { s.holdLatch = c.on; } : 'ignore';
     // Streaming (Go Live).
     case 'goLive': return c.wifiOnly === undefined || isBool(c.wifiOnly) ? null : 'ignore';

@@ -20,6 +20,8 @@ export const LOOP_ENDS = ['rejoin', 'continue'] as const;
 export type LoopEnd = (typeof LOOP_ENDS)[number];
 export const isLoopEnd = (v: unknown): v is LoopEnd => LOOP_ENDS.includes(v as LoopEnd);
 
+import { DEFAULT_LOOK_AHEAD_BARS, isLookAheadBars, type LookAheadBars } from './lookAhead';
+
 export interface Settings {
   version: 2;
   hud: { view: 'compact' | 'large'; x: number | null; y: number | null; monitor: number; corner: 'bottom-left' | 'bottom-right'; opacity: number; guide: boolean };
@@ -33,6 +35,8 @@ export interface Settings {
   loopEnd: LoopEnd;
   /** A quick double press keeps a hold effect on until the next press. */
   holdLatch: boolean;
+  /** How far behind Spotify look-ahead plays, in bars. Whether it is on is never saved. */
+  lookAhead: { bars: LookAheadBars };
   feel: Feel;
   routedApps: string[];
   /** Whether the routed apps are sent through the cable into MiniDJ. */
@@ -80,6 +84,7 @@ export const DEFAULT_SETTINGS: Settings = deepFreeze<Settings>({
   },
   loopEnd: 'rejoin',
   holdLatch: false,
+  lookAhead: { bars: DEFAULT_LOOK_AHEAD_BARS },
   feel: { ...DEFAULT_FEEL },
   routedApps: ['Spotify.exe'],
   routingOn: true,
@@ -179,6 +184,7 @@ export function sanitizeSettings(raw: unknown): Settings {
     musicEnterKeys,
     loopEnd: oneOf(r.loopEnd, LOOP_ENDS, d.loopEnd),
     holdLatch: bool(r.holdLatch, d.holdLatch),
+    lookAhead: { bars: isRecord(r.lookAhead) && isLookAheadBars(r.lookAhead.bars) ? r.lookAhead.bars : d.lookAhead.bars },
     feel: {
       tapSeconds: num(feel.tapSeconds, d.feel.tapSeconds, 0.01, 0.5),
       holdDelaySeconds: num(migrate && feel.holdDelaySeconds === 0.35 ? d.feel.holdDelaySeconds : feel.holdDelaySeconds, d.feel.holdDelaySeconds, 0.1, 2),

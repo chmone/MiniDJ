@@ -7,6 +7,7 @@ import type { RingHandles } from '../shared/ring';
 import {
   FILTER_POS_LIMIT, MUSIC_EQ_LIMIT_DB, MUSIC_GAIN_MAX_DB, MUSIC_GAIN_MIN_DB,
 } from '../shared/music';
+import { DEFAULT_LOOK_AHEAD_BARS, isLookAheadBars, type LookAheadBars } from '../shared/lookAhead';
 import { clamp } from '../shared/math';
 import type { MusicState } from '../shared/state';
 import { STREAM_KBPS, type StreamKbps } from '../shared/stream';
@@ -83,7 +84,7 @@ function parseMusicSettings(m: Record<string, unknown>): MusicSettings {
 
 /** Field by field: carry on only when it says so, latch only when it is true. */
 function parseTapeSettings(t: Record<string, unknown>): TapeSettings {
-  return { loopEnd: t.loopEnd === 'continue' ? 'continue' : 'rejoin', holdLatch: t.holdLatch === true };
+  return { loopEnd: t.loopEnd === 'continue' ? 'continue' : 'rejoin', holdLatch: t.holdLatch === true, lookAheadBars: isLookAheadBars(t.lookAheadBars) ? t.lookAheadBars : DEFAULT_LOOK_AHEAD_BARS };
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -91,8 +92,8 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 /** What a loop's end does and whether hold effects latch: the engine starts with them and is told when they change. */
-export interface TapeSettings { loopEnd: LoopEnd; holdLatch: boolean }
-export const DEFAULT_TAPE: TapeSettings = { loopEnd: 'rejoin', holdLatch: false };
+export interface TapeSettings { loopEnd: LoopEnd; holdLatch: boolean; lookAheadBars: LookAheadBars }
+export const DEFAULT_TAPE: TapeSettings = { loopEnd: 'rejoin', holdLatch: false, lookAheadBars: DEFAULT_LOOK_AHEAD_BARS };
 
 /** The core reports its state each time this many frames have been processed. */
 export const STATE_INTERVAL_FRAMES = 1024;

@@ -112,7 +112,7 @@ test('releaseAll lets go of a held roll, held and latched effects and the extra 
   tap('loop_toggle'); run(core, 0.5, f.feed); core.handle({ t: 'releaseAll' }); expect(states(run(core, 0.5, f.feed).msgs).at(-1)!.tape.mode).toBe('loop');
 });
 test('Reset all lets go of latched effects and leaves the loop and a held effect as they are', () => { // R-l9, R-l19
-  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL, tape: { loopEnd: 'rejoin', holdLatch: true } }); const f = feeder(1000); const tap = tapIn(core);
+  const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL, tape: { loopEnd: 'rejoin', holdLatch: true, lookAheadBars: 2 } }); const f = feeder(1000); const tap = tapIn(core);
   core.handle({ t: 'input', ring: f.ring, inputRate: SR }); core.handle({ t: 'grid', grid: g120 });
   run(core, 2, f.feed); tap('echo'); tap('echo'); tap('loop_toggle'); core.handle({ t: 'action', ev: { id: 'reverb', phase: 'down' } });
   let s = states(run(core, 0.5, f.feed).msgs).at(-1)!; expect(s.fx).toMatchObject({ echo: true, reverb: true }); expect(s.tape.mode).toBe('loop');

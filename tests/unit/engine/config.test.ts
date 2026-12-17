@@ -1,12 +1,12 @@
 import { expect, test } from 'vitest';
-import { parseEngineConfig } from '../../../src/engine/protocol';
+import { DEFAULT_TAPE, parseEngineConfig } from '../../../src/engine/protocol';
 import { DEFAULT_FEEL, DEFAULT_STEPS } from '../../../src/shared/actions';
 
-const defaults = { inputMatch: '', feel: DEFAULT_FEEL, music: null, tape: { loopEnd: 'rejoin', holdLatch: false }, steps: DEFAULT_STEPS, output: null, record: null, testMode: false, stream: null };
+const defaults = { inputMatch: '', feel: DEFAULT_FEEL, music: null, tape: { loopEnd: 'rejoin', holdLatch: false, lookAheadBars: 2 }, steps: DEFAULT_STEPS, output: null, record: null, testMode: false, stream: null };
 
 test('a well-formed configuration is kept', () => {
   const c = {
-    inputMatch: 'Fake', feel: { tapSeconds: 0.1, holdDelaySeconds: 0.5, holdSecondsCentreToEnd: 8 }, music: null, tape: { loopEnd: 'continue', holdLatch: true },
+    inputMatch: 'Fake', feel: { tapSeconds: 0.1, holdDelaySeconds: 0.5, holdSecondsCentreToEnd: 8 }, music: null, tape: { loopEnd: 'continue', holdLatch: true, lookAheadBars: 2 },
     steps: { ...DEFAULT_STEPS, eqDb: 3 }, output: 'Speakers', record: 2, testMode: true, stream: { kbps: 192 },
   };
   expect(parseEngineConfig(JSON.stringify(c))).toEqual(c);
@@ -24,7 +24,7 @@ test('each wrong field falls back on its own', () => {
     inputMatch: '',
     feel: { ...DEFAULT_FEEL, tapSeconds: 0.2 },
     music: null,
-    tape: { loopEnd: 'rejoin', holdLatch: false },
+    tape: { loopEnd: 'rejoin', holdLatch: false, lookAheadBars: 2 },
     steps: DEFAULT_STEPS,
     output: null,
     record: null,
@@ -45,10 +45,10 @@ test('the music settings a new engine starts with are read field by field', () =
   expect(parseEngineConfig(undefined).music).toBeNull();
 });
 test('the loop end and the latch a new engine starts with are read field by field', () => {
-  expect(parseEngineConfig(JSON.stringify({ tape: { loopEnd: 'continue', holdLatch: true } })).tape).toEqual({ loopEnd: 'continue', holdLatch: true });
-  expect(parseEngineConfig(JSON.stringify({ tape: { loopEnd: 'sometimes', holdLatch: 'yes' } })).tape).toEqual({ loopEnd: 'rejoin', holdLatch: false });
-  expect(parseEngineConfig(JSON.stringify({ tape: { holdLatch: true } })).tape).toEqual({ loopEnd: 'rejoin', holdLatch: true });
-  expect(parseEngineConfig(JSON.stringify({ tape: 'loud' })).tape).toEqual({ loopEnd: 'rejoin', holdLatch: false });
+  expect(parseEngineConfig(JSON.stringify({ tape: { loopEnd: 'continue', holdLatch: true, lookAheadBars: 2 } })).tape).toEqual({ loopEnd: 'continue', holdLatch: true, lookAheadBars: 2 });
+  expect(parseEngineConfig(JSON.stringify({ tape: { loopEnd: 'sometimes', holdLatch: 'yes' } })).tape).toEqual({ loopEnd: 'rejoin', holdLatch: false, lookAheadBars: 2 });
+  expect(parseEngineConfig(JSON.stringify({ tape: { holdLatch: true, lookAheadBars: 2 } })).tape).toEqual({ loopEnd: 'rejoin', holdLatch: true, lookAheadBars: 2 });
+  expect(parseEngineConfig(JSON.stringify({ tape: 'loud' })).tape).toEqual({ loopEnd: 'rejoin', holdLatch: false, lookAheadBars: 2 });
 });
 test('the step sizes, the output device and the recording session a new engine starts with are read field by field', () => {
   expect(parseEngineConfig(JSON.stringify({ steps: { eqDb: 3 }, output: 'Headphones (USB)', record: 4 }))).toMatchObject({ steps: { ...DEFAULT_STEPS, eqDb: 3 }, output: 'Headphones (USB)', record: 4 });
@@ -59,4 +59,9 @@ test('the stream a new engine starts with is a known quality or none', () => {
   expect(parseEngineConfig(JSON.stringify({ stream: { kbps: 320 } })).stream).toEqual({ kbps: 320 });
   for (const stream of [{ kbps: 510 }, { kbps: '256' }, 'x', null, []]) expect(parseEngineConfig(JSON.stringify({ stream })).stream).toBeNull();
   expect(parseEngineConfig(undefined).stream).toBeNull();
+});
+test('the tape settings carry the look-ahead length: 1, 2 or 4 kept, anything else 2', () => {
+  expect(parseEngineConfig(JSON.stringify({ tape: { loopEnd: 'rejoin', holdLatch: false, lookAheadBars: 4 } })).tape).toEqual({ loopEnd: 'rejoin', holdLatch: false, lookAheadBars: 4 });
+  expect(parseEngineConfig(JSON.stringify({ tape: { lookAheadBars: 3 } })).tape.lookAheadBars).toBe(2);
+  expect(parseEngineConfig(undefined).tape.lookAheadBars).toBe(2); expect(DEFAULT_TAPE.lookAheadBars).toBe(2);
 });
