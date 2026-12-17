@@ -1,14 +1,15 @@
 import { BrowserWindow, dialog, Menu, screen, type MenuItemConstructorOptions, type MessageBoxOptions, type Rectangle } from 'electron';
 import { EventEmitter } from 'node:events';
 import type { Settings } from '../../shared/settings';
-import type { RecordState, RoutingState } from '../../shared/state';
+import { lookAheadOn } from '../../shared/lookAhead';
+import type { AppState, RecordState, RoutingState } from '../../shared/state';
 import type { LiveState } from '../../shared/stream';
 import type { AppCommand, Bus } from '../bus';
 import { liveMenuItems } from '../stream/liveMenu';
 import type { QuitState } from '../quitState';
 import { insertBeforeQuit, updateMenuItem, type UpdateMenuItem, type UpdateSource } from '../update/updateMenu';
 import { monitorLabels } from '../settingsInfoFeed';
-import { keepOnScreen, placeGuide, placeHud, resizeKeepingCorner, type Rect } from '../hudPlacement';
+import { followLookAheadBounds, keepOnScreen, placeGuide, placeHud, resizeKeepingCorner, savedPosition, type Rect } from '../hudPlacement';
 import { GUIDE_SIZE, GuideWindow } from './guideWindow';
 import { IS_WINDOWS, uiWindowOptions, type UiLink } from './uiLink';
 
@@ -38,7 +39,7 @@ function routingItems(s: Settings, r: RoutingMenu, send: (c: AppCommand) => void
  * The HUD's right-click menu for the settings `s` and the attached displays; every item sends a
  * command. With `routing`, it also has the routing items. The Go Live group follows `live` (off when absent).
  */
-export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppCommand) => void, routing?: RoutingMenu, live?: LiveState, record?: RecordState): MenuItemConstructorOptions[] {
+export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppCommand) => void, routing?: RoutingMenu, live?: LiveState, record?: RecordState, lookAhead = false): MenuItemConstructorOptions[] {
   const percent = Math.round(s.hud.opacity * 100);
   return [
     { label: 'Settings…', click: () => send({ cmd: 'showSettings' }) },
@@ -74,6 +75,7 @@ export function hudMenuTemplate(s: Settings, displays: Rect[], send: (c: AppComm
       ],
     },
     { label: 'Hold effects stay on after a double press', type: 'checkbox', checked: s.holdLatch, click: () => send({ cmd: 'setHoldLatch', on: !s.holdLatch }) },
+    { label: 'Look-ahead', type: 'checkbox', checked: lookAhead, click: () => send({ cmd: 'setLookAhead', on: !lookAhead }) },
     ...(routing ? routingItems(s, routing, send) : []),
     // Streaming (Go Live).
     { type: 'separator' },
@@ -108,6 +110,9 @@ export class HudWindow extends EventEmitter {
   private win: BrowserWindow;
   private settings: Settings;
   private shown = true;
+  private lookAhead = false;
+  /** Where the window was before look-ahead grew it, and where growing put it. */
+  private grown: { before: Rect; after: Rect } | null = null;
   private readonly guide: GuideWindow;
 
   constructor(private readonly bus: Bus, private readonly link: UiLink, settings: Settings, private readonly quit: QuitState, private readonly updates: UpdateSource | null = null) {
@@ -116,6 +121,7 @@ export class HudWindow extends EventEmitter {
     this.guide = new GuideWindow(link, bus, settings, quit);
     this.win = this.create();
     bus.on('settings', (next: Settings) => this.follow(next));
+    bus.on('app', (a: AppState) => this.followLookAhead(lookAheadOn(a.engine)));
     bus.on('command', (c: AppCommand) => { if (c.cmd === 'toggleHud') this.toggle(); });
     screen.on('display-removed', () => this.replace());
     screen.on('display-metrics-changed', () => this.replace());
@@ -123,7 +129,7 @@ export class HudWindow extends EventEmitter {
   }
 
   private create(): BrowserWindow {
-    const win = new BrowserWindow(uiWindowOptions(placeHud(this.settings.hud, workAreas())));
+    const win = new BrowserWindow(uiWindowOptions(placeHud(this.settings.hud, workAreas(), this.lookAhead)));
     win.setAlwaysOnTop(true, 'screen-saver');
     win.setOpacity(this.settings.hud.opacity);
     this.quit.watchWindow(win);
@@ -143,6 +149,7 @@ export class HudWindow extends EventEmitter {
       dragEnd: () => this.savePosition(),
       contextMenu: () => this.popupMenu(),
       owner: win,
+      columns: true,
     });
     win.loadURL('app://minidj/hud/index.html').catch((e: unknown) => console.error('HUD window: could not load', e));
     return win;
@@ -160,15 +167,32 @@ export class HudWindow extends EventEmitter {
     if (hud.opacity !== prev.opacity) this.win.setOpacity(hud.opacity);
     // A corner or monitor was chosen (which drops a dragged position): go to that anchor.
     if (hud.x === null && (prev.x !== null || hud.corner !== prev.corner || hud.monitor !== prev.monitor)) {
-      this.moveTo(placeHud(hud, workAreas()));
+      this.moveTo(placeHud(hud, workAreas(), this.lookAhead));
     } else if (hud.view !== prev.view) {
       const bounds = this.win.getBounds();
-      this.moveTo(resizeKeepingCorner(bounds, hud.view, hud.corner, rect(screen.getDisplayMatching(bounds).workArea)));
+      this.moveTo(resizeKeepingCorner(bounds, hud.view, hud.corner, rect(screen.getDisplayMatching(bounds).workArea), this.lookAhead));
       // A dragged position is kept up to date with the new size. Deferred, so this settings
       // change reaches every listener before the next one starts.
       if (hud.x !== null) setImmediate(() => this.savePosition());
     }
     if (hud.guide !== prev.guide) this.syncGuide();
+  }
+
+  /**
+   * The strip appears or goes: the window grows or shrinks upward from its anchored corner. Nothing is saved:
+   * the bottom edge is the same, unless growing near the top of the display moved it; then shrinking puts the
+   * window back where it was, if it has not moved since.
+   */
+  private followLookAhead(on: boolean): void {
+    if (on === this.lookAhead) return;
+    this.lookAhead = on;
+    if (!this.alive) return;
+    const bounds = this.win.getBounds();
+    const { view, corner } = this.settings.hud;
+    const grown = this.grown;
+    this.grown = null;
+    this.moveTo(followLookAheadBounds(rect(bounds), view, corner, rect(screen.getDisplayMatching(bounds).workArea), on, grown));
+    if (on) this.grown = { before: rect(bounds), after: rect(this.win.getBounds()) };
   }
 
   private moveTo(r: Rect): void {
@@ -190,9 +214,10 @@ export class HudWindow extends EventEmitter {
   private savePosition(): void {
     if (!this.alive) return;
     const b = this.win.getBounds();
+    const pos = savedPosition(rect(b), this.settings.hud.view, this.lookAhead);
     const id = screen.getDisplayMatching(b).id;
     const monitor = Math.max(0, screen.getAllDisplays().findIndex((d) => d.id === id));
-    this.bus.command({ cmd: 'setHudPosition', x: b.x, y: b.y, monitor });
+    this.bus.command({ cmd: 'setHudPosition', x: pos.x, y: pos.y, monitor });
   }
 
   /** Whether the HUD is meant to be on screen. */
@@ -228,7 +253,7 @@ export class HudWindow extends EventEmitter {
   /** After a display change, the same placement rule as at start: a lost position falls back to the anchor. */
   private replace(): void {
     if (!this.alive) return;
-    const to = placeHud(this.settings.hud, workAreas());
+    const to = placeHud(this.settings.hud, workAreas(), this.lookAhead);
     const b = this.win.getBounds();
     if (to.x !== b.x || to.y !== b.y || to.width !== b.width || to.height !== b.height) this.moveTo(to);
     else this.syncGuide();
@@ -251,7 +276,7 @@ export class HudWindow extends EventEmitter {
     const routing: RoutingMenu = { state: this.bus.appState.routing, windows: IS_WINDOWS };
     const send = (c: AppCommand) => this.bus.command(c);
     const menu = Menu.buildFromTemplate(hudMenuWithUpdate(
-      hudMenuTemplate(this.settings, displays, send, routing, this.bus.appState.live, this.bus.appState.record),
+      hudMenuTemplate(this.settings, displays, send, routing, this.bus.appState.live, this.bus.appState.record, this.lookAhead),
       this.updates ? updateMenuItem(this.updates.state) : null, send));
     // On Windows the menu needs a focusable window while it is open.
     if (IS_WINDOWS) this.win.setFocusable(true);

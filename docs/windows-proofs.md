@@ -357,6 +357,16 @@ Holding keypad Enter gives the other keys loops and effects: the Enter layer. Th
 - **The witness saw none of these keys** (Enter, `8`, `4`, `/` or `*`) in any leg, so none of them reached Notepad.
 - **The key guide fitted on Windows**, with its new third line, in all three legs: no cell, and nothing in a cell, ran past its box (the same check as on Linux).
 
+## Look-ahead
+
+Proven by run 49977203637 (#121), on 86b6203, which passed all five jobs; CI run 49977203651 (#193) passed on the same commit. The test "look-ahead on: a routed tone that stops plays on through MiniDJ for 2 bars (4 s without a tempo), then stops; off, it stops at once" runs in the two managed legs.
+
+- **Switched on,** MiniDJ went 4.0 s behind (2 bars: a steady tone has no tempo, so a beat is 0.5 s). The routed tone was then left to end on its own. On Scream it was still heard from 0.5 to 2 s after it ended (at -12.2 dB, leaving out the quietest tenth of the windows) and was silent from 6 to 9 s after it: the delayed tone ran out about 4 s after the real one.
+- **Switched off and caught up,** a second tone that ended on its own was gone from Scream 167 ms (fresh) and 152 ms (preinstalled) after it ended, and stayed silent from 2 to 9 s after.
+- **Stray fragments.** The runner's Windows audio sometimes sends a fragment of 1.5 to 3 ms of a tone that has just stopped into the cable, 0.1 to 3 s later, which MiniDJ plays through like any sound (about -33 to -37 dB in a 20 ms window). MiniDJ itself was shown to stay exactly silent in the same sequence, in its engine and in the whole app on Linux. Each silence check now allows up to two such windows and prints them; a tone that really plays on fills every window at about -12 dB. In run #121 the fresh leg had one (-37.1 dB, 6 to 9 s after the first tone).
+
+On the way: run 49960352545 (#115) failed to build on Windows, because two new files had names that differ only in case (`LookAheadStrip.tsx` and `lookAheadStrip.ts`), which Windows does not tell apart; the arithmetic is now `lookAheadMath.ts`, and a unit test fails on any such pair. Runs #116 to #118 failed on a killed tone's stray fragment (the tones now end on their own) and on the test "a cable remembered as the default is not left the default", which had passed in every run until the look-ahead test was put just before it: there, Windows kept making the re-enabled cable the default. The look-ahead test now runs after it, and that test now allows MiniDJ's 2 s check of the defaults plus 2 s. Why the earlier test changes Windows' behaviour is not known.
+
 ## Go Live
 
 Go Live sends what MiniDJ plays to listeners: over the internet through a Cloudflare "quick tunnel" (the program `cloudflared`, which MiniDJ starts), or on the home Wi-Fi. The runner made real quick tunnels in all three legs. The listener was a browser on the runner (Playwright's Chromium), which opened the link through Cloudflare and pressed PLAY. In the managed legs it heard the routed test tone. In the declined leg MiniDJ has no input, so it streamed silence.

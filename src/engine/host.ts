@@ -7,6 +7,7 @@ import type { EngineBridge, EngineCommand } from '../preload/engine';
 import { DEFAULT_STEPS, type Feel, type Steps } from '../shared/actions';
 import type { FxState } from '../dsp/fx/musicFx';
 import type { LoopDeckState } from '../dsp/loopDeck';
+import { appendColumns, type ColumnBatch, type LookAheadState } from '../shared/lookAhead';
 import { createRing, type RingHandles } from '../shared/ring';
 import type { EngineState, MusicState } from '../shared/state';
 import type { StreamKbps } from '../shared/stream';
@@ -81,7 +82,9 @@ export async function startEngine(
   /** When the current node was made: the output's stall check counts from there at the earliest. */
   let builtAt = -Infinity;
   let seq = 0;
-  let core: { music: MusicState; input: CoreInputState; tempo: number | null; tape: LoopDeckState; fx: FxState } | null = null;
+  let core: { music: MusicState; input: CoreInputState; tempo: number | null; tape: LoopDeckState; fx: FxState; lookAhead: LookAheadState } | null = null;
+  // Look-ahead: the band columns the core reported since the last send, joined while they follow on.
+  let columns: ColumnBatch | null = null;
   let coreAt = -Infinity;
   let sentAt = -Infinity;
   let sendTimer: ReturnType<typeof setTimeout> | null = null;
@@ -100,8 +103,13 @@ export async function startEngine(
       tempo: core.tempo,
       tape: core.tape,
       fx: core.fx,
+      lookAhead: core.lookAhead,
     };
     bridge.sendState(state);
+    if (columns) {
+      bridge.sendColumns(columns);
+      columns = null;
+    }
   };
   const requestSend = () => {
     if (sendTimer !== null) return;
@@ -135,6 +143,8 @@ export async function startEngine(
   };
 
   const build = () => {
+    // A new node starts with look-ahead off and an empty tape.
+    if (core !== null && core.lookAhead.bars > 0) console.warn('engine: look-ahead went off: the audio processor started again, and its tape is empty');
     const n = new AudioWorkletNode(ctx, 'minidj-engine', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2], processorOptions: { feel, music, tape, steps } });
     n.port.onmessage = (e: MessageEvent<FromCore>) => {
       if (n !== node) return;
@@ -144,7 +154,8 @@ export async function startEngine(
       } else if (msg.t === 'state') {
         const now = performance.now();
         tapDropped = msg.tapDropped ?? 0;
-        core = { music: msg.music, input: msg.input, tempo: msg.tempo, tape: msg.tape, fx: msg.fx };
+        core = { music: msg.music, input: msg.input, tempo: msg.tempo, tape: msg.tape, fx: msg.fx, lookAhead: { ...msg.lookAhead, at: Date.now() } };
+        columns = appendColumns(columns, msg.columns);
         music = musicSettingsOf(msg.music);
         coreAt = now;
         capture.update(msg.input, now);
@@ -351,7 +362,8 @@ export async function startEngine(
       case 'test:restoreInput': if (opts.testMode) capture.restore(); return;
       // As if the audio device in use reported an error (the context's own `error` event).
       case 'test:outputError': if (opts.testMode) ctx.dispatchEvent(new Event('error')); return;
-      case 'tape': tape = { loopEnd: c.loopEnd, holdLatch: c.holdLatch }; toCore({ t: 'tape', ...tape }); return;
+      case 'tape': tape = { loopEnd: c.loopEnd, holdLatch: c.holdLatch, lookAheadBars: c.lookAheadBars }; toCore({ t: 'tape', ...tape }); return;
+      case 'lookAhead': toCore({ t: 'lookAhead', on: c.on === true }); return;
       case 'stream': streamCommand(c.kbps); return;
       case 'steps': steps = c.steps; toCore({ t: 'steps', steps }); return;
       case 'output': output.choose(typeof c.label === 'string' && c.label !== '' ? c.label : null); return;

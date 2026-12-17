@@ -28,7 +28,7 @@ test('the menu has the items in order and reflects the settings', () => {
   expect(items[1]!.type).toBe('separator');
   expect(items.filter((i) => i.type !== 'separator').map((i) => i.label)).toEqual([
     'Settings…', 'Keypad keys', 'Macro keys: Ctrl + keypad, Ctrl+Home, F13 to F24', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
-    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Go Live', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
+    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Look-ahead', 'Go Live', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
   ]);
   expect(find('Keypad keys').checked).toBe(true); expect(find('Macro keys: Ctrl + keypad, Ctrl+Home, F13 to F24').checked).toBe(false);
   expect(find('Large view').checked).toBe(true); expect(find('Compact view').checked).toBe(false);
@@ -63,7 +63,7 @@ test('the routing items: a switch everywhere, the Windows pages only on Windows'
   const win = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: routing(), windows: true });
   expect(labels(win)).toEqual([
     'Settings…', 'Keypad keys', 'Macro keys: Ctrl + keypad, Ctrl+Home, F13 to F24', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
-    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Send apps through MiniDJ', 'Open Windows volume mixer',
+    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Look-ahead', 'Send apps through MiniDJ', 'Open Windows volume mixer',
     'Go Live', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
   ]);
   const toggle = win.find((i) => i.label === 'Send apps through MiniDJ')!;
@@ -83,7 +83,7 @@ test('a missing cable offers how to set it up in place of the installer, and a b
   const noCable = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: routing('no-cable'), windows: true });
   expect(labels(noCable)).toEqual([
     'Settings…', 'Keypad keys', 'Macro keys: Ctrl + keypad, Ctrl+Home, F13 to F24', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
-    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Set up the audio cable…',
+    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Look-ahead', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Set up the audio cable…',
     'Go Live', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
   ]);
   // With consent the switch works as before.
@@ -102,7 +102,7 @@ test('the Go Live group follows the live state, and each item sends its command'
   const live = { status: 'live' as const, url: 'https://a.trycloudflare.com', lanUrl: null, listeners: 2, problem: null };
   const items = hudMenuTemplate(sanitizeSettings(null), displays, (c) => sent.push(c), undefined, live);
   const names = labels(items);
-  expect(names.slice(names.indexOf('Hold effects stay on after a double press') + 1)).toEqual(['Stop the stream', 'Copy the link', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ']);
+  expect(names.slice(names.indexOf('Hold effects stay on after a double press') + 1)).toEqual(['Look-ahead', 'Stop the stream', 'Copy the link', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ']);
   for (const label of ['Stop the stream', 'Copy the link', 'Go Live panel…']) (items.find((i) => i.label === label)!.click as () => void)();
   expect(sent).toEqual([{ cmd: 'stopLive' }, { cmd: 'copyLiveLink' }, { cmd: 'showLivePanel' }]);
   const off = hudMenuTemplate(sanitizeSettings(null), displays, (c) => sent.push(c));
@@ -116,7 +116,7 @@ test('after a failed Go Live the menu offers Try again and Stop the stream, whic
   const failed = { status: 'failed' as const, url: null, lanUrl: null, listeners: 0, problem: 'tunnel-failed' as const };
   const items = hudMenuTemplate(sanitizeSettings(null), displays, (c) => sent.push(c), undefined, failed);
   const names = labels(items);
-  expect(names.slice(names.indexOf('Hold effects stay on after a double press') + 1)).toEqual(['Try again', 'Stop the stream', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ']);
+  expect(names.slice(names.indexOf('Hold effects stay on after a double press') + 1)).toEqual(['Look-ahead', 'Try again', 'Stop the stream', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ']);
   for (const label of ['Try again', 'Stop the stream', 'Go Live panel…']) (items.find((i) => i.label === label)!.click as () => void)();
   expect(sent).toEqual([{ cmd: 'goLive' }, { cmd: 'stopLive' }, { cmd: 'showLivePanel' }]);
 });
@@ -131,12 +131,12 @@ test("without Setup's yes the switch is off and cannot be used, and how to set t
   const other = hudMenuTemplate(s, displays, (c) => sent.push(c), { state: notSetUp, windows: false });
   expect(labels(win)).toEqual([
     'Settings…', 'Keypad keys', 'Macro keys: Ctrl + keypad, Ctrl+Home, F13 to F24', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
-    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Set up the audio cable…',
+    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Look-ahead', 'Send apps through MiniDJ', 'Open Windows volume mixer', 'Set up the audio cable…',
     'Go Live', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
   ]);
   expect(labels(other)).toEqual([
     'Settings…', 'Keypad keys', 'Macro keys: Ctrl + keypad, Ctrl+Home, F13 to F24', 'Compact view', 'Large view', 'Anchor bottom left', 'Anchor bottom right',
-    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Send apps through MiniDJ', 'Set up the audio cable…',
+    'Monitor', 'Opacity', 'When a loop ends', 'Hold effects stay on after a double press', 'Look-ahead', 'Send apps through MiniDJ', 'Set up the audio cable…',
     'Go Live', 'Go Live panel…', 'Start recording', 'Show keybinds', 'Hide to tray', 'Quit MiniDJ',
   ]);
   for (const items of [win, other]) {
@@ -212,4 +212,12 @@ test('the update item sits just before Quit MiniDJ with a separator before it, a
   (busy.at(-2)!.click as () => void)(); expect(sent).toHaveLength(1);
   expect(labels(hudMenuWithUpdate(base, updateMenuItem({ status: 'idle', version: null, percent: null }), send)).at(-2)).toBe('Check for updates');
   expect(hudMenuWithUpdate(base, null, send)).toEqual(base);
+});
+
+test('the Look-ahead item follows the latch, shows whether it is on and sends setLookAhead', () => {
+  const sent: AppCommand[] = []; const on = hudMenuTemplate(sanitizeSettings(null), displays, (c) => sent.push(c), undefined, undefined, undefined, true);
+  const l = on.filter((i) => i.type !== 'separator').map((i) => i.label); expect(l.indexOf('Look-ahead')).toBe(l.indexOf('Hold effects stay on after a double press') + 1);
+  const item = on.find((i) => i.label === 'Look-ahead')!; expect(item).toMatchObject({ type: 'checkbox', checked: true }); (item.click as () => void)();
+  const off = menu(); expect(off.find('Look-ahead').checked).toBe(false); off.click(off.find('Look-ahead'));
+  expect([...sent, ...off.sent]).toEqual([{ cmd: 'setLookAhead', on: false }, { cmd: 'setLookAhead', on: true }]);
 });

@@ -1,12 +1,14 @@
 import { HOP_NUMBER_SPAN, OnsetDetector } from '../dsp/beat/onset';
 import { bpmOf, type BeatGrid } from '../dsp/beatGrid';
 import { ElasticReader } from '../dsp/elastic';
+import { BandColumns } from '../dsp/bandColumns';
 import { isFxAction, MusicFx } from '../dsp/fx/musicFx';
 import { LoopDeck } from '../dsp/loopDeck';
 import { MusicChannel } from '../dsp/musicChannel';
 import { ProgramBus } from '../dsp/mixer';
 import { Probe } from '../dsp/probe';
 import type { ActionEvent, Feel, Steps } from '../shared/actions';
+import { DEFAULT_LOOK_AHEAD_BARS, isLookAheadBars, type LookAheadBars } from '../shared/lookAhead';
 import { isRing, RingWriter, type RingHandles } from '../shared/ring';
 import { DEFAULT_TAPE, STATE_INTERVAL_FRAMES, type FromCore, type MusicSettings, type TapeSettings, type ToCore } from './protocol';
 
@@ -38,6 +40,10 @@ export class EngineCore {
   private readonly bus: ProgramBus;
   private readonly probe = new Probe();
   private readonly fadeFrames: number;
+  /** The live input in three bands, measured before the deck: the strip's picture of the coming bars. */
+  private readonly columns: BandColumns;
+  /** The length the look_ahead key and a switch-on use, from the tape settings. */
+  private lookAheadBars: LookAheadBars = DEFAULT_LOOK_AHEAD_BARS;
 
   private reader: ElasticReader | null = null;
   /** Set while the old input fades out: the ring to attach afterwards, or null for none. */
@@ -79,10 +85,12 @@ export class EngineCore {
     this.channel = new MusicChannel(o.sampleRate, o.feel, o.music, o.steps);
     this.fx = new MusicFx(o.sampleRate);
     this.bus = new ProgramBus(o.sampleRate);
+    this.columns = new BandColumns(o.sampleRate);
     this.fadeFrames = Math.max(1, Math.round(DETACH_FADE_SECONDS * o.sampleRate));
     const tape = isTape(o.tape) ? o.tape : DEFAULT_TAPE;
     this.deck.setLoopEnd(tape.loopEnd);
     this.fx.setLatch(tape.holdLatch);
+    if (isLookAheadBars(tape.lookAheadBars)) this.lookAheadBars = tape.lookAheadBars;
     this.emitOnset = (hop, strength) => {
       const w = this.onsetWriter;
       if (!w) return;
@@ -123,9 +131,12 @@ export class EngineCore {
       case 'onsets': if (isRing(msg.ring)) this.onsetWriter = new RingWriter(msg.ring); return;
       case 'tape':
         if (!isTape(msg)) return;
+        if (msg.lookAheadBars !== undefined && !isLookAheadBars(msg.lookAheadBars)) return;
         this.deck.setLoopEnd(msg.loopEnd);
         this.fx.setLatch(msg.holdLatch);
+        if (msg.lookAheadBars !== undefined) this.lookAheadBars = msg.lookAheadBars;
         return;
+      case 'lookAhead': this.deck.setLookAhead(msg.on === true ? this.lookAheadBars : null); return;
       case 'steps': if (msg.steps) this.channel.setSteps(msg.steps); return;
       case 'record': return this.setRecord(msg.ring);
       case 'tap': return this.setTap(msg.name, msg.ring);
@@ -165,6 +176,7 @@ export class EngineCore {
       case 'loop_double': if (down) this.deck.double(); return;
       case 'brake': if (down) this.deck.brakeToggle(); return;
       case 'catch_up': if (down) this.deck.catchUp(); return;
+      case 'look_ahead': if (down) this.deck.toggleLookAhead(this.lookAheadBars); return;
       case 'roll_1': return this.roll(1, down);
       case 'roll_1_2': return this.roll(0.5, down);
       case 'roll_1_4': return this.roll(0.25, down);
@@ -174,8 +186,9 @@ export class EngineCore {
         return;
     }
     if (isFxAction(ev.id)) {
-      // The effects count in the core's frames: this action lands on the first frame of the next block.
-      this.fx.handle(ev.id, down ? 'down' : 'up', this.totalFrames);
+      // The effects count in the core's frames: this action lands on the first frame of the next block. The
+      // gate's steps count from the frame of the music heard then, so they keep to its beats while it plays late.
+      this.fx.handle(ev.id, down ? 'down' : 'up', this.totalFrames, this.totalFrames - this.deck.heardOffset());
       return;
     }
     this.channel.handle(ev);
@@ -240,8 +253,9 @@ export class EngineCore {
 
     if (this.fading) this.applyDetachFade(outL, outR, frames);
 
-    // The live input: its onsets for the beat worker, then the tape, which plays live or what it holds.
+    // The live input: its onsets for the beat worker, its band columns for the strip, then the tape, which plays live or what it holds.
     this.onsets.process(outL, outR, frames, this.emitOnset);
+    this.columns.process(outL, outR, frames);
     this.deck.process(outL, outR, frames);
     this.channel.process(outL, outR, frames);
     this.fx.process(outL, outR, frames);
@@ -329,6 +343,8 @@ export class EngineCore {
       fx: this.fx.state(),
       recordDropped: this.recordDropped,
       tapDropped: this.tapDropped,
+      lookAhead: { ...this.deck.lookAhead(), grid: g, sampleRate: this.sampleRate },
+      columns: this.columns.take(),
     };
   }
 

@@ -1,6 +1,7 @@
 import { Menu, Tray, nativeImage, type MenuItemConstructorOptions } from 'electron';
 import { existsSync } from 'node:fs';
 import type { EventEmitter } from 'node:events';
+import { lookAheadOn } from '../shared/lookAhead';
 import type { AppState } from '../shared/state';
 import { recordTime, statusText } from '../shared/status';
 import type { AppCommand, Bus } from './bus';
@@ -18,7 +19,7 @@ export interface TrayMenuItem {
 const SEP: TrayMenuItem = { label: '', type: 'separator' };
 
 /**
- * The tray menu's groups, in order: the HUD and Settings; Go Live; recording; the keypad and the
+ * The tray menu's groups, in order: the HUD and Settings; Go Live; recording; Look-ahead; the keypad and the
  * key guide; Quit MiniDJ. No label carries a running time.
  */
 export function trayGroups(s: AppState, hudVisible: boolean): TrayMenuItem[][] {
@@ -33,6 +34,7 @@ export function trayGroups(s: AppState, hudVisible: boolean): TrayMenuItem[][] {
       s.record?.on ? { label: 'Stop recording', command: { cmd: 'stopRecording' } } : { label: 'Start recording', command: { cmd: 'startRecording' } },
       { label: 'Open the recordings folder', command: { cmd: 'showRecordings' } },
     ],
+    [{ label: 'Look-ahead', type: 'checkbox', checked: lookAheadOn(s.engine), command: { cmd: 'setLookAhead', on: !lookAheadOn(s.engine) } }],
     [
       { label: 'Keypad keys', type: 'checkbox', checked: s.keypad.switchOn, command: { cmd: 'toggleKeypadSwitch' } },
       { label: 'Show keybinds', command: { cmd: 'showGuide', show: true } },

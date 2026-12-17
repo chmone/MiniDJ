@@ -1,3 +1,4 @@
+import { BEATS_PER_BAR, type DeckLookAhead, type LookAheadBars } from '../shared/lookAhead';
 import type { LoopEnd } from '../shared/settings';
 import { beatFrames, nearestPoint, nextPoint, type BeatGrid } from './beatGrid';
 import { raisedCosine } from './crossfade';
@@ -152,6 +153,12 @@ export class LoopDeck {
   private brakeFrames = 0;
   private brakeLength = 1;
   private returnAt = -1;
+  /** How far behind live the brake comes back to, taken when the return was asked for. */
+  private brakeReturnDelay = 0;
+  /** Look-ahead: its bars (0 while off), its length in frames, fixed at switch-on, and when the deck falls back to it (-1: not set). */
+  private lookAheadBars: 0 | LookAheadBars = 0;
+  private lookAheadFrames = 0;
+  private fallbackAt = -1;
   private readonly h0 = new Float64Array(4);
   private readonly h1 = new Float64Array(4);
   /** The sample the last call to `read` produced. */
@@ -257,8 +264,105 @@ export class LoopDeck {
     if (this.mode === 'brake' || this.mode === 'stopped') this.comeBack();
   }
 
+  /** Switches look-ahead off too, so a loop under way leaves for live and a fall-back still waiting never happens. */
   catchUp(): void {
+    this.setLookAhead(null);
     if (this.mode === 'delayed') this.request(CATCH_UP_ACTION, 0);
+  }
+
+  /**
+   * Look-ahead on (`bars`) or off (null). Switched on, the deck falls back on the next beat of what is heard
+   * (at once without a confident tempo) to the tape `bars` bars behind live, once the tape holds that much,
+   * unless it is that far behind already; every return that would go to live goes there instead. The length
+   * is fixed now: a later grid, or a new length while on, waits for the next switch-on. Switched off, nothing
+   * moves: the quiet-stretch catch-up takes the deck back to live in the next gap.
+   */
+  setLookAhead(bars: LookAheadBars | null): void {
+    if (bars === null) {
+      this.lookAheadBars = 0;
+      this.lookAheadFrames = 0;
+      this.fallbackAt = -1;
+      // A brake waiting to come back to the look-ahead point comes back to live instead, on a beat of live.
+      if (this.returnAt >= 0 && this.brakeReturnDelay > 0) {
+        this.returnAt = -1;
+        this.comeBack();
+      }
+      return;
+    }
+    if (this.lookAheadBars !== 0) return;
+    this.lookAheadBars = bars;
+    this.lookAheadFrames = Math.round(beatFrames(this.grid, BEATS_PER_BAR * bars, this.sampleRate));
+    // A brake waiting to come back to live comes back to the look-ahead point instead, on a beat of what is heard.
+    if (this.returnAt >= 0 && this.brakeReturnDelay === 0) {
+      this.returnAt = -1;
+      this.comeBack();
+    }
+  }
+
+  toggleLookAhead(bars: LookAheadBars): void {
+    this.setLookAhead(this.lookAheadBars !== 0 ? null : bars);
+  }
+
+  /**
+   * The look-ahead in force and what is heard: on the tape, the frame playing; in a loop that would carry on if
+   * it ended in this cycle, the loop's end (held still); in any other loop, a roll or the brake, the point the deck
+   * will return to.
+   */
+  lookAhead(): DeckLookAhead {
+    const cur = this.cur;
+    let heardFrame: number, heardMoves = true;
+    if (cur.kind === TAPE_HEAD) {
+      heardFrame = this.now - cur.delay;
+    } else if (cur.kind === LOOP_HEAD && this.carriesOn(cur.copy!, this.now - cur.position)) {
+      heardFrame = cur.copy!.end;
+      heardMoves = false;
+    } else {
+      heardFrame = this.now - this.returnDelay(this.now);
+    }
+    return { bars: this.lookAheadBars, frames: this.lookAheadFrames, heardFrame, heardMoves };
+  }
+
+  /**
+   * How far behind live what is heard now is, in frames, for effects that keep to the beats of what is heard
+   * (the gate): on the tape, its delay; in a loop that will carry on, how far behind its play position is
+   * (whole beats from the grid, as its stretch is cut there); in any other loop, a roll or the brake, the point
+   * it will return to, so that the gate keeps to the grid it comes back to (a ⅛-beat loop is half a gate step).
+   */
+  heardOffset(): number {
+    const cur = this.cur;
+    if (cur.kind === TAPE_HEAD) return cur.delay;
+    if (cur.kind === LOOP_HEAD) {
+      return this.mode === 'loop' && this.loopEnd === 'continue' && cur.copy!.source === null ? this.now - cur.position : this.returnDelay(this.now);
+    }
+    return this.returnAt >= 0 ? this.brakeReturnDelay : this.returnDelay(this.now);
+  }
+
+  /** How far behind live a return goes at output frame `t`: the look-ahead length while on and the tape holds it, else live. */
+  private returnDelay(t: number): number {
+    return this.lookAheadFrames > 0 && this.tape.has(t - this.lookAheadFrames) ? this.lookAheadFrames : 0;
+  }
+
+  /**
+   * Sets when the deck falls back to the look-ahead point: a head on the tape less than that far behind falls
+   * back on the next beat of what it plays at which the tape holds the whole length (at once, or once it
+   * does, without a confident tempo). A head off the tape (a loop, a roll, the brake) drops the time; the
+   * deck's return goes to the look-ahead point instead.
+   */
+  private scheduleFallBack(): void {
+    const cur = this.cur;
+    if (cur.kind !== TAPE_HEAD) {
+      this.fallbackAt = -1;
+      return;
+    }
+    if (this.fallbackAt >= 0 || this.fading || cur.delay >= this.lookAheadFrames) return;
+    const length = this.lookAheadFrames;
+    const grid = this.grid;
+    if (grid !== null && grid.confident) {
+      const heard = Math.max(this.now - cur.delay, length - cur.delay);
+      this.fallbackAt = Math.round(nextPoint(grid, heard, beatFrames(grid, 1, this.sampleRate))) + cur.delay;
+    } else {
+      this.fallbackAt = Math.max(this.now, length);
+    }
   }
 
   /** Slows the tape to a stop over a beat; pressed again, live comes back on the next beat. */
@@ -275,11 +379,17 @@ export class LoopDeck {
     this.request(BRAKE_ACTION, 0);
   }
 
-  /** Live fades back in on the next beat with a confident tempo, else at once (once asked, the time stands). */
+  /**
+   * Live (or the look-ahead point) fades back in on the next beat of what will be heard with a confident
+   * tempo, else at once (once asked, the time and the point stand). The beat is found on the heard timeline,
+   * `returnDelay` behind live, so the return lands on a beat whatever the tempo was at switch-on.
+   */
   private comeBack(): void {
     if (this.returnAt >= 0) return;
+    const delay = this.returnDelay(this.now);
+    this.brakeReturnDelay = delay;
     const confident = this.grid !== null && this.grid.confident;
-    this.returnAt = confident ? nextPoint(this.grid!, this.now, beatFrames(this.grid, 1, this.sampleRate)) : this.now;
+    this.returnAt = confident ? nextPoint(this.grid!, this.now - delay, beatFrames(this.grid, 1, this.sampleRate)) + delay : this.now;
   }
 
   state(): LoopDeckState {
@@ -292,6 +402,7 @@ export class LoopDeck {
     for (let i = 0; i < frames; i++) squares += l[i]! * l[i]! + r[i]! * r[i]!;
     this.tape.write(l, r, frames);
     if (!this.fading && this.pending !== NO_ACTION) this.runPending();
+    if (this.lookAheadBars !== 0) this.scheduleFallBack();
     // What the playing loop is cut from first, then the loop, then the one fading out.
     const playing = this.cur.copy;
     if (playing !== null && playing.source !== null) this.fill(playing.source);
@@ -302,6 +413,10 @@ export class LoopDeck {
     const cur = this.cur, old = this.old;
     for (let i = 0; i < frames; i++) {
       const t = this.now + i;
+      if (this.fallbackAt >= 0 && t >= this.fallbackAt && !this.fading && cur.kind === TAPE_HEAD) {
+        this.toTape(this.lookAheadFrames, this.switchFrames);
+        this.fallbackAt = -1;
+      }
       if (cur.kind === LOOP_HEAD) this.atLoopEdges(t);
       else if (cur.kind === BRAKE_HEAD && this.returnAt >= 0 && t >= this.returnAt && !this.fading) this.backFromBrake();
       if (this.fading && old.kind === LOOP_HEAD && old.position >= old.copy!.end) {
@@ -332,8 +447,8 @@ export class LoopDeck {
     }
     this.now += frames;
 
-    // A quiet stretch of the live input catches a delayed deck up, landing in the quiet.
-    if (this.mode === 'delayed' && !this.fading) {
+    // A quiet stretch of the live input catches a delayed deck up, landing in the quiet (not while look-ahead is on).
+    if (this.mode === 'delayed' && !this.fading && this.lookAheadBars === 0) {
       const quiet = squares / (2 * frames) < 10 ** (GAP_DB / 10);
       this.quietFrames = quiet ? this.quietFrames + frames : 0;
       if (this.quietFrames >= GAP_SECONDS * this.sampleRate) this.toLive(Math.round(GAP_CATCH_UP_SECONDS * this.sampleRate));
@@ -385,11 +500,12 @@ export class LoopDeck {
     this.pendingResize = 0;
   }
 
-  /** Live fades back in; whatever loop or delay there was is gone. */
+  /** Live fades back in (the look-ahead point while look-ahead is on); whatever loop or delay there was is gone. */
   private backFromBrake(): void {
     this.returnAt = -1;
-    this.fadeTo(TAPE_HEAD, 0, null, 0, Math.max(1, Math.round(BRAKE_FADE_IN_SECONDS * this.sampleRate)));
-    this.mode = 'live';
+    const delay = this.brakeReturnDelay;
+    this.fadeTo(TAPE_HEAD, delay, null, 0, Math.max(1, Math.round(BRAKE_FADE_IN_SECONDS * this.sampleRate)));
+    this.mode = delay > 0 ? 'delayed' : 'live';
   }
 
   private advanceBrake(): void {
@@ -503,6 +619,17 @@ export class LoopDeck {
     this.fadeLen = frames;
   }
 
+  /**
+   * Whether a loop leaving with the tape `delay` frames behind live would carry on from its end. A loop cut from
+   * another loop's cycle has no place on the tape to carry on from, and neither has one too far behind live or
+   * whose end the tape no longer holds: those rejoin (live, or the look-ahead point while look-ahead is on). The
+   * strip holds still at the loop's end only when this holds (review of pull request #4).
+   */
+  private carriesOn(copy: LoopCopy, delay: number): boolean {
+    const tapeFrom = this.tape.written - this.tape.capacity;
+    return this.mode === 'loop' && this.loopEnd === 'continue' && copy.source === null && delay <= MAX_BEHIND_SECONDS * this.sampleRate && copy.end - tapeFrom > 2 * this.switchFrames + 256;
+  }
+
   /** What happens as the loop head comes to its end and its exit point. */
   private atLoopEdges(t: number): void {
     const cur = this.cur;
@@ -535,15 +662,13 @@ export class LoopDeck {
         const left = copy.end - cur.position;
         const inCycle = left <= this.switchFrames;
         const delay = inCycle ? t + left - copy.end : t - cur.position - copy.len;
-        const tapeFrom = this.tape.written - this.tape.capacity;
-        // A loop cut from another loop's cycle has no place on the tape to carry on from: it rejoins.
-        const canCarryOn = this.mode === 'loop' && this.loopEnd === 'continue' && copy.source === null && delay <= MAX_BEHIND_SECONDS * this.sampleRate && copy.end - tapeFrom > 2 * this.switchFrames + 256;
+        const canCarryOn = this.carriesOn(copy, delay);
         if (canCarryOn && inCycle && left > this.seam) {
           // Before the seam: the stretch's own end runs on into the tape, with no crossfade.
           this.carryOn = true;
           copy.seamOn = false;
         } else {
-          this.toTape(canCarryOn ? delay : 0, inCycle ? Math.max(left, this.seam) : this.switchFrames);
+          this.toTape(canCarryOn ? delay : this.returnDelay(t), inCycle ? Math.max(left, this.seam) : this.switchFrames);
         }
       }
     }

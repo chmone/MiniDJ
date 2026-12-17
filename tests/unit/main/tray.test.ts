@@ -7,7 +7,7 @@ const rec = (on: boolean, seconds = 0): RecordState => ({ on, seconds, file: on 
 const live3 = { status: 'live' as const, url: null, lanUrl: null, listeners: 3, problem: null };
 test('the tray menu: the HUD and Settings, Go Live, recording, the keypad, then Quit, in groups', () => {
   const m = buildTrayMenu({ ...state(true), record: rec(false) }, true);
-  expect(m.map((i) => i.label)).toEqual(['Hide HUD', 'Settings…', '', 'Go Live', 'Go Live panel…', '', 'Start recording', 'Open the recordings folder', '', 'Keypad keys', 'Show keybinds', '', 'Quit MiniDJ']);
+  expect(m.map((i) => i.label)).toEqual(['Hide HUD', 'Settings…', '', 'Go Live', 'Go Live panel…', '', 'Start recording', 'Open the recordings folder', '', 'Look-ahead', '', 'Keypad keys', 'Show keybinds', '', 'Quit MiniDJ']);
   expect(['Settings…', 'Start recording', 'Open the recordings folder', 'Quit MiniDJ'].map((l) => m.find((i) => i.label === l)!.command)).toEqual([{ cmd: 'showSettings' }, { cmd: 'startRecording' }, { cmd: 'showRecordings' }, { cmd: 'quit' }]);
   const on = buildTrayMenu({ ...state(false), record: rec(true, 75) }, false);
   expect(on[0]!.label).toBe('Show HUD'); expect(on.find((i) => i.command?.cmd === 'stopRecording')!.label).toBe('Stop recording');
@@ -38,8 +38,8 @@ test('every tooltip fits in the 127 characters Windows shows', () => {
 const withLive = (live: AppState['live']): AppState => ({ ...state(true), live });
 test('the Go Live group follows the live state', () => {
   const labels = (s: AppState) => buildTrayMenu(s, true).map((i) => i.label);
-  expect(labels(withLive({ status: 'live', url: 'https://a.trycloudflare.com', lanUrl: null, listeners: 1, problem: null }))).toEqual(['Hide HUD', 'Settings…', '', 'Stop the stream', 'Copy the link', 'Go Live panel…', '', 'Start recording', 'Open the recordings folder', '', 'Keypad keys', 'Show keybinds', '', 'Quit MiniDJ']);
-  expect(labels(withLive({ status: 'starting', url: null, lanUrl: null, listeners: 0, problem: null }))).toEqual(['Hide HUD', 'Settings…', '', 'Stop the stream', 'Go Live panel…', '', 'Start recording', 'Open the recordings folder', '', 'Keypad keys', 'Show keybinds', '', 'Quit MiniDJ']);
+  expect(labels(withLive({ status: 'live', url: 'https://a.trycloudflare.com', lanUrl: null, listeners: 1, problem: null }))).toEqual(['Hide HUD', 'Settings…', '', 'Stop the stream', 'Copy the link', 'Go Live panel…', '', 'Start recording', 'Open the recordings folder', '', 'Look-ahead', '', 'Keypad keys', 'Show keybinds', '', 'Quit MiniDJ']);
+  expect(labels(withLive({ status: 'starting', url: null, lanUrl: null, listeners: 0, problem: null }))).toEqual(['Hide HUD', 'Settings…', '', 'Stop the stream', 'Go Live panel…', '', 'Start recording', 'Open the recordings folder', '', 'Look-ahead', '', 'Keypad keys', 'Show keybinds', '', 'Quit MiniDJ']);
   expect(labels(withLive({ status: 'live', url: null, lanUrl: 'http://192.168.1.23:47474/', listeners: 0, problem: null }))).toContain('Copy the link');
   const cmds = buildTrayMenu(withLive({ status: 'live', url: 'https://a.trycloudflare.com', lanUrl: null, listeners: 1, problem: null }), true).slice(3, 6).map((i) => i.command);
   expect(cmds).toEqual([{ cmd: 'stopLive' }, { cmd: 'copyLiveLink' }, { cmd: 'showLivePanel' }]);
@@ -48,7 +48,7 @@ test('the Go Live group follows the live state', () => {
 test('after a failed Go Live the tray offers Try again and Stop the stream, which clears the failure', () => {
   for (const problem of ['tunnel-timeout', 'tunnel-missing', 'no-network'] as const) {
     const m = buildTrayMenu(withLive({ status: 'failed', url: null, lanUrl: null, listeners: 0, problem }), true);
-    expect(m.map((i) => i.label)).toEqual(['Hide HUD', 'Settings…', '', 'Try again', 'Stop the stream', 'Go Live panel…', '', 'Start recording', 'Open the recordings folder', '', 'Keypad keys', 'Show keybinds', '', 'Quit MiniDJ']);
+    expect(m.map((i) => i.label)).toEqual(['Hide HUD', 'Settings…', '', 'Try again', 'Stop the stream', 'Go Live panel…', '', 'Start recording', 'Open the recordings folder', '', 'Look-ahead', '', 'Keypad keys', 'Show keybinds', '', 'Quit MiniDJ']);
     expect(m.slice(3, 6).map((i) => i.command)).toEqual([{ cmd: 'goLive' }, { cmd: 'stopLive' }, { cmd: 'showLivePanel' }]);
   }
 });
@@ -77,4 +77,11 @@ test('the tooltip ends with update ready while an update is ready, within the 12
   for (const problem of [null, 'helper-missing', 'helper-blocked', 'no-cable', 'no-speakers', 'not-following', 'mic-blocked', 'no-guard', 'not-set-up'] as const) {
     expect(trayToolTip({ ...playing(), engineStopped: true, live, routing: { cable: 'off', holding: false, apps: [], problem } }, true).length).toBeLessThan(128);
   }
+});
+
+test('the tray item shows look-ahead and switches it', () => {
+  const lookAhead = { bars: 2, frames: 192000, heardFrame: 0, heardMoves: true, grid: null, sampleRate: 48000, at: 0 } as const;
+  const onMenu = buildTrayMenu({ ...playing(), engine: { ...playing().engine!, lookAhead } }, true);
+  expect(onMenu.find((i) => i.label === 'Look-ahead')).toMatchObject({ type: 'checkbox', checked: true, command: { cmd: 'setLookAhead', on: false } });
+  expect(buildTrayMenu(playing(), true).find((i) => i.label === 'Look-ahead')).toMatchObject({ checked: false, command: { cmd: 'setLookAhead', on: true } });
 });

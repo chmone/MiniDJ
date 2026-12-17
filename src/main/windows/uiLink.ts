@@ -1,6 +1,7 @@
 import type { BrowserWindowConstructorOptions, WebContents } from 'electron';
 import { join } from 'node:path';
 import { MUSIC_ACTIONS, type ActionEvent } from '../../shared/actions';
+import type { ColumnBatch } from '../../shared/lookAhead';
 import type { AppState } from '../../shared/state';
 import { parseUiKey } from '../keys/focusedKeySource';
 import type { AppCommand, Bus } from '../bus';
@@ -100,6 +101,8 @@ export interface UiWindowHooks {
   loaded?(): void;
   /** The window itself: when it is hidden or closed, its keys count as released (a hidden window gets no blur). */
   owner?: { on(event: 'hide' | 'closed', listener: () => void): unknown };
+  /** Look-ahead: the window draws the strip, so it is sent each batch of band columns (`ui:columns`). */
+  columns?: boolean;
 }
 
 type KeyListener = (e: { sender: unknown }, ...args: unknown[]) => void;
@@ -145,9 +148,13 @@ export function guardWebContents(wc: WebContents): void {
  * well formed, commands go to the bus (which validates them), and drags carry finite numbers only;
  * anything from a frame that is not one of the app's own pages is ignored, and such a page is sent nothing.
  * Each window is listened to on its own `ipc`, so a message reaches only the hooks of its sender.
+ * Look-ahead: each batch of band columns goes at once (`ui:columns`), not throttled, to the windows attached
+ * with `columns` (the HUD) and no others.
  */
 export class UiLink {
   private readonly windows = new Set<WebContents>();
+  /** The windows that draw the look-ahead strip. */
+  private readonly columnWindows = new Set<WebContents>();
   private readonly broadcast: Throttled<AppState>;
   /** Key messages from the windows, once checked: `ui:key` with a well-formed key, and `ui:blur`. */
   readonly keyChannel = new KeyChannel();
@@ -157,10 +164,15 @@ export class UiLink {
       for (const wc of this.windows) if (this.showsAppPage(wc)) wc.send('ui:state', s);
     }, intervalMs);
     bus.on('app', this.broadcast);
+    // Look-ahead: each batch of columns at once, unthrottled, since every batch holds columns the others do not.
+    bus.on('columns', (b: ColumnBatch) => {
+      for (const wc of this.columnWindows) if (this.showsAppPage(wc)) wc.send('ui:columns', b);
+    });
   }
 
   attach(wc: WebContents, hooks: UiWindowHooks = {}): void {
     this.windows.add(wc);
+    if (hooks.columns === true) this.columnWindows.add(wc);
     wc.on('did-finish-load', () => {
       if (!this.showsAppPage(wc)) return;
       wc.send('ui:state', this.bus.appState);
@@ -186,6 +198,7 @@ export class UiLink {
     hooks.owner?.on('closed', blurred);
     wc.once('destroyed', () => {
       this.windows.delete(wc);
+      this.columnWindows.delete(wc);
       blurred();
     });
   }

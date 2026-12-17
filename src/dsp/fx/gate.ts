@@ -8,7 +8,9 @@ export const GATE_EDGE_SECONDS = 0.004;
 /**
  * MiniDJ's trance gate: the sound chopped in steps of a quarter beat, open for the first half of each and
  * closed (silent) for the second, with 4 ms raised-cosine edges. With a confident tempo the steps start on
- * the grid's beats; without one, a step starts at the press and lasts 0.125 s. Both taken at the press.
+ * the beats of what is heard (the core gives the frame of the music heard at the press, which is behind its
+ * own frame while the tape plays late); without one, a step starts at the press and lasts 0.125 s. Both
+ * taken at the press.
  */
 export class Gate {
   private readonly sampleRate: number;

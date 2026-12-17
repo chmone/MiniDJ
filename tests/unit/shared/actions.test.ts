@@ -11,14 +11,15 @@ test('the new actions follow the old ones, each with its label', () => {
 });
 test('the loop, roll, brake, catch-up and effect actions follow, each with a label short enough for one line of the guide', () => { // R-l10
   expect(MUSIC_ACTIONS.indexOf('reset_all')).toBe(33);
-  expect(MUSIC_ACTIONS.slice(34, -1).map((id) => [id, ACTION_LABELS[id]])).toEqual([
+  expect(MUSIC_ACTIONS.slice(34, -2).map((id) => [id, ACTION_LABELS[id]])).toEqual([
     ['loop_toggle', 'Loop on / off'], ['loop_halve', 'Loop ÷ 2'], ['loop_double', 'Loop × 2'], ['roll_1', 'Roll 1 beat'], ['roll_1_2', 'Roll ½ beat'], ['roll_1_4', 'Roll ¼ beat'],
     ['sweep_lp', 'LP sweep'], ['sweep_hp', 'HP sweep'], ['echo', 'Echo'], ['reverb', 'Reverb'], ['brake', 'Brake / back'], ['bass_kill', 'Bass kill'], ['catch_up', 'Catch up'],
     ['fx_next', 'Next effect'], ['fx_hold', 'Hold effect'],
   ]);
 });
-test('the record key is the last action, with its label', () => {
-  expect(MUSIC_ACTIONS.at(-1)).toBe('record_toggle'); expect(ACTION_LABELS.record_toggle).toBe('Record on / off');
+test('the record key, then the look-ahead switch, are the last actions, with their labels', () => {
+  expect(MUSIC_ACTIONS.slice(-2)).toEqual(['record_toggle', 'look_ahead']);
+  expect(ACTION_LABELS.record_toggle).toBe('Record on / off'); expect(ACTION_LABELS.look_ahead).toBe('Look-ahead on / off');
 });
 test('the step sizes and their defaults', () => {
   expect(DEFAULT_STEPS).toEqual({ eqDb: 1.92, volumeDb: 2, filter: 1, bigEqDb: 6, bigVolumeDb: 6, bigFilter: 4 }); expect(Object.isFrozen(DEFAULT_STEPS)).toBe(true);

@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
 import { DEFAULT_FEEL, DEFAULT_STEPS } from '../../../src/shared/actions';
+import { applySettingsPatch } from '../../../src/shared/settingsPatch';
 import { DEFAULT_SETTINGS, ENTER_LAYER_KEYS, isLoopEnd, KEYPAD_KEYS, listensToCable, LOOP_ENDS, MACRO_KEYS, STAR_LAYER_KEYS, sanitizeSettings } from '../../../src/shared/settings';
 test('garbage becomes defaults', () => { for (const raw of [null, 5, 'x', [], { hud: 7, musicKeys: 'no', feel: null }]) expect(sanitizeSettings(raw)).toEqual(DEFAULT_SETTINGS); });
 test('valid fields survive and invalid ones are replaced one by one', () => {
@@ -142,4 +143,14 @@ test('the cable is the input when the setting names it: the default, the full de
   for (const m of ['CABLE Output', 'cable output', 'CABLE Output (VB-Audio Virtual Cable)', 'VB-Audio Virtual Cable']) expect(listensToCable(m), m).toBe(true);
   for (const m of ['Microphone (USB Mic)', 'Line In (Realtek Audio)', 'Voicemeeter Out B1 (VB-Audio Voicemeeter VAIO)', 'CABLE-A Output (VB-Audio Cable A)', 'Fake Audio Input 1']) expect(listensToCable(m), m).toBe(false);
   expect(listensToCable(DEFAULT_SETTINGS.musicInputMatch)).toBe(true);
+});
+test('look-ahead: two bars by default, 1, 2 or 4 kept, anything else the default; never on or off', () => {
+  expect(DEFAULT_SETTINGS.lookAhead).toEqual({ bars: 2 });
+  for (const bars of [1, 2, 4] as const) expect(sanitizeSettings({ lookAhead: { bars } }).lookAhead).toEqual({ bars });
+  for (const raw of [{ bars: 3 }, { bars: '4' }, null, 'x', { on: true }]) expect(sanitizeSettings({ lookAhead: raw }).lookAhead).toEqual({ bars: 2 });
+  expect(Object.keys(sanitizeSettings({ lookAhead: { bars: 4, on: true } }).lookAhead)).toEqual(['bars']);
+  expect(applySettingsPatch(DEFAULT_SETTINGS, { lookAhead: { bars: 4 } })!.lookAhead).toEqual({ bars: 4 });
+  expect(applySettingsPatch(DEFAULT_SETTINGS, { lookAhead: { bars: 3 } })).toBeNull();
+  expect(sanitizeSettings({ lookAhead: { bars: 4 } }).version).toBe(2);
+  for (const layer of [DEFAULT_SETTINGS.musicKeys, DEFAULT_SETTINGS.musicStarKeys, DEFAULT_SETTINGS.musicEnterKeys, DEFAULT_SETTINGS.musicMacroKeys]) expect(Object.values(layer)).not.toContain('look_ahead');
 });

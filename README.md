@@ -9,7 +9,7 @@ The sound gets from Spotify to MiniDJ through VB-CABLE, a "virtual audio cable":
 - [Status](#status)
 - [Installing](#installing)
 - [Using it](#using-it): the keypad, keys held together, the big moves
-- [Loops and effects](#loops-and-effects): the Enter layer
+- [Loops and effects](#loops-and-effects): the Enter layer, and [look-ahead](#look-ahead-seeing-the-coming-bars)
 - [The HUD and the tray](#the-hud-and-the-tray)
 - [Go Live](#go-live): a link for your friends
 - [Recording](#recording)
@@ -170,6 +170,20 @@ Once MiniDJ is sure of a song's beat, usually a few seconds in, the large HUD sh
 - **Very fast songs** (about 170 BPM and up) may show half their tempo, for example 86 for a song at 172. Loops stay in time; they are just twice as long, so a 4-beat loop holds two bars instead of one. MiniDJ reads tempos between 70 and 180 BPM, so a song slower than 70 may show double its tempo, or none.
 
 If the tempo shown is neither the song's, nor half or double it, write the song down in your checklist.
+
+### Look-ahead: seeing the coming bars
+
+Look-ahead lets you see the music before you hear it. MiniDJ plays the song a few bars late, and the HUD shows those bars on a small strip, so you can see a drop coming and time a sweep or a loop to it.
+
+- **The switch.** Right-click the HUD and tick "Look-ahead". The tray menu has the same "Look-ahead" item. The settings window has a "Look-ahead" switch, under Loops and effects. You can also give "Look-ahead on / off" a key of your own in the key editor. It has no key to start with.
+- **How far ahead.** 1, 2 or 4 bars. The start is 2 bars. Choose it under Loops and effects in the settings window. A new length is used the next time you switch look-ahead on. Without a tempo, a bar is 2 seconds, so you get 2, 4 or 8 seconds.
+- **Switching on.** The last bars play once more, and the music comes in on the beat. After that you hear the song that many bars late, and you see what is coming. If the song has not played that long yet, MiniDJ waits for the first beat when it has.
+- **Reading the strip.** The white line is now: what you hear. To its right is what is coming. Red is the bass, on the outside. Amber is the middle of the sound. Ivory is the highs, on the inside. Each colour is as thick as that part of the sound is loud, so where there is no red, there is no bass: watch for the red coming back to see a drop. Red lines are bars. Small ticks are beats. The first red line may not be the "one" of the song. MiniDJ cannot always tell, so use the beat ticks and your ears. With no tempo, there are no lines and no ticks. What you have already heard is drawn dimmer. While a loop, a roll or the brake is on, the strip is dimmed and shows what comes after it; after a "carry on" loop it holds still at the loop's end.
+- **The HUD grows.** While look-ahead is on, the HUD gets taller to fit the strip. It grows upward, so its bottom edge stays where it was. When you switch it off, it goes back.
+- **Switching off.** The music does not jump at once. It catches up with Spotify at the next quiet moment, such as the gap between two songs. To catch up at once, press Catch up (Enter and `-`). That also switches look-ahead off.
+- **It starts off.** Look-ahead is off every time MiniDJ starts, and after an engine restart. MiniDJ never remembers that it was on. Only the length is saved.
+- **What it costs.** You hear Spotify that many bars late. Spotify's own pause and skip take that long to be heard: press pause, and the music goes on for 2 more bars. Spotify's own screen runs ahead of the sound you hear. Go Live is the same: your friends hear what you hear, late.
+- **If MiniDJ closes or crashes.** Spotify comes back on your speakers at the live point. That is a few seconds ahead of what you were hearing, so a few seconds of the song are skipped. Spotify is never silent.
 
 ### What the HUD and the key guide show
 

@@ -56,3 +56,20 @@ export function loudestBetween(r: GapRecording, fromMs: number, toMs: number): {
   });
   return { db, windows };
 }
+
+/**
+ * The quietest level among the windows that start in [fromMs, toMs), leaving out the `ignore` quietest of them
+ * (a level that is not a number counts as -Infinity), and how many windows start there. So a level above -45
+ * with `ignore` 1 means the tone was heard in every window there but one. `{ db: Infinity }` when no window
+ * is left.
+ */
+export function quietestBetween(r: GapRecording, fromMs: number, toMs: number, ignore = 0): { db: number; windows: number } {
+  const levels: number[] = [];
+  r.toneDb.forEach((level, i) => {
+    const startMs = r.startedAtMs + i * r.windowMs;
+    if (startMs < fromMs || startMs >= toMs) return;
+    levels.push(typeof level === 'number' && !Number.isNaN(level) ? level : -Infinity);
+  });
+  levels.sort((a, b) => a - b);
+  return { db: levels[ignore] ?? Infinity, windows: levels.length };
+}

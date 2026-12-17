@@ -1,4 +1,5 @@
 // Where the HUD and the keybind guide go on the user's displays. Pure geometry, no Electron.
+import { LOOK_AHEAD_GROWTH_PX } from '../shared/lookAhead';
 import type { Settings } from '../shared/settings';
 
 export const HUD_SIZES = { large: { width: 366, height: 306 }, compact: { width: 240, height: 154 } } as const;
@@ -10,6 +11,20 @@ export const GUIDE_GAP_PX = 8;
 
 export interface Rect { x: number; y: number; width: number; height: number }
 type Corner = Settings['hud']['corner'];
+
+/** The HUD's size: taller by LOOK_AHEAD_GROWTH_PX while look-ahead is on. */
+export function hudSize(view: 'compact' | 'large', lookAhead = false): { width: number; height: number } {
+  const { width, height } = HUD_SIZES[view];
+  return { width, height: lookAhead ? height + LOOK_AHEAD_GROWTH_PX[view] : height };
+}
+
+/**
+ * The position to save for a window at `bounds` while it is in `view`: the strip grows the window
+ * upward, so with look-ahead on the saved y is the one the window would have with it off (same bottom edge).
+ */
+export function savedPosition(bounds: Rect, view: 'compact' | 'large', lookAhead: boolean): { x: number; y: number } {
+  return { x: bounds.x, y: lookAhead ? bounds.y + LOOK_AHEAD_GROWTH_PX[view] : bounds.y };
+}
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
@@ -31,10 +46,10 @@ function anchor(size: { width: number; height: number }, corner: Corner, d: Rect
  * (as far as the HUD fits), so that a HUD that has grown since it was saved shows whole; else the corner
  * anchor on displays[monitor] (or displays[0]).
  */
-export function placeHud(s: Settings['hud'], displays: Rect[]): Rect {
-  const size = HUD_SIZES[s.view];
+export function placeHud(s: Settings['hud'], displays: Rect[], lookAhead = false): Rect {
+  const size = hudSize(s.view, lookAhead);
   if (s.x !== null && s.y !== null) {
-    const saved = { x: s.x, y: s.y, ...size };
+    const saved = { x: s.x, y: lookAhead ? s.y - LOOK_AHEAD_GROWTH_PX[s.view] : s.y, ...size };
     const on = displays.find((d) => showsOn(saved, d));
     if (on) return inside(saved, on);
   }
@@ -49,11 +64,27 @@ function inside(r: Rect, d: Rect): Rect {
 }
 
 /** The window resized to view `to` with its anchored bottom corner where it was, kept on `display`. */
-export function resizeKeepingCorner(current: Rect, to: 'compact' | 'large', corner: Corner, display: Rect): Rect {
-  const size = HUD_SIZES[to];
+export function resizeKeepingCorner(current: Rect, to: 'compact' | 'large', corner: Corner, display: Rect, lookAhead = false): Rect {
+  const size = hudSize(to, lookAhead);
   const x = corner === 'bottom-left' ? current.x : current.x + current.width - size.width;
   const y = current.y + current.height - size.height;
   return inside({ x, y, ...size }, display);
+}
+
+const sameRect = (a: Rect, b: Rect) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
+/**
+ * The window's bounds when look-ahead goes on (grown upward from its anchored bottom corner, kept on
+ * `display`) or off (shrunk back the same way). Growing near the top of the display moves the bottom edge
+ * down; so, going off, a window still exactly where growing put it (`grown.after`) goes back to where it was
+ * before (`grown.before`), if that has the size it now needs.
+ */
+export function followLookAheadBounds(current: Rect, view: 'compact' | 'large', corner: Corner, display: Rect, on: boolean, grown: { before: Rect; after: Rect } | null): Rect {
+  if (!on && grown !== null && sameRect(current, grown.after)) {
+    const size = hudSize(view, false);
+    if (grown.before.width === size.width && grown.before.height === size.height) return { ...grown.before };
+  }
+  return resizeKeepingCorner(current, view, corner, display, on);
 }
 
 /** `r` unchanged if MIN_VISIBLE_PX of it shows on some display, else moved the shortest way until it does. */

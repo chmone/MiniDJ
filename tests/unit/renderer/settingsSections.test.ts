@@ -140,3 +140,11 @@ test('Keys: the letter preset, and each cap with its letter while it is on', () 
   expect(tag(html, 'letter-switch')).toContain('aria-checked="true"'); expect(text(html, 'capletter-9')).toBe('Q'); expect(text(html, 'capletter-enter')).toBe('T');
   expect(html).toContain('Ctrl+Alt+F12 switches the letter keys on and off.');
 });
+test('Loops and effects: the Look-ahead switch follows the engine, the length follows the settings', () => {
+  const lookAhead = { bars: 2, frames: 192000, heardFrame: 0, heardMoves: true, grid: null, sampleRate: 48000, at: 0 };
+  const on = render('loops', { settings: sanitizeSettings({ lookAhead: { bars: 4 } }), state: { ...STATE, engine: { ...STATE.engine, lookAhead } } as never });
+  expect(tag(on, 'loops-lookahead')).toContain('aria-checked="true"'); expect(selected(on, 'loops-lookahead-bars')).toBe('4');
+  expect(options(on, 'loops-lookahead-bars')).toEqual([['1', '1 bar'], ['2', '2 bars'], ['4', '4 bars']]);
+  const off = render('loops'); expect(tag(off, 'loops-lookahead')).toContain('aria-checked="false"'); expect(selected(off, 'loops-lookahead-bars')).toBe('2');
+  expect(tag(render('loops', { state: { ...STATE, engine: null } as never }), 'loops-lookahead')).toContain('disabled');
+});

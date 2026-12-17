@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { ProbeResult } from '../dsp/probe';
 import type { LoopEnd } from '../dsp/loopDeck';
 import type { ActionEvent, Feel, Steps } from '../shared/actions';
+import type { ColumnBatch, LookAheadBars } from '../shared/lookAhead';
 import type { EngineState } from '../shared/state';
 import type { StreamKbps } from '../shared/stream';
 import type { StreamSegment } from '../stream/segment';
@@ -20,7 +21,9 @@ export type EngineCommand =
   // Test mode only: as if the audio device in use reported an error.
   | { cmd: 'test:outputError' }
   // What a loop's end does and whether hold effects latch, when they change.
-  | { cmd: 'tape'; loopEnd: LoopEnd; holdLatch: boolean }
+  | { cmd: 'tape'; loopEnd: LoopEnd; holdLatch: boolean; lookAheadBars: LookAheadBars }
+  // Look-ahead on or off.
+  | { cmd: 'lookAhead'; on: boolean }
   // Streaming: encode the program bus at this quality, or stop (null).
   | { cmd: 'stream'; kbps: StreamKbps | null }
   // How far a tap and a big move go, when they change.
@@ -35,6 +38,8 @@ export interface EngineBridge {
   onCommand(cb: (c: EngineCommand) => void): void;
   sendState(s: EngineState): void;
   sendProbe(r: ProbeResult): void;
+  /** Look-ahead: the band columns made since the last send. */
+  sendColumns(b: ColumnBatch): void;
   /** Streaming: one finished MP3 segment for the main process. */
   sendSegment(s: StreamSegment): void;
   /** A chunk of recorded sound (16-bit stereo PCM) for recording session `id`. */
@@ -56,6 +61,7 @@ const bridge: ExposedEngineBridge = {
   onCommand: (cb) => void ipcRenderer.on('engine:command', (_e, c: EngineCommand) => cb(c)),
   sendState: (s) => ipcRenderer.send('engine:state', s),
   sendProbe: (r) => ipcRenderer.send('engine:probe', r),
+  sendColumns: (b) => ipcRenderer.send('engine:columns', b),
   sendSegment: (s) => ipcRenderer.send('engine:segment', s),
   sendRecord: (id, bytes) => ipcRenderer.send('engine:record', id, bytes),
   sendDevices: (d) => ipcRenderer.send('engine:devices', d),

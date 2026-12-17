@@ -30,6 +30,7 @@ import { musicSettingsOf, type MusicSettings } from '../engine/protocol';
 import { EngineKeeper } from './engineKeeper';
 import { keptEngineWindow } from './windows/engineWindow';
 import { HudWindow } from './windows/hudWindow';
+import { attachLookAhead } from './lookAhead';
 import { LiveWindow } from './windows/liveWindow';
 // Streaming (Go Live).
 import type { StreamKbps } from '../shared/stream';
@@ -350,7 +351,7 @@ function start(): void {
     let streamConfig = (): { kbps: StreamKbps } | null => null;
     const keeper = new EngineKeeper({
       make: () => keptEngineWindow({
-        inputMatch: inputMatch(), feel: current.feel, music: keptMusic, tape: { loopEnd: current.loopEnd, holdLatch: current.holdLatch }, steps: current.steps, output: current.outputDevice, record: recorder.session,
+        inputMatch: inputMatch(), feel: current.feel, music: keptMusic, tape: { loopEnd: current.loopEnd, holdLatch: current.holdLatch, lookAheadBars: current.lookAhead.bars }, steps: current.steps, output: current.outputDevice, record: recorder.session,
         testMode, stream: streamConfig(),
       }, (wc) => bus.attachEngine(wc)),
       quitting: () => quitting || quit.ending,
@@ -361,6 +362,7 @@ function start(): void {
       if (s?.audioFlowing) keeper.flowing();
     });
     keeper.start();
+    attachLookAhead(bus, (line) => log.write('info', line));
     const link = new UiLink(bus);
     const hud = new HudWindow(bus, link, current, quit, updates);
     showHud = () => { if (!hud.visible) bus.command({ cmd: 'toggleHud' }); };
@@ -533,7 +535,7 @@ function start(): void {
       // As at start: in a test run the engine goes on hearing MINIDJ_INPUT_MATCH (the stand-in for the cable).
       if (next.musicInputMatch !== prev.musicInputMatch) bus.engineCommand({ cmd: 'inputMatch', match: inputMatch() });
       // The tape's choices reach the engine at once (and each new engine starts with them, above).
-      if (next.loopEnd !== prev.loopEnd || next.holdLatch !== prev.holdLatch) bus.engineCommand({ cmd: 'tape', loopEnd: next.loopEnd, holdLatch: next.holdLatch });
+      if (next.loopEnd !== prev.loopEnd || next.holdLatch !== prev.holdLatch || next.lookAhead.bars !== prev.lookAhead.bars) bus.engineCommand({ cmd: 'tape', loopEnd: next.loopEnd, holdLatch: next.holdLatch, lookAheadBars: next.lookAhead.bars });
       // The step sizes and the output device reach the engine at once (and each new engine starts with them, above).
       if (JSON.stringify(next.steps) !== JSON.stringify(prev.steps)) bus.engineCommand({ cmd: 'steps', steps: next.steps });
       if (next.outputDevice !== prev.outputDevice) bus.engineCommand({ cmd: 'output', label: next.outputDevice });

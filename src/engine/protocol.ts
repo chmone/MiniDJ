@@ -7,6 +7,7 @@ import type { RingHandles } from '../shared/ring';
 import {
   FILTER_POS_LIMIT, MUSIC_EQ_LIMIT_DB, MUSIC_GAIN_MAX_DB, MUSIC_GAIN_MIN_DB,
 } from '../shared/music';
+import { DEFAULT_LOOK_AHEAD_BARS, isLookAheadBars, type ColumnBatch, type CoreLookAhead, type LookAheadBars } from '../shared/lookAhead';
 import { clamp } from '../shared/math';
 import type { MusicState } from '../shared/state';
 import { STREAM_KBPS, type StreamKbps } from '../shared/stream';
@@ -83,7 +84,7 @@ function parseMusicSettings(m: Record<string, unknown>): MusicSettings {
 
 /** Field by field: carry on only when it says so, latch only when it is true. */
 function parseTapeSettings(t: Record<string, unknown>): TapeSettings {
-  return { loopEnd: t.loopEnd === 'continue' ? 'continue' : 'rejoin', holdLatch: t.holdLatch === true };
+  return { loopEnd: t.loopEnd === 'continue' ? 'continue' : 'rejoin', holdLatch: t.holdLatch === true, lookAheadBars: isLookAheadBars(t.lookAheadBars) ? t.lookAheadBars : DEFAULT_LOOK_AHEAD_BARS };
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -91,8 +92,8 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 }
 
 /** What a loop's end does and whether hold effects latch: the engine starts with them and is told when they change. */
-export interface TapeSettings { loopEnd: LoopEnd; holdLatch: boolean }
-export const DEFAULT_TAPE: TapeSettings = { loopEnd: 'rejoin', holdLatch: false };
+export interface TapeSettings { loopEnd: LoopEnd; holdLatch: boolean; lookAheadBars: LookAheadBars }
+export const DEFAULT_TAPE: TapeSettings = { loopEnd: 'rejoin', holdLatch: false, lookAheadBars: DEFAULT_LOOK_AHEAD_BARS };
 
 /** The core reports its state each time this many frames have been processed. */
 export const STATE_INTERVAL_FRAMES = 1024;
@@ -106,7 +107,10 @@ export type ToCore =
   // The tape and the effects.
   | { t: 'grid'; grid: BeatGrid | null }
   | { t: 'onsets'; ring: RingHandles }
-  | { t: 'tape'; loopEnd: LoopEnd; holdLatch: boolean }
+  // `lookAheadBars`: the length the look_ahead key and the next switch-on use; a message whose length is not 1, 2 or 4 is ignored whole.
+  | { t: 'tape'; loopEnd: LoopEnd; holdLatch: boolean; lookAheadBars?: LookAheadBars }
+  // Look-ahead on (with the length from the tape settings) or off.
+  | { t: 'lookAhead'; on: boolean }
   // How far a tap and a big move go, from the next press.
   | { t: 'steps'; steps: Steps }
   // Where the record tap writes what goes out; null stops it.
@@ -120,7 +124,8 @@ export interface CoreInputState { attached: boolean; running: boolean; fillMs: n
 /**
  * `recordDropped`: the frames the record ring had no room for since it was attached (0 without one).
  * `tapDropped`: frames the stream's tap dropped since its ring was attached (0 without one).
+ * `lookAhead`: the deck's look-ahead, the grid and the sample rate. `columns`: the band columns made since the last state, or null.
  */
 export type FromCore =
-  | { t: 'state'; frames: number; music: MusicState; input: CoreInputState; tempo: number | null; tape: LoopDeckState; fx: FxState; recordDropped: number; tapDropped: number }
+  | { t: 'state'; frames: number; music: MusicState; input: CoreInputState; tempo: number | null; tape: LoopDeckState; fx: FxState; recordDropped: number; tapDropped: number; lookAhead: CoreLookAhead; columns: ColumnBatch | null }
   | { t: 'probe'; result: ProbeResult };
