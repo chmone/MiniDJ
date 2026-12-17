@@ -155,3 +155,14 @@ test('a gate switched on during a ⅛-beat loop or roll counts from live, where 
     expect(r.heardOffset(), `roll at ${press}`).toBe(0);
   }
 });
+test('switched on while the brake waits to come back, it comes back to the look-ahead point on a heard beat, with no live beat first', () => { // re-review, new finding 3
+  const d = deck(), m = music(at(48)); play(d, m, 0, 20.3); d.brakeToggle(); play(d, m, 20.3, 21.5); expect(d.state().mode).toBe('stopped');
+  d.brakeToggle(); d.setLookAhead(2);
+  let t = at(21.5);
+  while (d.state().mode === 'stopped' && t < at(24)) { feed(d, m.l, m.r, t, t + 1); t++; }
+  expect(d.state()).toMatchObject({ mode: 'delayed', behindMs: 4000 });
+  expect(t - 1).toBe(at(22));
+  const out = feed(d, m.l, m.r, t, at(30));
+  expect(d.state()).toMatchObject({ mode: 'delayed', behindMs: 4000 });
+  expect(out.l.subarray(out.l.length - at(4))).toEqual(m.l.subarray(at(18), at(22)));
+});

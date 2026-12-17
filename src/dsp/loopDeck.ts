@@ -292,6 +292,11 @@ export class LoopDeck {
     if (this.lookAheadBars !== 0) return;
     this.lookAheadBars = bars;
     this.lookAheadFrames = Math.round(beatFrames(this.grid, BEATS_PER_BAR * bars, this.sampleRate));
+    // A brake waiting to come back to live comes back to the look-ahead point instead, on a beat of what is heard.
+    if (this.returnAt >= 0 && this.brakeReturnDelay === 0) {
+      this.returnAt = -1;
+      this.comeBack();
+    }
   }
 
   toggleLookAhead(bars: LookAheadBars): void {
