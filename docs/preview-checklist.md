@@ -117,7 +117,7 @@ Look-ahead plays the song a few bars late and shows the coming bars on a strip. 
 - [ ] **29b. Seeing a drop before you hear it.** Switch look-ahead on, on a song with a drop. Watch the strip: you should see the drop come in from the right before you hear it. Hold Enter with `7` (the low-pass sweep) so that the sweep ends as the drop is heard. Can you time it? Write down how well it worked.
   Note: ____________________
 
-- [ ] **29c. A loop with look-ahead on.** Switch it on, then hold Enter and press `4`. The strip dims and keeps still while the loop plays. End the loop: the music goes on at the look-ahead point, with no jump and no click, and the strip moves again.
+- [ ] **29c. A loop with look-ahead on.** Switch it on, then hold Enter and press `4`. The strip dims while the loop plays and keeps showing what comes after it. (After a "carry on" loop it holds still at the loop's end instead.) End the loop: the music goes on at the look-ahead point, with no jump and no click, and the strip moves again.
   Note: ____________________
 
 - [ ] **29d. Switching off.** Switch look-ahead off. The strip goes away and the HUD goes back down. The music does not jump at once. It catches up in the next quiet moment, such as the gap between two songs, with no click. (If Spotify's Crossfade setting is on there may be no gap; write that down.)
