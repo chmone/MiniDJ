@@ -166,3 +166,13 @@ test('switched on while the brake waits to come back, it comes back to the look-
   expect(d.state()).toMatchObject({ mode: 'delayed', behindMs: 4000 });
   expect(out.l.subarray(out.l.length - at(4))).toEqual(m.l.subarray(at(18), at(22)));
 });
+// Review of pull request #4: a carry-on loop held until it is more than MAX_BEHIND_SECONDS (60 s) behind cannot carry
+// on (it returns to the look-ahead point), so the strip must stop holding still at the loop's end.
+test('a carry-on loop holds the strip still only while it could still carry on: not past 60 s behind', () => {
+  const d = deck('continue'), m = music(at(170)); play(d, m, 0, 20.3); d.setLookAhead(2); play(d, m, 20.3, 24.1); d.loopToggle();
+  play(d, m, 24.1, 130);
+  expect(d.lookAhead()).toMatchObject({ heardMoves: false });
+  play(d, m, 130, 160);
+  expect(d.state().mode).toBe('loop');
+  expect(d.lookAhead()).toMatchObject({ heardMoves: true, heardFrame: at(160) - L });
+});

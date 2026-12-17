@@ -304,15 +304,16 @@ export class LoopDeck {
   }
 
   /**
-   * The look-ahead in force and what is heard: on the tape, the frame playing; in a loop that will carry on,
-   * the loop's end (held still); in any other loop, a roll or the brake, the point the deck will return to.
+   * The look-ahead in force and what is heard: on the tape, the frame playing; in a loop that would carry on if
+   * it ended in this cycle, the loop's end (held still); in any other loop, a roll or the brake, the point the deck
+   * will return to.
    */
   lookAhead(): DeckLookAhead {
     const cur = this.cur;
     let heardFrame: number, heardMoves = true;
     if (cur.kind === TAPE_HEAD) {
       heardFrame = this.now - cur.delay;
-    } else if (cur.kind === LOOP_HEAD && this.mode === 'loop' && this.loopEnd === 'continue' && cur.copy!.source === null) {
+    } else if (cur.kind === LOOP_HEAD && this.carriesOn(cur.copy!, this.now - cur.position)) {
       heardFrame = cur.copy!.end;
       heardMoves = false;
     } else {
@@ -618,6 +619,17 @@ export class LoopDeck {
     this.fadeLen = frames;
   }
 
+  /**
+   * Whether a loop leaving with the tape `delay` frames behind live would carry on from its end. A loop cut from
+   * another loop's cycle has no place on the tape to carry on from, and neither has one too far behind live or
+   * whose end the tape no longer holds: those rejoin (live, or the look-ahead point while look-ahead is on). The
+   * strip holds still at the loop's end only when this holds (review of pull request #4).
+   */
+  private carriesOn(copy: LoopCopy, delay: number): boolean {
+    const tapeFrom = this.tape.written - this.tape.capacity;
+    return this.mode === 'loop' && this.loopEnd === 'continue' && copy.source === null && delay <= MAX_BEHIND_SECONDS * this.sampleRate && copy.end - tapeFrom > 2 * this.switchFrames + 256;
+  }
+
   /** What happens as the loop head comes to its end and its exit point. */
   private atLoopEdges(t: number): void {
     const cur = this.cur;
@@ -650,10 +662,7 @@ export class LoopDeck {
         const left = copy.end - cur.position;
         const inCycle = left <= this.switchFrames;
         const delay = inCycle ? t + left - copy.end : t - cur.position - copy.len;
-        const tapeFrom = this.tape.written - this.tape.capacity;
-        // A loop cut from another loop's cycle has no place on the tape to carry on from: it rejoins (live, or the
-        // look-ahead point while look-ahead is on).
-        const canCarryOn = this.mode === 'loop' && this.loopEnd === 'continue' && copy.source === null && delay <= MAX_BEHIND_SECONDS * this.sampleRate && copy.end - tapeFrom > 2 * this.switchFrames + 256;
+        const canCarryOn = this.carriesOn(copy, delay);
         if (canCarryOn && inCycle && left > this.seam) {
           // Before the seam: the stretch's own end runs on into the tape, with no crossfade.
           this.carryOn = true;
