@@ -318,13 +318,16 @@ export class LoopDeck {
 
   /**
    * How far behind live what is heard now is, in frames, for effects that keep to the beats of what is heard
-   * (the gate): on the tape, its delay; in a loop or roll, how far behind its play position is (whole beats
-   * from the grid, as its stretch is cut there); in the brake, the point it will come back to.
+   * (the gate): on the tape, its delay; in a loop that will carry on, how far behind its play position is
+   * (whole beats from the grid, as its stretch is cut there); in any other loop, a roll or the brake, the point
+   * it will return to, so that the gate keeps to the grid it comes back to (a ⅛-beat loop is half a gate step).
    */
   heardOffset(): number {
     const cur = this.cur;
     if (cur.kind === TAPE_HEAD) return cur.delay;
-    if (cur.kind === LOOP_HEAD) return this.now - cur.position;
+    if (cur.kind === LOOP_HEAD) {
+      return this.mode === 'loop' && this.loopEnd === 'continue' && cur.copy!.source === null ? this.now - cur.position : this.returnDelay(this.now);
+    }
     return this.returnAt >= 0 ? this.brakeReturnDelay : this.returnDelay(this.now);
   }
 

@@ -133,10 +133,25 @@ test('the catch-up key while the brake waits to come back sends it live, on a be
   expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
   expect(t - 1).toBe(at(26));
 });
-test('heardOffset: the tape delay, how far behind a loop plays, and the brake\'s return point', () => {
+test('heardOffset: the tape delay, a rejoin loop\'s return point, how far behind a carry-on loop plays, and the brake\'s return point', () => {
   const d = deck(), m = music(at(48)); play(d, m, 0, 20.3); expect(d.heardOffset()).toBe(0);
   d.setLookAhead(2); play(d, m, 20.3, 24.1); expect(d.heardOffset()).toBe(L);
-  d.loopToggle(); play(d, m, 24.1, 26.05); // a 4-beat loop ending at beat 16 of the tape, playing its stretch from beat 12
-  expect(at(26.05) - d.heardOffset()).toBe(at(14.05));
+  d.loopToggle(); play(d, m, 24.1, 26.05); // a 4-beat rejoin loop: it counts from the look-ahead point it will return to
+  expect(d.heardOffset()).toBe(L);
+  const c = deck('continue'); play(c, m, 0, 20.3); c.setLookAhead(2); play(c, m, 20.3, 24.1);
+  c.loopToggle(); play(c, m, 24.1, 26.05); // a 4-beat loop that carries on: its stretch ends at beat 16 and plays from beat 12
+  expect(at(26.05) - c.heardOffset()).toBe(at(14.05));
   const b = deck(); play(b, m, 0, 20.3); b.setLookAhead(2); play(b, m, 20.3, 24.1); b.brakeToggle(); play(b, m, 24.1, 25.5); expect(b.heardOffset()).toBe(L);
+});
+test('a gate switched on during a ⅛-beat loop or roll counts from live, where it will return, with look-ahead off', () => { // re-review, new finding 2
+  const m = music(at(40));
+  for (const press of [20.1, 20.23, 20.37, 20.52, 20.68, 20.81]) {
+    const d = deck(); play(d, m, 0, press);
+    for (let i = 0; i < 5; i++) d.halve();
+    expect(d.state().loopBeats).toBe(0.125);
+    d.loopToggle(); play(d, m, press, press + 0.3); expect(d.state().mode, `loop at ${press}`).toBe('loop');
+    expect(d.heardOffset(), `loop at ${press}`).toBe(0);
+    const r = deck(); play(r, m, 0, press); r.rollDown(0.125); play(r, m, press, press + 0.3); expect(r.state().mode, `roll at ${press}`).toBe('roll');
+    expect(r.heardOffset(), `roll at ${press}`).toBe(0);
+  }
 });
