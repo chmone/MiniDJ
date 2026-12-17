@@ -29,6 +29,7 @@ import { musicSettingsOf, type MusicSettings } from '../engine/protocol';
 import { EngineKeeper } from './engineKeeper';
 import { keptEngineWindow } from './windows/engineWindow';
 import { HudWindow } from './windows/hudWindow';
+import { attachLookAhead } from './lookAhead';
 import { LiveWindow } from './windows/liveWindow';
 // Streaming (Go Live).
 import type { StreamKbps } from '../shared/stream';
@@ -350,6 +351,7 @@ function start(): void {
       if (s?.audioFlowing) keeper.flowing();
     });
     keeper.start();
+    attachLookAhead(bus, (line) => log.write('info', line));
     const link = new UiLink(bus);
     const hud = new HudWindow(bus, link, current, quit, updates);
     showHud = () => { if (!hud.visible) bus.command({ cmd: 'toggleHud' }); };
