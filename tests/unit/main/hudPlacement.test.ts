@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { keepOnScreen, placeGuide, placeHud, resizeKeepingCorner } from '../../../src/main/hudPlacement'; import { DEFAULT_SETTINGS } from '../../../src/shared/settings';
+import { hudSize, keepOnScreen, placeGuide, placeHud, resizeKeepingCorner, savedPosition } from '../../../src/main/hudPlacement'; import { DEFAULT_SETTINGS } from '../../../src/shared/settings';
 const one = [{ x: 0, y: 0, width: 1920, height: 1080 }]; const two = [...one, { x: 1920, y: 0, width: 2560, height: 1440 }];
 test('default is bottom right of the first display', () => { expect(placeHud(DEFAULT_SETTINGS.hud, one)).toEqual({ x: 1920 - 366 - 24, y: 1080 - 306 - 70, width: 366, height: 306 }); });
 test('bottom left and the second monitor are honoured', () => { expect(placeHud({ ...DEFAULT_SETTINGS.hud, corner: 'bottom-left', monitor: 1, view: 'compact' }, two)).toEqual({ x: 1920 + 24, y: 1440 - 154 - 70, width: 240, height: 154 }); });
@@ -43,4 +43,20 @@ test('the guide goes above the HUD, aligned to its corner side, or below when th
   expect(placeGuide({ x: 24, y: 50, width: 366, height: 306 }, size, 'bottom-left', one[0]!)).toEqual({ x: 24, y: 364, width: 300, height: 200 });
   // No room either way: it stays on the display, above.
   expect(placeGuide({ x: 24, y: 100, width: 366, height: 306 }, { width: 300, height: 700 }, 'bottom-left', one[0]!)).toEqual({ x: 24, y: 0, width: 300, height: 700 });
+});
+
+test('with look-ahead the HUD is 72 px taller in the large view and 30 px in the compact view', () => {
+  expect([hudSize('large'), hudSize('large', true), hudSize('compact', true)]).toEqual([{ width: 366, height: 306 }, { width: 366, height: 378 }, { width: 240, height: 184 }]);
+  expect(placeHud(DEFAULT_SETTINGS.hud, one, true)).toEqual({ x: 1530, y: 632, width: 366, height: 378 });
+});
+test('switching look-ahead grows and shrinks the window upward from its anchored corner, in either view', () => {
+  expect(resizeKeepingCorner({ x: 1530, y: 704, width: 366, height: 306 }, 'large', 'bottom-right', one[0]!, true)).toEqual({ x: 1530, y: 632, width: 366, height: 378 });
+  expect(resizeKeepingCorner({ x: 1530, y: 632, width: 366, height: 378 }, 'large', 'bottom-right', one[0]!, false)).toEqual({ x: 1530, y: 704, width: 366, height: 306 });
+  expect(resizeKeepingCorner({ x: 1530, y: 632, width: 366, height: 378 }, 'compact', 'bottom-right', one[0]!, true)).toEqual({ x: 1656, y: 826, width: 240, height: 184 });
+});
+test('a position saved while look-ahead is on brings the window back with the same bottom edge', () => { // Review Focus 4
+  const dropped = { x: 100, y: 228, width: 366, height: 378 }; const saved = savedPosition(dropped, 'large', true); expect(saved).toEqual({ x: 100, y: 300 });
+  const back = placeHud({ ...DEFAULT_SETTINGS.hud, ...saved }, one); expect(back.y + back.height).toBe(dropped.y + dropped.height);
+  expect(placeHud({ ...DEFAULT_SETTINGS.hud, ...saved }, one, true)).toEqual(dropped);
+  expect(savedPosition({ x: 24, y: 856, width: 240, height: 154 }, 'compact', false)).toEqual({ x: 24, y: 856 });
 });
