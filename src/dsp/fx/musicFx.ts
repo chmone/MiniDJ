@@ -57,14 +57,18 @@ export class MusicFx {
     this.latches = [ECHO, REVERB, SWEEP_LP, SWEEP_HP, BASS_KILL, EXTRA].map(() => new HoldLatch(sampleRate));
   }
 
-  handle(id: FxActionId, phase: 'down' | 'up', frame: number): void {
+  /**
+   * `frame` is the core's frame the action lands on; `heardFrame` is the frame of the music heard then (behind
+   * `frame` while the tape plays late), which the extra effects that keep to the beat count from.
+   */
+  handle(id: FxActionId, phase: 'down' | 'up', frame: number, heardFrame = frame): void {
     if (id === 'fx_next') {
-      if (phase === 'down') this.next(frame);
+      if (phase === 'down') this.next(heardFrame);
       return;
     }
     const which = id === 'echo' ? ECHO : id === 'reverb' ? REVERB : id === 'sweep_lp' ? SWEEP_LP : id === 'sweep_hp' ? SWEEP_HP : id === 'bass_kill' ? BASS_KILL : EXTRA;
     const latch = this.latches[which]!;
-    this.apply(which, phase === 'down' ? latch.down(frame) : latch.up(frame), frame);
+    this.apply(which, phase === 'down' ? latch.down(frame) : latch.up(frame), heardFrame);
   }
 
   setGrid(grid: BeatGrid | null): void {

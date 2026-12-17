@@ -186,8 +186,9 @@ export class EngineCore {
         return;
     }
     if (isFxAction(ev.id)) {
-      // The effects count in the core's frames: this action lands on the first frame of the next block.
-      this.fx.handle(ev.id, down ? 'down' : 'up', this.totalFrames);
+      // The effects count in the core's frames: this action lands on the first frame of the next block. The
+      // gate's steps count from the frame of the music heard then, so they keep to its beats while it plays late.
+      this.fx.handle(ev.id, down ? 'down' : 'up', this.totalFrames, this.totalFrames - this.deck.heardOffset());
       return;
     }
     this.channel.handle(ev);

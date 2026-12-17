@@ -109,3 +109,34 @@ test('a new length while on waits for the next switch-on; toggle switches', () =
   d.toggleLookAhead(4); expect(d.lookAhead()).toMatchObject({ bars: 0, frames: 0 });
   d.toggleLookAhead(4); expect(d.lookAhead()).toMatchObject({ bars: 4, frames: at(16) });
 });
+test('after a tempo change, the brake comes back on a beat of what is heard', () => { // whole-step review, finding 1
+  const P = 22500; // 128 BPM
+  const mod = (a: number, n: number) => ((a % n) + n) % n;
+  for (const anchor of [0, 7000]) {
+    const d = deck(), m = music(at(48)); play(d, m, 0, 20.3); d.setLookAhead(2); play(d, m, 20.3, 24.1);
+    d.setGrid({ periodFrames: P, anchorFrame: anchor, confident: true }); expect(d.lookAhead().frames).toBe(L);
+    d.brakeToggle(); play(d, m, 24.1, 25.5); expect(d.state().mode).toBe('stopped'); d.brakeToggle();
+    // One frame at a time until the deck is back on the tape: the frame just processed is where it came back.
+    let t = at(25.5);
+    while (d.state().mode === 'stopped' && t < at(28)) { feed(d, m.l, m.r, t, t + 1); t++; }
+    expect(d.state()).toMatchObject({ mode: 'delayed', behindMs: 4000 });
+    const heardAtReturn = t - 1 - L;
+    const off = mod(heardAtReturn - anchor, P);
+    expect(Math.min(off, P - off), `anchor ${anchor}`).toBeLessThanOrEqual(1);
+  }
+});
+test('the catch-up key while the brake waits to come back sends it live, on a beat of live', () => {
+  const d = deck(), m = music(at(48)); play(d, m, 0, 20.3); d.setLookAhead(2); play(d, m, 20.3, 24.1);
+  d.brakeToggle(); play(d, m, 24.1, 25.5); d.brakeToggle(); d.catchUp();
+  let t = at(25.5);
+  while (d.state().mode === 'stopped' && t < at(28)) { feed(d, m.l, m.r, t, t + 1); t++; }
+  expect(d.state()).toMatchObject({ mode: 'live', behindMs: 0 });
+  expect(t - 1).toBe(at(26));
+});
+test('heardOffset: the tape delay, how far behind a loop plays, and the brake\'s return point', () => {
+  const d = deck(), m = music(at(48)); play(d, m, 0, 20.3); expect(d.heardOffset()).toBe(0);
+  d.setLookAhead(2); play(d, m, 20.3, 24.1); expect(d.heardOffset()).toBe(L);
+  d.loopToggle(); play(d, m, 24.1, 26.05); // a 4-beat loop ending at beat 16 of the tape, playing its stretch from beat 12
+  expect(at(26.05) - d.heardOffset()).toBe(at(14.05));
+  const b = deck(); play(b, m, 0, 20.3); b.setLookAhead(2); play(b, m, 20.3, 24.1); b.brakeToggle(); play(b, m, 24.1, 25.5); expect(b.heardOffset()).toBe(L);
+});

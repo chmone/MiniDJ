@@ -1,9 +1,10 @@
 import { expect, test } from 'vitest';
 import { EngineCore } from '../../../src/engine/core';
 import type { FromCore } from '../../../src/engine/protocol';
+import { LIMITER_LOOKAHEAD_FRAMES } from '../../../src/dsp/limiter';
 import { DEFAULT_FEEL } from '../../../src/shared/actions';
 import { RingWriter, createRing } from '../../../src/shared/ring';
-import { sine } from '../../support/measure';
+import { rmsDb, sine } from '../../support/measure';
 const SR = 48000;
 const run = (core: EngineCore, seconds: number, feed?: (n: number) => void) => { const out = new Float32Array(Math.round(seconds * SR)); const msgs: FromCore[] = []; for (let i = 0; i < out.length; i += 128) { feed?.(128); const l = out.subarray(i, i + 128), r = new Float32Array(l.length); core.process(l, r); msgs.push(...core.drain()); } return { out, msgs }; };
 const feeder = (hz: number) => { const ring = createRing(SR); const w = new RingWriter(ring); let n = 0; return { ring, feed: (k: number) => { const x = sine(hz, 0.25, k, SR, (2 * Math.PI * hz * n) / SR); n += k; w.write(x, x, k); } }; };
@@ -38,4 +39,24 @@ test('the columns are measured before the music channel: a mute does not change 
   const bands = (mute: boolean) => { const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const f = feeder(1000); core.handle({ t: 'input', ring: f.ring, inputRate: SR });
     if (mute) core.handle({ t: 'action', ev: { id: 'music_mute', phase: 'down' } }); return states(run(core, 1, f.feed).msgs).flatMap((s) => s.columns?.bands ?? []); };
   expect(bands(true)).toEqual(bands(false));
+});
+test('after a tempo change with look-ahead on, the gate steps on the beats of what is heard', () => { // whole-step review, finding 1
+  const L = 192000, step = 5625; // two bars at 120 BPM; a quarter beat at 128 BPM
+  for (const anchor of [0, 1000]) {
+    const core = new EngineCore({ sampleRate: SR, feel: DEFAULT_FEEL }); const f = feeder(1000); core.handle({ t: 'input', ring: f.ring, inputRate: SR });
+    core.handle({ t: 'grid', grid: g120 }); run(core, 5, f.feed); core.handle({ t: 'lookAhead', on: true }); run(core, 2, f.feed);
+    core.handle({ t: 'grid', grid: { periodFrames: 22500, anchorFrame: anchor, confident: true } });
+    core.handle({ t: 'action', ev: { id: 'fx_next', phase: 'down' } }); core.handle({ t: 'action', ev: { id: 'fx_next', phase: 'down' } });
+    core.handle({ t: 'action', ev: { id: 'fx_hold', phase: 'down' } });
+    const from = 7 * SR, { out, msgs } = run(core, 2, f.feed); expect(states(msgs).at(-1)!.tape.behindMs).toBe(4000);
+    // Output frame t plays what was live at t - L (and the limiter's look-ahead later): the steps start where that is on the grid.
+    let checked = 0;
+    for (let t = LIMITER_LOOKAHEAD_FRAMES + L + anchor + Math.ceil((from + 0.25 * SR - L - anchor) / step) * step; t + step < from + out.length; t += step) {
+      const i = t - from;
+      expect(rmsDb(out.subarray(i + 300, i + 2500)), `open at ${t}, anchor ${anchor}`).toBeGreaterThan(-30);
+      expect(rmsDb(out.subarray(i + 3100, i + 5300)), `closed at ${t}, anchor ${anchor}`).toBeLessThan(-80);
+      checked++;
+    }
+    expect(checked).toBeGreaterThan(10);
+  }
 });

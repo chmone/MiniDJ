@@ -153,6 +153,8 @@ export class LoopDeck {
   private brakeFrames = 0;
   private brakeLength = 1;
   private returnAt = -1;
+  /** How far behind live the brake comes back to, taken when the return was asked for. */
+  private brakeReturnDelay = 0;
   /** Look-ahead: its bars (0 while off), its length in frames, fixed at switch-on, and when the deck falls back to it (-1: not set). */
   private lookAheadBars: 0 | LookAheadBars = 0;
   private lookAheadFrames = 0;
@@ -280,6 +282,11 @@ export class LoopDeck {
       this.lookAheadBars = 0;
       this.lookAheadFrames = 0;
       this.fallbackAt = -1;
+      // A brake waiting to come back to the look-ahead point comes back to live instead, on a beat of live.
+      if (this.returnAt >= 0 && this.brakeReturnDelay > 0) {
+        this.returnAt = -1;
+        this.comeBack();
+      }
       return;
     }
     if (this.lookAheadBars !== 0) return;
@@ -307,6 +314,18 @@ export class LoopDeck {
       heardFrame = this.now - this.returnDelay(this.now);
     }
     return { bars: this.lookAheadBars, frames: this.lookAheadFrames, heardFrame, heardMoves };
+  }
+
+  /**
+   * How far behind live what is heard now is, in frames, for effects that keep to the beats of what is heard
+   * (the gate): on the tape, its delay; in a loop or roll, how far behind its play position is (whole beats
+   * from the grid, as its stretch is cut there); in the brake, the point it will come back to.
+   */
+  heardOffset(): number {
+    const cur = this.cur;
+    if (cur.kind === TAPE_HEAD) return cur.delay;
+    if (cur.kind === LOOP_HEAD) return this.now - cur.position;
+    return this.returnAt >= 0 ? this.brakeReturnDelay : this.returnDelay(this.now);
   }
 
   /** How far behind live a return goes at output frame `t`: the look-ahead length while on and the tape holds it, else live. */
@@ -351,11 +370,17 @@ export class LoopDeck {
     this.request(BRAKE_ACTION, 0);
   }
 
-  /** Live fades back in on the next beat with a confident tempo, else at once (once asked, the time stands). */
+  /**
+   * Live (or the look-ahead point) fades back in on the next beat of what will be heard with a confident
+   * tempo, else at once (once asked, the time and the point stand). The beat is found on the heard timeline,
+   * `returnDelay` behind live, so the return lands on a beat whatever the tempo was at switch-on.
+   */
   private comeBack(): void {
     if (this.returnAt >= 0) return;
+    const delay = this.returnDelay(this.now);
+    this.brakeReturnDelay = delay;
     const confident = this.grid !== null && this.grid.confident;
-    this.returnAt = confident ? nextPoint(this.grid!, this.now, beatFrames(this.grid, 1, this.sampleRate)) : this.now;
+    this.returnAt = confident ? nextPoint(this.grid!, this.now - delay, beatFrames(this.grid, 1, this.sampleRate)) + delay : this.now;
   }
 
   state(): LoopDeckState {
@@ -384,7 +409,7 @@ export class LoopDeck {
         this.fallbackAt = -1;
       }
       if (cur.kind === LOOP_HEAD) this.atLoopEdges(t);
-      else if (cur.kind === BRAKE_HEAD && this.returnAt >= 0 && t >= this.returnAt && !this.fading) this.backFromBrake(t);
+      else if (cur.kind === BRAKE_HEAD && this.returnAt >= 0 && t >= this.returnAt && !this.fading) this.backFromBrake();
       if (this.fading && old.kind === LOOP_HEAD && old.position >= old.copy!.end) {
         if (old.copy!.seamOn) {
           old.position = old.copy!.start;
@@ -467,9 +492,9 @@ export class LoopDeck {
   }
 
   /** Live fades back in (the look-ahead point while look-ahead is on); whatever loop or delay there was is gone. */
-  private backFromBrake(t: number): void {
+  private backFromBrake(): void {
     this.returnAt = -1;
-    const delay = this.returnDelay(t);
+    const delay = this.brakeReturnDelay;
     this.fadeTo(TAPE_HEAD, delay, null, 0, Math.max(1, Math.round(BRAKE_FADE_IN_SECONDS * this.sampleRate)));
     this.mode = delay > 0 ? 'delayed' : 'live';
   }
