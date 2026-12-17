@@ -49,10 +49,19 @@ export function beatMarks(grid: BeatGrid | null, from: number, to: number): { fr
   return out;
 }
 
-/** Heights of the three nested bars: bass outermost, mids, highs innermost. */
+/** The share of the strip's half height each band's ring can take at full level: bass, mids, highs (together the whole). */
+export const BAND_SHARES = [0.45, 0.35, 0.2] as const;
+
+/**
+ * Half heights of the three nested bars, stacked from the centre out: highs innermost, then mids, then bass
+ * outermost, each ring as thick as its own band is loud. So the red edge is the bass alone: a column without
+ * bass has none, and a column with only highs is ivory only.
+ */
 export function bandHeights(bands: ArrayLike<number>, unit: number): { hot: number; amber: number; ivory: number } {
   const lo = (bands[0] ?? 0) / 255, mi = (bands[1] ?? 0) / 255, hi = (bands[2] ?? 0) / 255;
-  return { hot: Math.max(lo, mi, hi) * unit, amber: Math.max(mi, hi) * 0.75 * unit, ivory: hi * 0.45 * unit };
+  const ivory = hi * BAND_SHARES[2] * unit;
+  const amber = ivory + mi * BAND_SHARES[1] * unit;
+  return { hot: amber + lo * BAND_SHARES[0] * unit, amber, ivory };
 }
 
 /** The tape frame "now" marks at wall time `nowMs`. */

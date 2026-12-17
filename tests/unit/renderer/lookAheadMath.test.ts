@@ -19,9 +19,15 @@ test('beat and bar marks come from the grid in the state', () => { // Review Foc
   expect(beatMarks({ ...g, anchorFrame: 49000 }, 0, 100000).map((m) => m.bar)).toEqual([false, false, true, false, false]);
   expect(beatMarks({ ...g, confident: false }, 0, 100000)).toEqual([]); expect(beatMarks(null, 0, 100000)).toEqual([]);
 });
-test('band heights: bass outermost, mids, highs innermost', () => {
-  expect(bandHeights([255, 0, 0], 16)).toEqual({ hot: 16, amber: 0, ivory: 0 }); expect(bandHeights([0, 255, 0], 16)).toEqual({ hot: 16, amber: 12, ivory: 0 });
-  expect(bandHeights([0, 0, 255], 16)).toEqual({ hot: 16, amber: 12, ivory: 7.2 }); expect(bandHeights([0, 0, 0], 16)).toEqual({ hot: 0, amber: 0, ivory: 0 });
+test('band heights: each ring as thick as its own band, bass outermost, mids, highs innermost', () => { // whole-step review, finding 6
+  const h = (bands: number[]) => { const r = bandHeights(bands, 20); return [r.hot, r.amber, r.ivory].map((v) => Math.round(v * 1000) / 1000); };
+  expect(h([0, 0, 0])).toEqual([0, 0, 0]);
+  expect(h([255, 0, 0])).toEqual([9, 0, 0]); // bass alone: all red
+  expect(h([0, 255, 0])).toEqual([7, 7, 0]); // mids alone: no red edge
+  expect(h([0, 0, 255])).toEqual([4, 4, 4]); // highs alone: no red edge and no amber
+  expect(h([255, 255, 255])).toEqual([20, 11, 4]); // all three: the whole height, red outermost
+  // The red edge's thickness is the bass alone, whatever the mids and highs do.
+  for (const [mi, hi] of [[0, 0], [255, 0], [0, 255], [128, 200]]) { const r = bandHeights([102, mi!, hi!], 20); expect(r.hot - r.amber).toBeCloseTo(3.6, 9); }
 });
 test('now advances with time for at most 250 ms, never backwards a little, and holds still at a fixed return point', () => {
   const s = { heardFrame: 1000, heardMoves: true, at: 10_000, sampleRate: 48000 };
