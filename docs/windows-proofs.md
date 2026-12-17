@@ -357,6 +357,10 @@ Holding keypad Enter gives the other keys loops and effects: the Enter layer. Th
 - **The witness saw none of these keys** (Enter, `8`, `4`, `/` or `*`) in any leg, so none of them reached Notepad.
 - **The key guide fitted on Windows**, with its new third line, in all three legs: no cell, and nothing in a cell, ran past its box (the same check as on Linux).
 
+## Look-ahead
+
+Not yet run. The runner test "look-ahead on: a routed tone that stops plays on through MiniDJ for 2 bars (4 s without a tempo), then stops; off, it stops at once" will be recorded here with its run numbers after the first run on the runner.
+
 ## Go Live
 
 Go Live sends what MiniDJ plays to listeners: over the internet through a Cloudflare "quick tunnel" (the program `cloudflared`, which MiniDJ starts), or on the home Wi-Fi. The runner made real quick tunnels in all three legs. The listener was a browser on the runner (Playwright's Chromium), which opened the link through Cloudflare and pressed PLAY. In the managed legs it heard the routed test tone. In the declined leg MiniDJ has no input, so it streamed silence.
