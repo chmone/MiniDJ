@@ -111,7 +111,7 @@ These keys sit on the Enter layer: hold keypad Enter, then press the key. The RE
 
 Look-ahead plays the song a few bars late and shows the coming bars on a strip. Use real songs. The README explains it.
 
-- [ ] **29a. Switching on in the middle of a song.** Play a song with a clear beat. Right-click the HUD and choose "Look-ahead on / off". The HUD grows upward and a strip appears. The last bars play once more, and the repeat lands on the beat, with no click. Then the song goes on, a few bars late. Do the same on a song with no tempo shown: it should repeat at once, with no click.
+- [ ] **29a. Switching on in the middle of a song.** Play a song with a clear beat. Right-click the HUD and tick "Look-ahead". The HUD grows upward and a strip appears. The last bars play once more, and the repeat lands on the beat, with no click. Then the song goes on, a few bars late. Do the same on a song with no tempo shown: it should repeat at once, with no click.
   Note: ____________________
 
 - [ ] **29b. Seeing a drop before you hear it.** Switch look-ahead on, on a song with a drop. Watch the strip: you should see the drop come in from the right before you hear it. Hold Enter with `7` (the low-pass sweep) so that the sweep ends as the drop is heard. Can you time it? Write down how well it worked.
