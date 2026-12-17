@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import type { UiBridge } from '../../../src/preload/ui';
 import { Hud } from '../../../src/renderer/hud/Hud';
-import { ColumnStore } from '../../../src/renderer/hud/lookAheadStrip';
+import { ColumnStore } from '../../../src/renderer/hud/lookAheadMath';
 import type { AppState } from '../../../src/shared/state';
 import { markup, tag, text } from './markup';
 
