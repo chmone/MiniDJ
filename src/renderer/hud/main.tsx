@@ -4,6 +4,7 @@ import type { UiBridge } from '../../preload/ui';
 import type { AppState } from '../../shared/state';
 import { forwardKeys } from '../shared/keys';
 import { Hud } from './Hud';
+import { ColumnStore } from './lookAheadStrip';
 import './hud.css';
 
 declare global {
@@ -30,12 +31,16 @@ const subscribe = (l: () => void) => {
   return () => listeners.delete(l);
 };
 
+// The HUD's last 90 s of band columns, for the look-ahead strip.
+const columns = new ColumnStore();
+bridge.onColumns((b) => columns.add(b));
+
 // Before the first state arrives, the window's size says which view it is.
 const fallbackView = window.innerWidth < 300 ? 'compact' : 'large';
 
 function App() {
   const state = useSyncExternalStore(subscribe, () => latest);
-  return <Hud state={state} bridge={bridge} fallbackView={fallbackView} />;
+  return <Hud state={state} bridge={bridge} fallbackView={fallbackView} columns={columns} />;
 }
 
 createRoot(document.getElementById('root')!).render(
