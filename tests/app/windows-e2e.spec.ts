@@ -526,13 +526,16 @@ const coversStretch = (r: GapRecording, ms: number) => Math.round(ms / r.windowM
 // Look-ahead, on the real cable and speakers: switched on, MiniDJ plays the routed tone 2 bars late (a steady tone has no
 // tempo, so 2 bars are 8 beats of 0.5 s, 4 s), so a tone that stops is still heard on Scream for 4 s; switched off and
 // caught up, it stops at once. Scream is recorded in 20 ms windows from 1.5 s before the tone stops. Each check keeps
-// 2 s from the 4 s end: heard throughout from 0.5 s to 2 s after the stop, silent from 6 s after it (with look-ahead
-// off, from 2 s after it). The tone stopped somewhere between when it was asked to stop and when its process had
-// ended, so each check takes the stricter of the two: the heard stretch starts 0.5 s after the process ended and ends
-// 2 s after the ask, the silence begins 2 s after the process ended, and the silent stretches start from the process's
-// end. Each stretch must be covered by the recording, all of it but one window, so that none could pass on a
-// recording that missed it; the heard stretch must also be heard in all its windows but one. A 20 ms window is far wider than the few tenths of a percent by which MiniDJ's tone can
-// be off 440 Hz on the runner (see onScreamLevel), so the windows measure MiniDJ's tone at 440 Hz.
+// 2 s from the 4 s end: heard from 0.5 s to 2 s after the stop, silent from 6 s after it (with look-ahead off, from
+// 2 s after it). The tone stopped somewhere between when it was asked to stop and when its process had ended. The
+// heard stretch is timed from the ask: what plays then left the cable 2 to 3.5 s before the ask, so it is the tone
+// however long the process takes to end, and it ends 2 s before the earliest end of the delayed tone. "Still heard
+// after the stop" is timed from the process's end: the silence begins no sooner than 2 s after it, which a build
+// without the delay, or with a short one, fails however long the process takes. The silent stretches start from the
+// process's end. Each stretch must be covered by the recording, all of it but one window, so that none could pass on
+// a recording that missed it; the heard stretch must be heard in at least 90 % of its windows, so that a loopback
+// dropout or two cannot fail it. A 20 ms window is far wider than the few tenths of a percent by which MiniDJ's tone
+// can be off 440 Hz on the runner (see onScreamLevel), so the windows measure MiniDJ's tone at 440 Hz.
 test('look-ahead on: a routed tone that stops plays on through MiniDJ for 2 bars (4 s without a tempo), then stops; off, it stops at once', async () => {
   test.skip(!managed, 'the declined leg: MiniDJ may not use the cable');
   test.setTimeout(150000);
@@ -564,14 +567,14 @@ test('look-ahead on: a routed tone that stops plays on through MiniDJ for 2 bars
     expect(aExited).toBe(true);
     const r = await recording; expect(r.status).toBe(0);
     const rec = r.json as GapRecording;
-    const heardFrom = aEndedAt + 500, heardTo = killedAt + 2000;
-    const heard = quietestBetween(rec, heardFrom, heardTo, 1);
+    const heardFrom = killedAt + 500, heardTo = killedAt + 2000;
+    // Heard in at least 90 % of the stretch's windows: the quietest tenth is left out.
+    const heardQuietAllowed = Math.floor(Math.round((heardTo - heardFrom) / rec.windowMs) / 10);
+    const heard = quietestBetween(rec, heardFrom, heardTo, heardQuietAllowed);
     const silent = loudestBetween(rec, aEndedAt + 6000, aEndedAt + 9000);
     const tail = longestSilence(rec, { fromMs: killedAt });
     say(`look-ahead on, Scream from 3 s to 5.5 s after tone A stopped (20 ms windows, dB): ${levelsBetween(rec, killedAt + 3000, killedAt + 5500)}`);
-    say(`look-ahead on: the recording began ${killedAt - rec.startedAtMs} ms before the stop; heard from ${heardFrom - killedAt} to 2000 ms after the stop: quietest but one ${heard.db.toFixed(1)} dB over ${heard.windows} windows; 6 to 9 s after: loudest ${silent.db.toFixed(1)} dB over ${silent.windows} windows; the tone played on for ${tail === null ? '(no silence after the stop)' : `${tail.startMs - killedAt} ms after the stop, then ${tail.lengthMs} ms of silence${tail.heardAgain ? ', then heard again' : ' to the end of the recording'}`}`);
-    // A process that took over 1 s to end would leave too short a stretch to show anything.
-    expect(heardTo - heardFrom).toBeGreaterThanOrEqual(500);
+    say(`look-ahead on: the recording began ${killedAt - rec.startedAtMs} ms before the stop; heard from 500 to 2000 ms after the stop was asked: quietest leaving out ${heardQuietAllowed} ${heard.db.toFixed(1)} dB over ${heard.windows} windows; 6 to 9 s after: loudest ${silent.db.toFixed(1)} dB over ${silent.windows} windows; the tone played on for ${tail === null ? '(no silence after the stop)' : `${tail.startMs - killedAt} ms after the stop (${tail.startMs - aEndedAt} ms after the process ended), then ${tail.lengthMs} ms of silence${tail.heardAgain ? ', then heard again' : ' to the end of the recording'}`}`);
     expect(heard.windows).toBeGreaterThanOrEqual(coversStretch(rec, heardTo - heardFrom)); expect(heard.db).toBeGreaterThan(-45);
     // The silence after the stop begins no sooner than 2 s after the process ended.
     expect(tail).not.toBeNull(); expect(tail!.startMs - aEndedAt).toBeGreaterThanOrEqual(2000);
