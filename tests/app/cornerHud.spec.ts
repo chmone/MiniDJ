@@ -20,7 +20,8 @@ test("on first run the Corner HUD's keys and layout are copied and said once, an
   try {
     await expect.poll(async () => (await messages(h)).map((m) => m.message), LONG).toEqual(['MiniDJ copied your settings from the Corner HUD.']);
     expect(await settingsOf(h)).toMatchObject({ macroKeys: true, hud: { view: 'compact', opacity: 0.7, corner: 'bottom-left' }, musicMacroKeys: { f13: 'high_up' }, musicKeys: { '9': 'clutch', '8': 'none', '/': 'reset_all' } });
-    expect(await h.main<number[]>(`${HUD}.getSize()`)).toEqual([240, 154]); expect(existsSync(join(data, 'settings.json'))).toBe(true);
+    // The message is shown as the HUD window is made, before its page has loaded (until then it has no URL to find it by).
+    await expect.poll(() => h.main<number[] | null>(`${HUD}?.getSize() ?? null`), LONG).toEqual([240, 154]); expect(existsSync(join(data, 'settings.json'))).toBe(true);
   } finally { await h.close(); }
   expect(count(logOf(data), " INFO Copied the Corner HUD's keys and layout\n")).toBe(1);
   h = await launchApp({ env });
