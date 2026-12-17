@@ -156,3 +156,11 @@ test('a window that is hidden, closed or destroyed counts as blurred', () => {
   owner.emit('hide'); owner.emit('closed'); a.destroy();
   expect(got.map(([c, s]) => [c, s])).toEqual([['ui:blur', a.wc], ['ui:blur', a.wc], ['ui:blur', a.wc]]);
 });
+
+test('columns go to every window showing a MiniDJ page at once, unthrottled', () => {
+  const bus = newBus(); const link = new UiLink(bus);
+  const a = fakeWindow(), foreign = fakeWindow(); (foreign.wc as unknown as { url: string }).url = 'https://example.com/'; link.attach(a.wc); link.attach(foreign.wc);
+  const b1 = { first: 0, columnFrames: 480, bands: [1, 1, 1] }, b2 = { first: 480, columnFrames: 480, bands: [2, 2, 2] };
+  bus.emit('columns', b1); bus.emit('columns', b2);
+  expect(a.sent.filter(([c]) => c === 'ui:columns').map(([, v]) => v)).toEqual([b1, b2]); expect(foreign.sent.some(([c]) => c === 'ui:columns')).toBe(false);
+});

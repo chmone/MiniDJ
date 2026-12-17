@@ -6,6 +6,7 @@ import { ENGINE_SAMPLE_RATE } from '../engine/protocol';
 import type { EngineCommand } from '../preload/engine';
 import { parseEngineDevices, type EngineDevices } from '../engine/devices';
 import type { ActionEvent, MusicActionId } from '../shared/actions';
+import { parseColumnBatch } from '../shared/lookAhead';
 import { applySettingsPatch, type SettingsPatch } from '../shared/settingsPatch';
 import { isLoopEnd, type LoopEnd, type Settings } from '../shared/settings';
 import { appEngineState, initialRouting, type AppState, type EngineState, type RecordState, type RoutingState } from '../shared/state';
@@ -76,7 +77,8 @@ interface PendingProbe { resolve(r: ProbeResult): void; reject(e: Error): void; 
  * the settings commands 'settings' with the new settings; 'app' with each new AppState (after a
  * settings change, after every 'engine' event, and after each change of the routing state or of
  * what the key source says). Streaming: emits 'segment' with each MP3 segment the attached engine
- * sends, unchecked, and 'app' after each change of Go Live's state (`setLive`).
+ * sends, unchecked, and 'app' after each change of Go Live's state (`setLive`). Look-ahead: emits 'columns'
+ * with each well-formed batch of band columns the attached engine sends.
  */
 export class Bus extends EventEmitter {
   private engine: WebContents | null = null;
@@ -123,6 +125,11 @@ export class Bus extends EventEmitter {
     wc.ipc.on('engine:record', (_e, id: unknown, bytes: unknown) => {
       if (this.engine !== wc || typeof id !== 'number' || !Number.isInteger(id) || id < 1 || !(bytes instanceof Uint8Array)) return;
       this.emit('record', id, bytes);
+    });
+    // Look-ahead: the band columns, checked, as they come (no throttling: each batch is new).
+    wc.ipc.on('engine:columns', (_e, v: unknown) => {
+      const b = this.engine === wc ? parseColumnBatch(v) : null;
+      if (b) this.emit('columns', b);
     });
     wc.ipc.on('engine:devices', (_e, v: unknown) => {
       const d = this.engine === wc ? parseEngineDevices(v) : null;

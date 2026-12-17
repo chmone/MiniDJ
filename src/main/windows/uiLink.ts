@@ -1,6 +1,7 @@
 import type { BrowserWindowConstructorOptions, WebContents } from 'electron';
 import { join } from 'node:path';
 import { MUSIC_ACTIONS, type ActionEvent } from '../../shared/actions';
+import type { ColumnBatch } from '../../shared/lookAhead';
 import type { AppState } from '../../shared/state';
 import { parseUiKey } from '../keys/focusedKeySource';
 import type { AppCommand, Bus } from '../bus';
@@ -145,6 +146,7 @@ export function guardWebContents(wc: WebContents): void {
  * well formed, commands go to the bus (which validates them), and drags carry finite numbers only;
  * anything from a frame that is not one of the app's own pages is ignored, and such a page is sent nothing.
  * Each window is listened to on its own `ipc`, so a message reaches only the hooks of its sender.
+ * Look-ahead: each batch of band columns goes to the windows at once (`ui:columns`), not throttled.
  */
 export class UiLink {
   private readonly windows = new Set<WebContents>();
@@ -157,6 +159,10 @@ export class UiLink {
       for (const wc of this.windows) if (this.showsAppPage(wc)) wc.send('ui:state', s);
     }, intervalMs);
     bus.on('app', this.broadcast);
+    // Look-ahead: each batch of columns at once, unthrottled, since every batch holds columns the others do not.
+    bus.on('columns', (b: ColumnBatch) => {
+      for (const wc of this.windows) if (this.showsAppPage(wc)) wc.send('ui:columns', b);
+    });
   }
 
   attach(wc: WebContents, hooks: UiWindowHooks = {}): void {

@@ -383,3 +383,10 @@ test('setLookAhead is announced and changes no setting; a malformed one is ignor
   bus.command({ cmd: 'setLookAhead', on: true }); bus.command({ cmd: 'setLookAhead', on: 'yes' } as never);
   expect(commands).toEqual([{ cmd: 'setLookAhead', on: true }]); expect(bus.currentSettings).toEqual(before);
 });
+
+test('columns from the attached engine are checked and passed on; others are dropped', () => {
+  const bus = new Bus(testStore());
+  const got: unknown[] = []; bus.on('columns', (b) => got.push(b)); const a = fakeEngine(); bus.attachEngine(a.wc);
+  const b = { first: 0, columnFrames: 480, bands: [1, 2, 3] }; a.ipc('engine:columns', b); a.ipc('engine:columns', { ...b, bands: [1, 2] });
+  const n = fakeEngine(); bus.attachEngine(n.wc); a.ipc('engine:columns', b); expect(got).toEqual([b]);
+});
