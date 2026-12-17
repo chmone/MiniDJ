@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import type { AppEngineState } from '../../shared/state';
 import {
   behindText, beatMarks, bandHeights, ColumnStore, lookAheadCaption, nowX, PAST_ALPHA, pixelFrames, steadyNow, STRIP, stripDimmed, stripNow, stripRange,
-} from './lookAheadStrip';
+} from './lookAheadMath';
 
 type View = 'compact' | 'large';
 

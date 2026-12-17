@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { behindText, bandHeights, beatMarks, ColumnStore, lookAheadCaption, nowX, pixelFrames, steadyNow, stripDimmed, stripNow, stripRange } from '../../../src/renderer/hud/lookAheadStrip';
+import { behindText, bandHeights, beatMarks, ColumnStore, lookAheadCaption, nowX, pixelFrames, steadyNow, stripDimmed, stripNow, stripRange } from '../../../src/renderer/hud/lookAheadMath';
 import type { LookAheadBars } from '../../../src/shared/lookAhead';
 
 test('the caption and the time behind', () => {

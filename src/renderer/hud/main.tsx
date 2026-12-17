@@ -4,7 +4,7 @@ import type { UiBridge } from '../../preload/ui';
 import type { AppState } from '../../shared/state';
 import { forwardKeys } from '../shared/keys';
 import { Hud } from './Hud';
-import { ColumnStore } from './lookAheadStrip';
+import { ColumnStore } from './lookAheadMath';
 import './hud.css';
 
 declare global {

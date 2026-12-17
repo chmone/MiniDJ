@@ -8,7 +8,7 @@ import {
   meterSegmentsLit, METER_SEGMENTS, recMark, STATUS_COLOUR, statusText, withRec, type LiveMark,
 } from './format';
 import { LookAheadStrip } from './LookAheadStrip';
-import type { ColumnStore } from './lookAheadStrip';
+import type { ColumnStore } from './lookAheadMath';
 
 type View = 'compact' | 'large';
 
