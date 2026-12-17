@@ -149,6 +149,7 @@ export class HudWindow extends EventEmitter {
       dragEnd: () => this.savePosition(),
       contextMenu: () => this.popupMenu(),
       owner: win,
+      columns: true,
     });
     win.loadURL('app://minidj/hud/index.html').catch((e: unknown) => console.error('HUD window: could not load', e));
     return win;
